@@ -5,7 +5,7 @@
     <AkkaVersion>1.6.0-beta8</AkkaVersion>
     <!-- Akka.Persistence.Sql also ships separately; used only by tests, for a real serializing journal. -->
     <AkkaPersistenceSqlVersion>1.6.0-beta5</AkkaPersistenceSqlVersion>
-    <XunitVersion>4.0.3</XunitVersion>
+    <XunitVersion>4.0.4</XunitVersion>
     <XunitRunnerVersion>4.0.1</XunitRunnerVersion>
     <TestSdkVersion>18.12.0</TestSdkVersion>
   </PropertyGroup>
