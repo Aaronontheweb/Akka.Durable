@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Akka.Event;
 using Akka.Serialization.V2;
@@ -67,7 +68,9 @@ public static class DurableHeaderExtensions
     /// run a version of Akka.Durable that understands them. See the guide page "Headers beside a command".
     /// </remarks>
     /// <param name="services">The service collection.</param>
-    public static IServiceCollection AddDurableHeaderPropagator<TPropagator>(this IServiceCollection services)
+    public static IServiceCollection AddDurableHeaderPropagator<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TPropagator>(
+        this IServiceCollection services)
         where TPropagator : class, IHeaderPropagator
     {
         ArgumentNullException.ThrowIfNull(services);

@@ -200,6 +200,18 @@ The solution targets `net11.0` and enables preview C# features (C# 15 unions are
 | `Aaron.Akka.Durable.Streams` | Akka.Streams flows and sources over the refs: start workflows, ask entities, notify workflows, wait for a state, and watch it. In the `Akka.Durable.Streams` namespace. |
 | `Aaron.Akka.Durable.TestKit` | Test helpers built on Akka.Hosting.TestKit, in the `Akka.Durable.TestKit` namespace |
 
+## Try the workflow authoring draft locally
+
+Follow [one renewal invoice through collection and recovery](samples/RenewalBilling/README.md).
+The sample runs the invoice, payment intent and card workflow in one process with SQLite. Its fault script kills the process while the payment result is unknown and checks the customer's paid term after restart.
+
+| Tutorial | What you can try |
+|---|---|
+| [Await a typed signal or entity reply](docs/await-workflows.md) | Choose a checkpoint, ask an entity a question, and handle signals accepted before settlement. |
+| [Call a child workflow](docs/child-workflows.md) | Start by a stable id and read the child's recorded outcome after the parent recovers. |
+| [Run a temporary workflow](docs/temporary-workflows.md) | Coordinate an import preview in memory, with a bounded signal inbox and a cancellation token. |
+| [Compiler checks](docs/await-compiler-checks.md) | See which mistakes the draft diagnoses in a durable phase. |
+
 ## Guide
 
 The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/Akka.Durable/tree/dev/docs), one topic per page. Read it in this order:

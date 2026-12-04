@@ -368,8 +368,12 @@ public static class DurableWorkflowHostingExtensions
                   "workflow refs find the workflow type by them.");
 
         // The author's types are carried inside the library's own, so they are checked here by name.
-        builder.WithActors((system, _) => DurableEntityHostingExtensions.EnsureSerializable(
-            system, "Durable workflow", entity.TypeName, typeof(TInput), typeof(TState), typeof(TFact), typeof(TOutcome)));
+        builder.WithActors((system, _) =>
+        {
+            DurableEntityHostingExtensions.EnsureSerializable(
+                system, "Durable workflow", entity.TypeName, typeof(TInput), typeof(TState), typeof(TFact), typeof(TOutcome));
+            HostedWorkflowTargets.Register(system, key, definition.TypeName);
+        });
 
         // Every workflow stores a reminder that carries a WfCommand. Without this, Native AOT cannot build its envelope.
         ReminderMessageTypes.Register<WfCommand>();
