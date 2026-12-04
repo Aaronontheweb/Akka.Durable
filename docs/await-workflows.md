@@ -2,7 +2,7 @@
 
 Use `AwaitWorkflow<TInput, TState, TSignal, TOutcome>` to write a durable workflow as short async phases. A phase starts at a checkpoint, receives signals or sends commands, and returns the next checkpoint or the outcome.
 
-Declare the set of signals as a C# union. A switch expression over the union has a case for each signal. With warnings treated as errors, adding a signal also requires updating those switches.
+Declare the set of signals as a C# union. Use a switch expression with an arm for each signal. Adding a signal makes the build fail at an incomplete switch in the phase or a helper on the type that declares the workflow. See the [compiler checks](await-compiler-checks.md) for the supported forms.
 
 ```csharp
 public readonly union CollectionSignal(Paid, ClosedWithoutCharge, VoidRequested);
