@@ -60,7 +60,9 @@ A timer is a row in the reminder store (Akka.Reminders). That row is its only du
 
 **The gap that stays.** A process can stop between the journal write and the reminder write. That gap is known and accepted in the library. It is not a reason to journal timers. Do not build a journal record for it.
 
-**Not covered by this rule.** `Execute` is different. A recorded effect is journaled with the decision, because its handler runs outside the entity and has no store of its own. A timer has one: the reminder store. An application may use what the library already has: an `Execute` effect with a retry policy, whose handler stores a reminder. That is the application's decision, and it needs nothing new in the library.
+**Not covered by this rule.** Work is different. A `Call` is journaled with the decision, because the service it calls runs outside the entity and has no store of its own. A timer has one: the reminder store. An application may use what the library already has: a `Call` with a retry policy, whose service stores a reminder. That is the application's decision, and it needs nothing new in the library.
+
+**A temporary workflow.** A temporary workflow writes nothing to Akka.Persistence and loses its progress when the process stops. Its waits use a timer in memory. That timer is not a fallback for a durable timer: the workflow is not durable by design. So this rule allows it. Durable work never depends on a temporary workflow.
 
 ## How this repository is worked on
 
