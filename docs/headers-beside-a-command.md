@@ -2,15 +2,13 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-A header is a small string that travels beside a command. Use headers to say which request a command belongs to: a request id for an audit trail, a trace id for tracing. The library carries headers and stores them with recorded effects. It never reads them. Business code does not handle them: `Decide`, `Evolve`, `DecisionContext` and effect handlers contain no code for them.
-
-Without headers, a decision knows what happened but not on whose behalf. An effect handler that runs later, even after a restart, and sends a command to another entity has nothing to hand on. Headers fill that gap. They go in a slot beside the command, so your command and event types stay as they are.
+A header is a small string that travels beside a command. Use it to carry a request ID or trace ID. Your commands and events keep their existing types.
 
 ## What a header is
 
 A header is a key and a value, both strings. The library does not know what they mean. Your application decides.
 
-Keep them small and stable: ids. Do not put secrets, tokens, large values or personal data in them. The library stores headers in the journal with each recorded effect, and a journal is long-lived. Anything in a header stays there as long as the effect does.
+Keep them small and stable: ids. Do not put secrets, tokens, large values or personal data in them. The library stores headers in the journal with each work request. The headers stay in the journal for as long as the work record does.
 
 ## The propagator
 
@@ -38,7 +36,7 @@ builder.Services.AddDurableHeaderPropagator<RequestIdPropagator>();
 
 A propagator is a singleton, and one instance serves many threads. Register several if you need them. All of them are called, in the order they were registered, and their headers are merged. When two add the same key, the one registered later wins. An entry with a null value is ignored.
 
-A propagator that throws never fails a send, a timer or an effect. The library logs a warning, leaves out what that propagator would have added, and carries on.
+A propagator that throws never fails a send, a timer or a work attempt. The library logs a warning, leaves out what that propagator would have added, and carries on.
 
 An `AsyncLocal<string?>` is the usual place to keep a header. `Inject` reads it, and `Restore` sets it. The example at the end of this page does that.
 
@@ -50,26 +48,15 @@ If no propagator is registered, or none adds anything, the command is sent exact
 
 **Carried.** When there are headers, the command travels in one library message beside them, inside the same envelope. The entity unwraps it and decides on the command as usual. The sender is unchanged, so `Ask` replies work as before. Every node on this version understands it, whether or not it has a propagator.
 
-**Passed on.** A `Send` that a decision issues passes on the headers of the command being handled.
+**Passed on.** Typed `Ask`, `Start` and `Signal` carry the headers of the issuing decision to the target. The continuation of any work request inherits those headers. Work issued by that continuation carries the same headers.
 
-**Stored.** A recorded effect (`Execute`, and the recorded calls to a workflow: `Start`, `Notify` and `Cancel`) keeps the headers of the decision that issued it. They are written in the same atomic write as the decision's events and the effect. A snapshot keeps them too, with the pending effect.
+**Stored.** A work request keeps its headers in the same journal write as the decision's events. A snapshot keeps them with the pending work.
 
-An effect that a decision issues while deciding on the answer or the give-up of another effect inherits that effect's headers. A chain of effects keeps its headers, hop after hop.
+**Restored.** Each attempt calls `Restore` with the work request's stored headers. It disposes the result when the attempt finishes. An `AsyncLocal` that it sets is available to the service and to the code that service calls. After a restart, the next attempt uses the recovered headers.
 
-**Restored.** Just before an effect handler runs, the library calls `Restore` on each propagator with the effect's stored headers, and disposes the result when the handler has finished. This holds for the first attempt, for each retry, and for an attempt after the entity restarted and recovered the effect from the journal or a snapshot.
+**Marked at a timer.** A timer's command starts without headers. When the timer fires, `InjectForTimer` can add headers to the new decision. Library reminders use keys that start with `durable-` and do not call this hook.
 
-`Restore` runs inside the task that runs the handler. An `AsyncLocal` that it sets reaches the handler and everything the handler calls. When the handler sends a command through a plain `IEntityRefs`, that send asks the propagators for headers, and `Inject` finds them again. Handler code does not change.
-
-**Marked at a timer.** A timer is a starting point of its own: nobody asked, so there is no command with headers. When one of the entity's own timers fires, the library calls `InjectForTimer` on each propagator, on the entity's thread, just before the command the timer delivers is decided. The headers it adds are the decision's headers, exactly like headers that arrived with a command. They are reported with the event, stored with the effects the decision issues, passed on by `Send`, restored for handlers and inherited by answers. Use it to mark a chain ("this started at timer X"), so it can be told apart from a send that lost its headers. The library's own reminders, whose keys start with `durable-`, are never reported to it. With no propagator registered, nothing is called.
-
-**Observed.** `EventSaved`, `EffectObserved` and `TimerObserved` have a `Headers` member. It is never null. It is empty when there are none. See [Observing what entities do](observing-what-entities-do.md).
-
-## What does not carry headers
-
-- **Timers.** A timer delivers its command with no headers, not even those of the command that set it. See "Marked at a timer" above.
-- **Replies, over the wire.** A reply does not carry headers back. The entity remembers its own: the decision on the reply to its own `Send` keeps the headers of the decision that issued the `Send`, while the entity lives. After a restart the reply is lost anyway, so nothing is stored.
-- **State reads.** `GetStateAsync`, `WaitForStateAsync` and `WatchStateAsync` carry none.
-- **A workflow's work after a restart.** See the next section.
+**Observed.** `EventSaved`, `WorkObserved` and `TimerObserved` have a `Headers` member. It is empty when there are no headers. Replies and state reads carry no headers over the wire. See [Observing what entities do](observing-what-entities-do.md).
 
 ## Workflows
 
@@ -79,7 +66,7 @@ While the workflow is live, its work carries the headers of the command being ha
 
 Nothing is added to the workflow's stored state. A workflow works out its work again from its state after a restart, and that work has no headers. The same holds for work that a timer starts: a workflow's wake is a library reminder, so `InjectForTimer` is never called for it. Headers go as far as the workflow lives, and no further.
 
-An entity that starts, notifies or cancels a workflow records that call as an effect. The call keeps the headers of the decision that issued it, like any other recorded effect, and the workflow it reaches gets them.
+An entity can send a recorded `Start` or `Signal` to a workflow. The workflow receives the headers of the issuing decision.
 
 ## Rolling out
 
@@ -90,11 +77,7 @@ Registering a propagator is what makes a node send the carrying message. Do it i
 
 A node that has an older version can not read the message. Its serializer fails with `Unknown generated serializer manifest [durable-carried-v1]`, so the command does not arrive and an `Ask` to that entity times out.
 
-What is stored is safe in both directions. `EffectIssued` and `PendingEffect` each have one new, last field for the headers. A record written before the field existed is read with no headers. A build from before the field reads a record that has it and skips the field, so rolling a node back keeps stored effects readable. Those effects then run without headers.
-
-## Example: a request id from the web request to a second entity
-
-An application wants every event that a request causes to carry the request id, also the events of another entity that an effect reaches later.
+## Example
 
 The propagator keeps the id in an `AsyncLocal`:
 
@@ -141,25 +124,7 @@ app.Use(async (context, next) =>
 });
 ```
 
-The controller sends a command as it always did. `IssueInvoice` makes the invoice issue a `VerifyRecipient` effect. That effect is stored with the request id. The handler talks to a second entity through a plain ref and has no header code:
-
-```csharp
-public sealed class VerifyRecipientHandler(IEntityRefs<RecipientCommand> recipients)
-    : IEffectHandler<VerifyRecipient, InvoiceCommand>
-{
-    public async Task<InvoiceCommand> HandleAsync(
-        VerifyRecipient effect, EffectDelivery delivery, CancellationToken ct) =>
-        await recipients.Get(new EntityId(effect.Recipient)).Ask(new CheckRecipient(), ct) switch
-        {
-            Known => new RecipientVerified(),
-            Unknown u => new RecipientRejected(u.Reason),
-        };
-}
-```
-
-Before the handler runs, `Restore` puts the request id back. The `Ask` inside it asks `Inject` for headers, and the second entity gets the same id.
-
-An observer reads the id from `saved.Headers`. See the audit trail in [Observing what entities do](observing-what-entities-do.md#example-an-audit-trail). A request that causes events in two entities shows the same id on both.
+An invoice can issue a typed `Ask` to a recipient entity. The recipient sees the same request ID. An observer reads it from `saved.Headers` for events from both entities. See [Observing what entities do](observing-what-entities-do.md#example-an-audit-trail).
 
 The [audit trail sample](../samples/AuditTrail/README.md) uses a propagator to record who did each thing, and marks the events that a timer starts as done by the system.
 

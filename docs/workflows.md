@@ -146,7 +146,7 @@ public sealed class ChargeCardHandler(IPaymentGateway gateway) : IEffectHandler<
 }
 ```
 
-`IPaymentGateway` is your own service. It is not part of Akka.Durable. A decline is an expected failure, so the handler returns it as the fact `Declined`. `delivery.Id` is the id of this piece of work, for example `checkouts/c-9/2.0`: the workflow type and id, the entry and the position in the work list. It is the same each time it is read, so it can be an idempotency key. Register the handler with `services.AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()`; one handler per effect type.
+`IPaymentGateway` is your own service. It is not part of Akka.Durable. A decline is an expected failure, so the handler returns it as the fact `Declined`. `delivery.Id` is the id of this piece of work, for example `checkouts/c-9/2.0`: the workflow type and id, the entry and the position in the work list. It is the same each time it is read, so it can be an idempotency key. Register the handler with `services.AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()`; one handler per effect type.
 
 The definition puts it together:
 
@@ -184,7 +184,7 @@ Sometimes work gets no answer. The workflow then receives the give-up fact: the 
 | Case | `GaveUpReason` |
 |---|---|
 | The handler throws. | `Failed` |
-| No handler is registered for the effect. This is a deployment mistake: an error is logged that names the effect type, the `AddEffectHandler<...>` call to add and the workflow. `Error` says the same. | `Failed` |
+| No handler is registered for the effect. This is a deployment mistake: an error is logged that names the effect type, the `AddWorkflowEffectHandler<...>` call to add and the workflow. `Error` says the same. | `Failed` |
 | The entity type that a `Send` is for is not hosted. | `Failed` |
 | The entity does not reply to a `Send` within `EntityOptions.WorkTimeout`. | `TimedOut` |
 | The handler does not answer within `EntityOptions.WorkTimeout` (30 seconds by default). | `TimedOut` |
@@ -208,7 +208,7 @@ A handler registered with a retry policy is attempted again when an attempt fail
 
 ```csharp
 // at startup
-services.AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(
+services.AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(
     Retry.Backoff(first: TimeSpan.FromSeconds(2), max: TimeSpan.FromMinutes(1), attempts: 6));
 
 // in Work: nothing about delivery
@@ -247,7 +247,7 @@ A retry policy is for a call that failed for a technical reason and is safe to r
 
 ```csharp
 // A technical retry: the same call again, until the gateway answers.
-services.AddEffectHandler<SendReminder, CampaignFact, SendReminderHandler>(
+services.AddWorkflowEffectHandler<SendReminder, CampaignFact, SendReminderHandler>(
     Retry.Backoff(first: TimeSpan.FromSeconds(5), max: TimeSpan.FromMinutes(5), attempts: 5));
 
 // A business schedule: the dunning ladder, in states and timers.
@@ -410,10 +410,10 @@ Hosting is the same as for entities. See [Hosting](hosting.md). Call `AddDurable
 
 ```csharp
 builder.Services.AddDurableEntities();
-builder.Services.AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>();
-builder.Services.AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>();
-builder.Services.AddEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>();
-builder.Services.AddEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
+builder.Services.AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>();
+builder.Services.AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>();
+builder.Services.AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>();
+builder.Services.AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
 
 builder.Services.AddAkka("shop", (akka, sp) =>
 {

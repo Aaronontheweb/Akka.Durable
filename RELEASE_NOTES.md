@@ -9,7 +9,9 @@
 
 **What you change from 0.1.0-alpha.11.** Use `EntityOptions.WorkTimeout` for the time limit of an attempt. Use `InitialState` for the initializer on `WorkflowDefinition`; `Start(id, input)` builds entity work.
 
-Entity decision builders use `Then` with a typed ask in place of `Send` and `Tell`.
+* Entity decision builders remove `Execute`, `Run`, `Send`, `Tell` and calls declared with `.Uses`. Use `Then` with typed work. Use a named give-up continuation on each bounded work request in place of `GaveUp` on the entity definition.
+* Register entity call targets as ordinary DI services. `WorkDelivery` gives a service its work ID and attempt number. The workflow engine still uses `IEffectHandler<TEffect, TOutcome>` and `EffectDelivery`. Register those handlers with `AddWorkflowEffectHandler`.
+* Observers use `WorkMoved`, `WorkObserved` and `CauseKind.WorkAnswer`. The journal and snapshot serializers no longer read the 0.1 entity effect records.
 
 #### 0.1.0-alpha.11 November 19th 2026 ####
 
