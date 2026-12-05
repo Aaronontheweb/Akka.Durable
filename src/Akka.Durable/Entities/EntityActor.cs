@@ -216,7 +216,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
             Validate(pending.Work, recovering: true);
             var policy = pending.Work.Options.Policy;
             if (policy.Allows(pending.Attempt + 1))
-                _retryAt[pending.Sequence] = NextAttemptAt(pending.StartedAt, policy, pending.Attempt);
+                _retryAt[pending.Sequence] = RetryWakeAt(pending.Work, NextAttemptAt(pending.StartedAt, policy, pending.Attempt));
             else
                 exhausted.Add(pending);
         }
@@ -667,7 +667,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         if (_inFlight > 0)
             _log.Debug("Stop deferred until {0} work attempts in flight have completed", _inFlight);
 
-        if (_pending.Count == 0)
+        if (_pending.Count == 0 || _retryWakeWriteFailed)
         {
             StopIfRequested();
             return;

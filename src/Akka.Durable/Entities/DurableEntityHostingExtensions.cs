@@ -3,6 +3,7 @@ using Akka.Cluster.Hosting;
 using Akka.Cluster.Sharding;
 using Akka.DependencyInjection;
 using System.Runtime.CompilerServices;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Serialization;
 using Akka.Hosting;
 using Akka.Reminders;
@@ -51,6 +52,7 @@ public static class DurableEntityHostingExtensions
         services.TryAddSingleton(typeof(IEntityRefs<>), typeof(EntityRefs<>));
         services.TryAddSingleton(typeof(IDurableEntityRefs<,,>), typeof(DurableEntityRefs<,,>));
         services.TryAddSingleton(typeof(IWorkflowRefs<,,,>), typeof(WorkflowRefs<,,,>));
+        services.TryAddSingleton(_ => new WorkServiceTypes(services));
         HeaderPropagation.Register(services);
         return services;
     }
@@ -65,6 +67,12 @@ public static class DurableEntityHostingExtensions
         ShardedHosting? sharding = null)
     {
         EnsureOwnCommandType(builder, definition.TypeName, typeof(TCommand));
+        var methods = ConfigureWorkMethods(builder);
+        methods.EntityTypes.UnionWith(new[]
+        {
+            typeof(TState), typeof(TCommand), typeof(TEvent), definition.InitialState.Method.DeclaringType!,
+            definition.Decide.Method.DeclaringType!, definition.Evolve.Method.DeclaringType!,
+        });
 
         return builder.HostEntity<TState, TCommand, TEvent, EntityRegion<TCommand>>(definition, sharding,
             (system, registry, region) =>
@@ -73,6 +81,40 @@ public static class DurableEntityHostingExtensions
                 WorkTargetRoute.Register(system, workflow: false, definition.TypeName.Value, new(region, typeof(TCommand)));
             });
     }
+
+    /// <summary>
+    /// Adds a type that contains durable pins and preserves its methods when trimming.
+    /// Use this for methods that must be found on cold recovery and are otherwise outside
+    /// the assemblies or retained methods of the entity and its registered services.
+    /// </summary>
+    public static AkkaConfigurationBuilder WithDurableMethodContainer(this AkkaConfigurationBuilder builder,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods |
+                                    DynamicallyAccessedMemberTypes.NonPublicMethods)] Type type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ConfigureWorkMethods(builder).Containers.Add(type);
+        return builder;
+    }
+
+    private sealed class WorkMethodSources
+    {
+        public HashSet<Type> EntityTypes { get; } = [];
+        public HashSet<Type> Containers { get; } = [];
+    }
+
+    private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, WorkMethodSources> WorkMethods = new();
+
+    private static WorkMethodSources ConfigureWorkMethods(AkkaConfigurationBuilder builder) =>
+        WorkMethods.GetValue(builder, config =>
+        {
+            var sources = new WorkMethodSources();
+            config.WithActors((system, _, resolver) =>
+            {
+                var services = resolver.GetService<IServiceProvider>().GetService<WorkServiceTypes>();
+                WorkMethodIndex.Register(system, WorkMethodIndex.Build(sources.EntityTypes, sources.Containers, services));
+            });
+            return sources;
+        });
 
     /// <summary>
     /// Hosts an entity type and registers its shard region or local host in the <see cref="ActorRegistry"/>

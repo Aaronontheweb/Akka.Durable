@@ -188,9 +188,12 @@ public sealed class TypedWorkSpecs : IDisposable
     private static CounterDecision OnFailure(CounterState state, IncrementViaService request, CounterContext ctx) =>
         ctx.Persist(new GaveUpNoted($"gave up {request.By}", EndsServiceIncrement: false));
 
-    [DurableContinuation("increment.updated")]
-    private static CounterDecision OnDoubledAfterUpgrade(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
-        ctx.Persist(new Incremented(100 + doubled));
+    private static class UpgradedContinuations
+    {
+        [DurableContinuation("increment.updated")]
+        private static CounterDecision OnDoubledAfterUpgrade(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
+            ctx.Persist(new Incremented(100 + doubled));
+    }
 
     public sealed class RewriteWork : IReadEventAdapter
     {

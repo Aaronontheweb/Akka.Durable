@@ -50,6 +50,24 @@ internal sealed record EntityStateReply(
 /// Serializer for Akka.Durable's framework messages. Registered automatically by <c>WithDurableEntity</c>.
 /// </summary>
 [AkkaSerializer<IDurableEntityProtocol>("akka-durable", SerializerId)]
+[AkkaSerializerIncludes<WorkScalar<bool>>(Manifest = "durable-work-scalar-bool-v1")]
+[AkkaSerializerIncludes<WorkScalar<byte>>(Manifest = "durable-work-scalar-byte-v1")]
+[AkkaSerializerIncludes<WorkScalar<sbyte>>(Manifest = "durable-work-scalar-sbyte-v1")]
+[AkkaSerializerIncludes<WorkScalar<short>>(Manifest = "durable-work-scalar-short-v1")]
+[AkkaSerializerIncludes<WorkScalar<ushort>>(Manifest = "durable-work-scalar-ushort-v1")]
+[AkkaSerializerIncludes<WorkScalar<int>>(Manifest = "durable-work-scalar-int-v1")]
+[AkkaSerializerIncludes<WorkScalar<uint>>(Manifest = "durable-work-scalar-uint-v1")]
+[AkkaSerializerIncludes<WorkScalar<long>>(Manifest = "durable-work-scalar-long-v1")]
+[AkkaSerializerIncludes<WorkScalar<ulong>>(Manifest = "durable-work-scalar-ulong-v1")]
+[AkkaSerializerIncludes<WorkScalar<float>>(Manifest = "durable-work-scalar-float-v1")]
+[AkkaSerializerIncludes<WorkScalar<double>>(Manifest = "durable-work-scalar-double-v1")]
+[AkkaSerializerIncludes<WorkScalar<decimal>>(Manifest = "durable-work-scalar-decimal-v1")]
+[AkkaSerializerIncludes<WorkScalar<char>>(Manifest = "durable-work-scalar-char-v1")]
+[AkkaSerializerIncludes<WorkScalar<string>>(Manifest = "durable-work-scalar-string-v1")]
+[AkkaSerializerIncludes<WorkScalar<Guid>>(Manifest = "durable-work-scalar-guid-v1")]
+[AkkaSerializerIncludes<WorkScalar<DateTime>>(Manifest = "durable-work-scalar-datetime-v1")]
+[AkkaSerializerIncludes<WorkScalar<DateTimeOffset>>(Manifest = "durable-work-scalar-datetimeoffset-v1")]
+[AkkaSerializerIncludes<WorkScalar<TimeSpan>>(Manifest = "durable-work-scalar-timespan-v1")]
 internal sealed partial class DurableEntitySerializer : AkkaSerializer
 {
     public const int SerializerId = 22560;

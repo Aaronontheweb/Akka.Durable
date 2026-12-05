@@ -34,6 +34,21 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     public Handled<TCommand, TEvent> None() =>
         Decisions.None<TCommand, TEvent>();
 
+    /// <summary>Starts a decision that records work.</summary>
+    public Handled<TCommand, TEvent> Then(params WorkItem[] work) => None().Then(work);
+
+    /// <summary>Starts a decision that schedules a command once.</summary>
+    public Handled<TCommand, TEvent> Schedule(string key, TimeSpan delay, TCommand message) =>
+        None().Schedule(key, delay, message);
+
+    /// <summary>Starts a decision that schedules a recurring command.</summary>
+    public Handled<TCommand, TEvent> Schedule(string key, TimeSpan initialDelay, TimeSpan interval, TCommand message) =>
+        None().Schedule(key, initialDelay, interval, message);
+
+    /// <summary>Starts a decision that sends the command's declared reply.</summary>
+    public Handled<TCommand, TEvent> Reply<TReply>(IReplies<TCommand, TReply> request, TReply reply)
+        where TReply : notnull => None().Reply(request, reply);
+
     public Ignored Ignore() => Decisions.Ignore();
     public NotHandled Unhandled() => Decisions.Unhandled();
     public Stashed Stash() => Decisions.Stash();
