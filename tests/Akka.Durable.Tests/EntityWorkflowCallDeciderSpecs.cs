@@ -40,6 +40,19 @@ public class EntityWorkflowCallDeciderSpecs
                 new Invoice("test-entity", Due, TimeSpan.FromDays(7), TimeSpan.FromDays(14), 3));
     }
 
+    [Fact]
+    public void An_applied_workflow_start_requires_the_same_declaration_as_a_decision_start()
+    {
+        var input = new Invoice("test-entity", Due, TimeSpan.FromDays(7), TimeSpan.FromDays(14), 3);
+        var definition = (Undeclared with { Decide = (_, _, ctx) => ctx.Persist(new BillIssued()) })
+            .OnApplied((_, _, _, ctx) => ctx.None().Start(Campaign.Definition, Campaign1, input));
+
+        Assert.Contains("Add .Uses(...)", Assert.ThrowsAny<XunitException>(() => Scenario(definition).When(Command("start"))).Message);
+        Scenario(definition.Uses(Campaign.Definition)).When(Command("start"))
+            .ThenPersisted(new BillIssued())
+            .ThenStarted(Campaign.Definition, Campaign1, input);
+    }
+
     [Theory]
     [InlineData("campaign-other", "test-entity", 3, 2100)]
     [InlineData("campaign-test-entity", "other", 3, 2100)]

@@ -54,7 +54,7 @@ public sealed class DeciderScenario<TState, TCommand, TEvent>(
     {
         var (state, context) = Recover();
         return new DeciderOutcome<TState, TCommand, TEvent>(definition, state,
-            EnsureDeclared(definition.Decide(state, command, context)));
+            EnsureDeclared(definition.DecideForWrite(state, command, context)));
     }
 
     /// <summary>
