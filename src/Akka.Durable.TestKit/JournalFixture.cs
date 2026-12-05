@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace Akka.Durable.TestKit;
 
 /// <summary>Saves and replays an offline SQLite journal across application builds.</summary>
@@ -16,7 +18,7 @@ public static class JournalFixture
         try
         {
             var journal = Path.Combine(scratch.FullName, "journal.db");
-            await write(journal, cancellationToken).ConfigureAwait(false);
+            await RunAndReleaseConnectionsAsync(write, journal, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (File.Exists(journal + "-wal"))
                 throw new InvalidOperationException("Close all SQLite connections and checkpoint the journal before capturing it.");
@@ -41,11 +43,25 @@ public static class JournalFixture
         {
             var journal = Path.Combine(scratch.FullName, "journal.db");
             File.Copy(fixture, journal);
-            await read(journal, cancellationToken).ConfigureAwait(false);
+            await RunAndReleaseConnectionsAsync(read, journal, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             scratch.Delete(recursive: true);
+        }
+    }
+
+    private static async Task RunAndReleaseConnectionsAsync(Func<string, CancellationToken, Task> useJournal,
+        string journal, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await useJournal(journal, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // The callback receives a path and can open it with any connection string. The pool is keyed by the full string.
+            SqliteConnection.ClearAllPools();
         }
     }
 }

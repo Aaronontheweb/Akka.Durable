@@ -132,15 +132,12 @@ public sealed class TypedWorkSpecs : IDisposable
         var writerCalls = new Calls();
         await JournalFixture.CaptureAsync(_journal, async (database, ct) =>
         {
-            using (var writer = await StartHost(writerCalls, journal: database))
-            {
-                var entity = CounterRef(writer);
-                await entity.Ask(new IncrementViaService(5, false), ct);
-                await writerCalls.Next(ct);
-                Assert.Single(await entity.GetPendingWorkAsync(ct));
-                await writer.StopAsync(ct);
-            }
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            using var writer = await StartHost(writerCalls, journal: database);
+            var entity = CounterRef(writer);
+            await entity.Ask(new IncrementViaService(5, false), ct);
+            await writerCalls.Next(ct);
+            Assert.Single(await entity.GetPendingWorkAsync(ct));
+            await writer.StopAsync(ct);
         }, timeout.Token);
 
         await JournalFixture.RecoverAsync(_journal, async (database, ct) =>

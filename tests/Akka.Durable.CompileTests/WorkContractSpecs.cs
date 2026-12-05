@@ -95,9 +95,18 @@ public sealed class WorkContractSpecs
     [InlineData("Signal(new VoidRequested())", "Signal(new ReminderRequested())", "CS1503")]
     public void Incorrect_work_fails_at_the_call_site_or_continuation(string before, string after, string expected)
     {
-        var (compilation, _) = Compile(Caller.Replace(before, after, StringComparison.Ordinal));
-        var diagnostic = Assert.Single(Problems(compilation));
-        Assert.Contains(diagnostic.Id, expected.Split('|'));
+        foreach (var lineEnding in new[] { "\n", "\r\n" })
+        {
+            var caller = Caller.ReplaceLineEndings(lineEnding);
+            var source = caller.ReplaceLineEndings("\n");
+            var modified = source.Replace(before, after, StringComparison.Ordinal);
+            Assert.False(string.Equals(source, modified, StringComparison.Ordinal),
+                $"The replacement did not change Caller.cs. Check the text to replace:{Environment.NewLine}{before}");
+
+            var (compilation, _) = Compile(modified);
+            var diagnostic = Assert.Single(Problems(compilation));
+            Assert.Contains(diagnostic.Id, expected.Split('|'));
+        }
     }
 
     private static (CSharpCompilation Compilation, SyntaxTree Caller) Compile(string source)
