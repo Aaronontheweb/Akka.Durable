@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using Akka.Actor;
-using Akka.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Akka.Durable;
@@ -14,7 +13,6 @@ public sealed record Stashed;
 // Built-in, in-process effects. Only an Execute that a decision issues is journaled. The others are not: an entity
 // that must not lose one keeps that fact in its state.
 public sealed record ReplyEffect(object Response);
-public sealed record TellEffect(ICanTell Recipient, object Message);
 
 /// <summary>
 /// A call to the effect handler registered for <see cref="Effect"/>'s type. The handler's answer, or the effect's
@@ -46,26 +44,8 @@ public sealed record ExecuteEffect(object Effect)
     public override int GetHashCode() => Effect.GetHashCode();
 }
 
-/// <summary>
-/// A command for another durable entity, addressed by its command protocol and <see cref="EntityId"/>.
-/// </summary>
-/// <remarks>
-/// <para>From an entity: the target's reply, if it sends one, comes back to this entity and is turned into one
-/// of its own commands by <see cref="EntityDefinition{TState,TCommand,TEvent}.Accepts{TMessage}"/>. The reply is
-/// handled with the same sender as the command that issued the send, so a later <c>Reply</c> reaches the
-/// original asker.</para>
-/// <para>From a workflow's <c>Work</c>: it is the effect of the work that <c>ctx.Send</c> builds, and the reply
-/// becomes one of the workflow's facts.</para>
-/// </remarks>
-public sealed record SendEffect(Type CommandType, EntityId Target, object Command)
-{
-    internal Func<ActorSystem, IActorRef>? ResolveRegion { get; init; }
-
-    public bool Equals(SendEffect? other) =>
-        other is not null && CommandType == other.CommandType && Target.Equals(other.Target) && Equals(Command, other.Command);
-
-    public override int GetHashCode() => HashCode.Combine(CommandType, Target, Command);
-}
+/// <summary>The request described by a workflow's <c>ctx.Send</c>.</summary>
+public sealed record SendEffect(Type CommandType, EntityId Target, object Command);
 
 // Scheduling effects are backed by Akka.Reminders: the reminder is persisted by the
 // reminder subsystem and delivered back to this entity at least once. Registration
@@ -77,6 +57,7 @@ public sealed record CancelTimerEffect(string Key, bool BestEffort = false);
 
 public sealed record UnstashAllEffect;
 public sealed record StopEffect;
+public sealed record WorkEffect(WorkItem Work);
 
 /// <summary>Best-effort asynchronous work whose result the entity does not need.</summary>
 /// <remarks>
@@ -98,14 +79,13 @@ public sealed class RunEffect
 
 public readonly union EntityEffect(
     ReplyEffect,
-    TellEffect,
     ExecuteEffect,
-    SendEffect,
     RunEffect,
     ScheduleEffect,
     ScheduleRecurringEffect,
     CancelTimerEffect,
     UnstashAllEffect,
+    WorkEffect,
     StopEffect);
 
 /// <summary>
@@ -120,6 +100,21 @@ public sealed record Handled<TCommand, TEvent>(
     ImmutableArray<TEvent> Events,
     ImmutableArray<EntityEffect> Effects)
 {
+    internal bool RetryRequested { get; init; }
+
+    /// <summary>Records work with the decision. Items in one batch can be dispatched in any order.</summary>
+    public Handled<TCommand, TEvent> Then(params WorkItem[] work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        var decision = this;
+        foreach (var item in work)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            decision = decision.Add(new WorkEffect(item));
+        }
+        return decision;
+    }
+
     internal Handled<TCommand, TEvent> Add(EntityEffect effect)
     {
         // Stop ends the incarnation, so nothing can run after it.
@@ -169,23 +164,6 @@ public sealed record Handled<TCommand, TEvent>(
     {
         ArgumentNullException.ThrowIfNull(effect);
         return Add(new ExecuteEffect(effect) { Recorded = true });
-    }
-
-    /// <summary>
-    /// Sends a command to another durable entity hosted in this actor system. Its reply comes back as one of
-    /// this entity's commands through <see cref="EntityDefinition{TState,TCommand,TEvent}.Accepts{TMessage}"/>.
-    /// </summary>
-    /// <remarks>
-    /// Name the target's command protocol explicitly, as in <c>Send&lt;InvoiceCommand&gt;(id, new IssueInvoice(...))</c>:
-    /// the compiler would otherwise infer the case type, which no entity type is registered under.
-    /// </remarks>
-    public Handled<TCommand, TEvent> Send<TOther>(EntityId target, TOther command)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-        return Add(new SendEffect(typeof(TOther), target, command)
-        {
-            ResolveRegion = system => ActorRegistry.For(system).Get<EntityRegion<TOther>>(),
-        });
     }
 
     /// <summary>
@@ -265,12 +243,6 @@ public sealed record Handled<TCommand, TEvent>(
         ArgumentException.ThrowIfNullOrEmpty(by);
         return Add(WorkflowCalls.Cancel<TInput, TState, TFact, TOutcome>(workflow.TypeName, id, reason, by));
     }
-
-    public Handled<TCommand, TEvent> Tell<TMessage>(
-        ICanTell recipient,
-        TMessage message)
-        where TMessage : notnull =>
-        Add(new TellEffect(recipient, message));
 
     /// <summary>Best-effort work with no outcome: a projection write, a notification. See <see cref="RunEffect"/>.</summary>
     public Handled<TCommand, TEvent> Run<TService>(

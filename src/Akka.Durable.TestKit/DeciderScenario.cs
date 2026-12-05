@@ -19,7 +19,7 @@ public static class DeciderScenario
         EntityDefinition<TState, TCommand, TEvent> definition) => new(definition);
 }
 
-public sealed class DeciderScenario<TState, TCommand, TEvent>(
+public sealed partial class DeciderScenario<TState, TCommand, TEvent>(
     EntityDefinition<TState, TCommand, TEvent> definition)
 {
     private ImmutableArray<TEvent> _history = [];
@@ -120,7 +120,7 @@ public sealed class DeciderScenario<TState, TCommand, TEvent>(
     }
 }
 
-public sealed class DeciderOutcome<TState, TCommand, TEvent>(
+public sealed partial class DeciderOutcome<TState, TCommand, TEvent>(
     EntityDefinition<TState, TCommand, TEvent> definition,
     TState stateBefore,
     Decision<TCommand, TEvent> decision)
@@ -161,15 +161,6 @@ public sealed class DeciderOutcome<TState, TCommand, TEvent>(
     {
         ArgumentNullException.ThrowIfNull(expected);
         Assert.Contains(Effects, e => e.Value is ExecuteEffect x && Equals(x.Effect, expected));
-        return this;
-    }
-
-    /// <summary>Asserts that the decision sends <paramref name="command"/> to the entity of protocol <typeparamref name="TOther"/> with id <paramref name="target"/>.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> ThenSent<TOther>(EntityId target, TOther command)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-        Assert.Contains(Effects, e => e.Value is SendEffect s
-            && s.CommandType == typeof(TOther) && s.Target.Equals(target) && Equals(s.Command, command));
         return this;
     }
 

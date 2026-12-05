@@ -17,7 +17,7 @@ namespace Akka.Durable;
 /// <remarks>
 /// Runs unchanged under a local entity host or a Cluster.Sharding shard region.
 /// </remarks>
-internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentActor, IWithTimers
+internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePersistentActor, IWithTimers
 {
     /// <summary>
     /// How long after its time limit an attempt without a policy counts as interrupted, and the least time before the
@@ -182,6 +182,9 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         Recover<EffectRetried>(Track);
         Recover<EffectAcknowledged>(acknowledged => _pending.Remove(acknowledged.Id));
         Recover<EffectGaveUp>(gaveUp => _pending.Remove(gaveUp.Id));
+        Recover<IStoredWork>(work => Track(work, LastSequenceNr));
+        Recover<WorkAttemptStarted>(Track);
+        Recover<WorkSettled>(settled => _pending.Remove(settled.Id));
 
         // Replay only domain events through Evolve. Decide and effects never run during recovery.
         // A C# 15 union TEvent comes back from the journal as the union, because WithDurableEntity requires
@@ -256,10 +259,14 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         foreach (var pending in _pending.Values)
         {
             var policy = pending.Policy?.ToPolicy();
+            if (pending.Effect is IStoredWork work)
+                Validate(work, recovering: true);
             if (policy is null)
                 giveUps.Add((pending, GaveUpReason.Interrupted));
             else if (!policy.Allows(pending.Attempt + 1))
                 giveUps.Add((pending, GaveUpReason.RetriesExhausted));
+            else if (pending.Effect is IStoredWork)
+                _retryAt[pending.Sequence] = pending.NextAt;
             else
                 ScheduleRetry(pending.Sequence, pending.Attempt + 1, pending.NextAt);
         }
@@ -332,6 +339,10 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
 
         Command<GetPendingEffects>(_ =>
             Sender.Tell(new PendingEffectsReply([.. _pending.Values.Select(pending => PublicForm(pending.Effect))])));
+        Command<GetPendingWork>(_ => Sender.Tell(new PendingWorkReply([.. _pending.Values
+            .Select(pending => pending.Effect).OfType<IStoredWork>()
+            .GroupBy(work => (work.Operation, Then: work.Options.Then?.Name, GaveUp: work.Options.GaveUp?.Name, Guard: work.Options.Guard?.Name))
+            .Select(group => new PendingWorkGroup(group.Key.Operation, group.Count(), group.Key.Then, group.Key.GaveUp, group.Key.Guard))])));
 
         // Before Command<TCommand>: a command that travels with headers is unwrapped here.
         Command<Carried>(carried => HandleForeign(carried.Command, Sender, carried.Headers));
@@ -339,9 +350,13 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         Command<TCommand>(command => HandleCommand(command, Sender, reminder: null, headers: null));
         Command<EffectCompleted>(HandleEffectCompleted);
         Command<RetryDue>(HandleRetryDue);
+        Command<ContinueWork>(continuation =>
+        {
+            if (_pending.TryGetValue(continuation.Sequence, out var pending) &&
+                pending.Attempt == continuation.Attempt && pending.Effect is IStoredWork work)
+                FinishWork(pending, work, continuation.Stage, continuation.Answer, OriginOf(pending.Sequence));
+        });
         Command<DecideAgain>(HandleDecideAgain);
-        // A reply carries nothing back over the wire: it keeps the headers of the decision that issued the Send.
-        Command<ForeignReply>(reply => HandleForeign(reply.Message, reply.Origin, reply.Headers));
         Command<StopEntity>(_ => RequestStop());
 
         Command<SaveSnapshotSuccess>(HandleSnapshotSaved);
@@ -576,6 +591,14 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         }
 
         var origin = OriginOf(sequence);
+        if (pending.Effect is IStoredWork work)
+        {
+            if (completed.Failure is { } workFailure)
+                RetryWork(pending, work, origin, workFailure);
+            else
+                FinishWork(pending, work, WorkStage.Acknowledged, completed.Outcome, origin);
+            return;
+        }
         if (failure is null)
         {
             Forget(sequence);
@@ -614,6 +637,11 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
     /// </summary>
     private void GiveUp(PendingEffect pending, GaveUpReason reason, string? error, IActorRef origin, Action? then)
     {
+        if (pending.Effect is IStoredWork work)
+        {
+            FinishWork(pending, work, WorkStage.GaveUp, answer: null, origin, then);
+            return;
+        }
         var sequence = pending.Sequence;
         Forget(sequence);
         var record = new EffectGaveUp(sequence, pending.Attempt, reason);
@@ -691,6 +719,9 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         Handled<TCommand, TEvent> handled, IActorRef origin, ReminderEnvelope? reminder, Trigger trigger,
         ImmutableArray<object> records = default, Action? then = null)
     {
+        if (handled.RetryRequested)
+            throw new InvalidOperationException("Use ctx.RetryLater() only in a work answer continuation.");
+
         ImmutableArray<TEvent> events = handled.Events.IsDefault ? [] : handled.Events;
         ImmutableArray<EntityEffect> effects = handled.Effects.IsDefault ? [] : handled.Effects;
 
@@ -699,9 +730,30 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         foreach (var effect in effects)
             if (effect is ExecuteEffect { Recorded: true } execute)
                 issued.Add(Issue(execute, now, trigger.Headers));
+            else if (effect is WorkEffect work)
+            {
+                try
+                {
+                    issued.Add(new IssuedEffect(effect, Issue(work.Work, now, trigger.Headers)));
+                }
+                catch (InvalidOperationException error)
+                {
+                    _log.Error(error, "Could not issue work for entity {0}.", PersistenceId);
+                    if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
+                        origin.Tell(new Status.Failure(error), Self);
+                    if (reminder is not null)
+                        NackReminder(reminder, error.Message);
+                    StopIfRequested();
+                    return;
+                }
+            }
 
-        var earliestIssued = issued.Where(effect => effect.Record is not null).Select(effect => effect.Record!.NextAt)
-            .DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
+        var earliestIssued = issued.Select(effect => effect.Record switch
+        {
+            EffectIssued issuedEffect => issuedEffect.NextAt,
+            IStoredWork work => NextAttemptAt(now, work.Options.Policy, 1),
+            _ => DateTimeOffset.MaxValue,
+        }).DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
         if (earliestIssued != DateTimeOffset.MaxValue && (!_wakeStored || earliestIssued < _wakeDue))
         {
             // The wake is stored before the write, so no crash can leave an effect with nothing to wake the entity.
@@ -778,6 +830,24 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
                 case EffectGaveUp gaveUp:
                     if (_pending.Remove(gaveUp.Id, out var closed))
                         ObserveEffect(gaveUp.Id, closed.Effect, EffectStage.GaveUp, gaveUp.Attempts, closed.Headers);
+                    break;
+                case IStoredWork work:
+                    var workSequence = LastSequenceNr;
+                    journaled[next++].Sequence = workSequence;
+                    Track(work, workSequence);
+                    _origins[workSequence] = origin;
+                    ObserveWork(workSequence, work, WorkStage.Issued, 0);
+                    break;
+                case WorkAttemptStarted attempt:
+                    Track(attempt);
+                    break;
+                case WorkSettled settled:
+                    if (_pending.Remove(settled.Id, out var finished) && finished.Effect is IStoredWork stored)
+                    {
+                        Forget(settled.Id);
+                        _workAlerts.Remove(settled.Id);
+                        ObserveWork(settled.Id, stored, (WorkStage)settled.Stage, finished.Attempt);
+                    }
                     break;
                 default:
                     Apply((TEvent)entry);
@@ -896,7 +966,7 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
     /// <paramref name="start"/>, gets no answer. Without a policy: when the attempt counts as interrupted.
     /// </summary>
     private DateTimeOffset NextAttemptAt(DateTimeOffset start, RetryPolicy? policy, int attempt) =>
-        start + _options.EffectTimeout + (policy?.WaitAfter(attempt) ?? WakeMargin);
+        start + _options.WorkTimeout + (policy?.WaitAfter(attempt) ?? WakeMargin);
 
     /// <summary>
     /// The host asks the entity to stop. With an <c>Execute</c> handler in flight the entity stops later, once
@@ -1051,6 +1121,13 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
 
         _retryAt.Remove(due.Sequence);
         var origin = OriginOf(due.Sequence);
+        if (pending.Effect is IStoredWork)
+        {
+            var attempt = new WorkAttemptStarted(due.Sequence, due.Attempt, _timeProvider.Now);
+            Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [attempt],
+                then: () => StartAttempt(due.Sequence, origin));
+            return;
+        }
         if (DeliveryOf(pending.Effect) is null)
         {
             _log.Error("Effect {0} (id {1}) of entity [{2}/{3}] has no handler any more, so it cannot be attempted again. " +
@@ -1069,6 +1146,12 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
     private void StartAttempt(long sequence, IActorRef origin)
     {
         if (!_pending.TryGetValue(sequence, out var pending)) return;
+
+        if (pending.Effect is IStoredWork work)
+        {
+            StartWork(pending, work, origin);
+            return;
+        }
 
         if (DeliveryOf(pending.Effect) is not { } delivery)
         {
@@ -1100,8 +1183,27 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         _wakeDue = DateTimeOffset.MaxValue;
         DeferStashing(async () =>
         {
-            if (_pending.Count > 0) await TryStoreWakeAsync(WakeMargin);
+            var now = _timeProvider.Now;
+            var ready = _retryAt.Where(retry => retry.Value <= now && _pending[retry.Key].Effect is IStoredWork)
+                .Select(retry => new RetryDue(retry.Key, _pending[retry.Key].Attempt + 1)).ToArray();
+            if (_pending.Values.Any(pending => pending.Effect is IStoredWork))
+            {
+                try
+                {
+                    await StoreWakeAsync(NextWake(WakeMargin));
+                }
+                catch (Exception error) when (!_lifetime.IsCancellationRequested)
+                {
+                    _log.Error(error, "Could not store the work wake reminder for {0}.", PersistenceId);
+                    NackReminder(envelope, error.Message);
+                    return;
+                }
+            }
+            else if (_pending.Count > 0)
+                await TryStoreWakeAsync(WakeMargin);
             AckReminder(envelope);
+            foreach (var retry in ready)
+                Self.Tell(retry, Self);
             StopIfRequested();
         });
     }
@@ -1185,6 +1287,7 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         {
             switch (effect)
             {
+                case WorkEffect:
                 case ExecuteEffect { Recorded: true }:
                     // Started at its place among the effects, not awaited: a later Reply leaves at once.
                     var current = issued[recorded++];
@@ -1192,7 +1295,7 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
                     if (current.Sequence == 0)
                     {
                         _log.Error("The effect {0} of entity [{1}/{2}] was not journaled, so it is not run.",
-                            current.Execute.Effect.GetType().Name, EntityType.Value, _entityId.Value);
+                            current.Effect.GetType().Name, EntityType.Value, _entityId.Value);
                         break;
                     }
 
@@ -1203,17 +1306,9 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
                     origin.Tell(reply.Response, Self);
                     break;
 
-                case TellEffect tell:
-                    tell.Recipient.Tell(tell.Message, Self);
-                    break;
-
                 case ExecuteEffect execute:
                     // A workflow's own work. Started, not awaited: the outcome returns as an EffectCompleted message.
                     await StartExecuteAsync(execute, origin, headers);
-                    break;
-
-                case SendEffect send:
-                    StartSend(send, origin, headers);
                     break;
 
                 case RunEffect run:
@@ -1344,42 +1439,6 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         }, TaskScheduler.Default);
     }
 
-    private void StartSend(SendEffect send, IActorRef origin, ImmutableDictionary<string, string>? headers)
-    {
-        if (send.ResolveRegion is null)
-            throw new InvalidOperationException("A SendEffect must be created through Handled.Send.");
-
-        IActorRef region;
-        try
-        {
-            region = send.ResolveRegion(Context.System);
-        }
-        catch (MissingActorRegistryEntryException error)
-        {
-            throw new InvalidOperationException(
-                $"No durable entity type with command protocol {send.CommandType} is hosted in this ActorSystem, so " +
-                $"entity [{EntityType.Value}/{_entityId.Value}] cannot send to [{send.Target.Value}]. For a union " +
-                $"protocol, name it explicitly: Send<{send.CommandType.Name}Command>(...).", error);
-        }
-
-        var self = Self;
-        var lifetime = _lifetime.Token;
-        var log = _log;
-        // Ask gives the target a reply address that lives until it answers, and ties the answer to the origin
-        // of the command that issued the send. The entity's own reminders are its deadline, not this call.
-        object message = headers is null ? send.Command : new Carried(send.Command, headers);
-        _ = region.Ask(new ShardingEnvelope(send.Target.Value, message), timeout: null, cancellationToken: lifetime)
-            .ContinueWith(t =>
-            {
-                if (lifetime.IsCancellationRequested) return;
-
-                if (t.IsCompletedSuccessfully)
-                    self.Tell(new ForeignReply(t.Result, origin, headers), self);
-                else
-                    log.Warning(t.Exception, "Send of {0} to [{1}] got no reply", send.Command.GetType().Name, send.Target.Value);
-            }, TaskScheduler.Default);
-    }
-
     private readonly record struct EffectOutcome(object? Result, Exception? Failure);
 
     /// <summary>
@@ -1394,7 +1453,7 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         TimeSpan? timeout,
         ImmutableDictionary<string, string>? headers)
     {
-        var limit = timeout ?? _options.EffectTimeout;
+        var limit = timeout ?? _options.WorkTimeout;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         cts.CancelAfter(limit);
 
@@ -1525,6 +1584,9 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
 
         public static Trigger FromAnswer(long sequence, TCommand command, ImmutableDictionary<string, string>? headers) =>
             new(CauseKind.EffectAnswer, null, sequence, command, true, headers);
+
+        public static Trigger FromWork(long sequence, ImmutableDictionary<string, string>? headers) =>
+            new(CauseKind.WorkAnswer, null, sequence, default, false, headers);
     }
 
     // The text of an effect's public id. Built from the journal sequence of its EffectIssued.
@@ -1542,6 +1604,7 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         {
             CauseKind.Timer => new EventCause(CauseKind.Timer, trigger.Key),
             CauseKind.EffectAnswer => new EventCause(CauseKind.EffectAnswer, EffectIdText(trigger.Sequence)),
+            CauseKind.WorkAnswer => new EventCause(CauseKind.WorkAnswer, EffectIdText(trigger.Sequence)),
             CauseKind.AfterRecovery => new EventCause(CauseKind.AfterRecovery, null),
             _ => new EventCause(CauseKind.Command, null),
         };
@@ -1752,13 +1815,9 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
     /// A recorded <c>Execute</c> of a decision, its record, and the id the record got in the write. A null record: the
     /// call was refused before the write.
     /// </summary>
-    private sealed record IssuedEffect(ExecuteEffect Execute, EffectIssued? Record)
+    private sealed record IssuedEffect(EntityEffect Effect, object? Record)
     {
         /// <summary>The sequence number of its <see cref="EffectIssued"/>. 0 until the write succeeds.</summary>
         public long Sequence { get; set; }
     }
-
-    /// <summary>Another entity's reply to a <c>Send</c>, with the origin and headers of the decision that issued it. In memory only.</summary>
-    private sealed record ForeignReply(object Message, IActorRef Origin, ImmutableDictionary<string, string>? Headers)
-        : INoSerializationVerificationNeeded;
 }

@@ -49,6 +49,13 @@ internal sealed class EntityRef<TCommand, TState, TEvent>(
         return Read(reply);
     }
 
+    public async Task<IReadOnlyList<PendingWorkGroup>> GetPendingWorkAsync(CancellationToken cancellationToken = default)
+    {
+        var reply = await region.Ask<PendingWorkReply>(
+            new ShardingEnvelope(id.Value, GetPendingWork.Instance), cancellationToken);
+        return reply.Groups;
+    }
+
     public Task<StateSnapshot<TState>> WaitForStateAsync(Func<TState, bool> until, CancellationToken cancellationToken) =>
         StateSubscription.WaitAsync(system, region, id, Read, until, cancellationToken);
 

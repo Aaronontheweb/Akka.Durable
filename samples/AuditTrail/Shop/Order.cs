@@ -3,8 +3,9 @@ using Akka.Serialization.V2;
 namespace Akka.Durable.Samples.AuditTrail.Shop;
 
 using OrderContext = DecisionContext<OrderState, OrderCommand, OrderEvent>;
+using OrderWork = Work<OrderState, OrderCommand, OrderEvent>;
 
-// An order. Placing it reserves stock (a recorded effect) and sets a timer. If the order is still unpaid when the
+// An order. Placing it reserves stock and sets a timer. If the order is still unpaid when the
 // timer fires, it expires. Nothing here knows about the caller.
 
 /// <summary>Marks every type of the shop that the one serializer handles.</summary>
@@ -30,12 +31,8 @@ public sealed record PayOrder : IShopProtocol, IReplies<OrderCommand, OrderReply
 [AkkaSerializable(Manifest = "shop-expire-v1", AllowEmpty = true)]
 public sealed record Expire : IShopProtocol;
 
-/// <summary>The answer of the stock reservation, or its give-up.</summary>
-[AkkaSerializable(Manifest = "shop-stock-result-v1")]
-public sealed record StockResult([property: AkkaField(0)] bool Reserved) : IShopProtocol;
-
 [AkkaSerializable(Manifest = "shop-order-command-v1")]
-public readonly union OrderCommand(PlaceOrder, PayOrder, Expire, StockResult) : IShopProtocol;
+public readonly union OrderCommand(PlaceOrder, PayOrder, Expire) : IShopProtocol;
 
 // Events
 [AkkaSerializable(Manifest = "shop-order-placed-v1")]
@@ -53,22 +50,8 @@ public sealed record OrderExpired : IShopProtocol;
 [AkkaSerializable(Manifest = "shop-order-event-v1")]
 public readonly union OrderEvent(OrderPlaced, StockConfirmed, OrderPaid, OrderExpired) : IShopProtocol;
 
-// Reply and effect
 [AkkaSerializable(Manifest = "shop-order-reply-v1")]
 public sealed record OrderReply([property: AkkaField(0)] string Status) : IShopProtocol;
-
-[AkkaSerializable(Manifest = "shop-reserve-stock-v1")]
-public sealed record ReserveStock([property: AkkaField(0)] string Order, [property: AkkaField(1)] string Item) : IShopProtocol;
-
-/// <summary>Asks the stock entity to reserve one unit, and answers the order with the result.</summary>
-public sealed class ReserveStockHandler(IEntityRefs<StockCommand> stock) : IEffectHandler<ReserveStock, OrderCommand>
-{
-    public async Task<OrderCommand> HandleAsync(ReserveStock effect, EffectDelivery delivery, CancellationToken cancellationToken)
-    {
-        await stock.Get(new EntityId(effect.Item)).Ask(new Reserve(effect.Order), cancellationToken);
-        return new StockResult(true);
-    }
-}
 
 public static class Order
 {
@@ -76,15 +59,15 @@ public static class Order
         new EntityTypeName("order"),
         _ => new OrderState("new"),
         (state, command, ctx) => Decide(state, command, ctx, expireAfter),
-        Evolve,
-        GaveUp: _ => new StockResult(false));
+        Evolve);
 
     private static Decision<OrderCommand, OrderEvent> Decide(
         OrderState state, OrderCommand command, OrderContext ctx, TimeSpan expireAfter) =>
         command switch
         {
             PlaceOrder c when state.Status == "new" => ctx.Persist(new OrderPlaced(c.Item))
-                .Execute(new ReserveStock(ctx.EntityId.Value, c.Item))
+                .Then(OrderWork.Ask(Stock.Definition.At(new EntityId(c.Item)), new Reserve(ctx.EntityId.Value),
+                    Retry.Once, then: OnReserved, gaveUp: OnReservationGaveUp))
                 .Schedule("expire", expireAfter, new Expire())
                 .Reply(c, new OrderReply("placed")),
             PlaceOrder c => ctx.None().Reply(c, new OrderReply(state.Status)),
@@ -96,8 +79,13 @@ public static class Order
             Expire when state.Status == "placed" => ctx.Persist(new OrderExpired()),
             Expire => ctx.Ignore(),
 
-            StockResult r => ctx.Persist(new StockConfirmed(r.Reserved)),
         };
+
+    private static Decision<OrderCommand, OrderEvent> OnReserved(OrderState state, StockReply reply, OrderContext ctx) =>
+        ctx.Persist(new StockConfirmed(true));
+
+    private static Decision<OrderCommand, OrderEvent> OnReservationGaveUp(OrderState state, OrderContext ctx) =>
+        ctx.Persist(new StockConfirmed(false));
 
     private static OrderState Evolve(OrderState state, OrderEvent @event) =>
         @event switch
@@ -105,6 +93,6 @@ public static class Order
             OrderPlaced => new OrderState("placed"),
             OrderPaid => new OrderState("paid"),
             OrderExpired => new OrderState("expired"),
-            _ => state,
+            StockConfirmed => state,
         };
 }

@@ -10,8 +10,7 @@ using Xunit;
 namespace Akka.Durable.Tests.Hosting;
 
 /// <summary>
-/// One entity drives another through Send, receives its replies as commands through Accepts, and answers
-/// the asker that started the work. Both entity types are hosted locally in the same process.
+/// One entity drives another through work, uses typed continuations, and answers the original asker.
 /// </summary>
 public sealed class TallyWorkflowSpecs(ITestOutputHelper output) : DurableEntityTestKit(output)
 {
@@ -92,11 +91,11 @@ public sealed class TallyWorkflowSpecs(ITestOutputHelper output) : DurableEntity
         DeciderScenario.For(Tally.Definition)
             .When(request)
             .ThenPersisted(new TallyStarted(request))
-            .ThenSent<CounterCommand>(new EntityId("c9"), new Increment(2));
+            .Ask(Counter.Definition.At(new EntityId("c9")), new Increment(2));
 
         DeciderScenario.For(Tally.Definition)
             .Given(new TallyStarted(request))
-            .When(new CounterCounted(7))
+            .WhenAnswered(Tally.ReadCount(request), new CountIs(7))
             .ThenPersisted(new TallyFinished(7))
             .ThenReplied(request, new TallyDone(7))
             .ThenEffects(typeof(ReplyEffect), typeof(StopEffect));

@@ -171,7 +171,7 @@ public sealed class WorkflowSendShardedSpecs(ITestOutputHelper output) : Workflo
 public sealed class WorkflowSendTimeoutSpecs(ITestOutputHelper output) : BumpWorkflowKit(output)
 {
     protected override WorkflowDefinition<BumpInput, Sending, BumpFact, Ended> Definition =>
-        Bump.Definition with { Options = EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) } };
+        Bump.Definition with { Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) } };
 
     [Fact]
     public async Task A_send_with_no_reply_within_the_effect_timeout_gives_up_as_timed_out()

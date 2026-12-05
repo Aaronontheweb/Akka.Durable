@@ -137,7 +137,7 @@ public sealed class WorkflowAlpha4DataSpecs
     public async Task A_running_state_written_without_attempts_and_delay_is_read_with_both_empty_and_the_workflow_goes_on()
     {
         // The first system: the charge hangs, and a snapshot is taken with the second event (the start, the reservation).
-        using var rig = new SqlCheckoutRig { SnapshotEvery = 2, EffectTimeout = TimeSpan.FromSeconds(30) };
+        using var rig = new SqlCheckoutRig { SnapshotEvery = 2, WorkTimeout = TimeSpan.FromSeconds(30) };
         var first = new CheckoutServices { Charge = (_, ct) => Task.Delay(Timeout.Infinite, ct).ContinueWith<CheckoutFact>(_ => default) };
         using (var one = await rig.StartAsync(first))
         {
@@ -188,7 +188,7 @@ public sealed class WorkflowAlpha4DataSpecs
     {
         // The first system: the charge is declined, the undo is refused once (the repeat is journaled as the fourth
         // event), and the second undo hangs.
-        using var rig = new SqlCheckoutRig { EffectTimeout = TimeSpan.FromSeconds(30) };
+        using var rig = new SqlCheckoutRig { WorkTimeout = TimeSpan.FromSeconds(30) };
         var undone = 0;
         var first = new CheckoutServices
         {

@@ -21,7 +21,7 @@ public enum GaveUpReason
 
     /// <summary>
     /// The handler, or the entity a command was sent to, did not answer within
-    /// <see cref="EntityOptions.EffectTimeout"/>.
+    /// <see cref="EntityOptions.WorkTimeout"/>.
     /// </summary>
     TimedOut = 1,
 
@@ -75,7 +75,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// once with an outcome.
 /// </summary>
 /// <param name="TypeName">The workflow type's name.</param>
-/// <param name="Start">The state a new workflow begins in.</param>
+/// <param name="InitialState">The state a new workflow begins in.</param>
 /// <param name="Work">
 /// The work a state needs. A pure function of the state: it is called again whenever the library needs to
 /// know what a state's work is, so it must give the same answer every time.
@@ -87,7 +87,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// <param name="GaveUp">The fact that says a piece of work got no answer.</param>
 /// <param name="Options">
 /// The settings of the entity type that hosts the workflow: shards, idle passivation, persistence id and plugins.
-/// <see cref="EntityOptions.EffectTimeout"/> is the time one attempt at a piece of work may take. After that its
+/// <see cref="EntityOptions.WorkTimeout"/> is the time one attempt at a piece of work may take. After that its
 /// result counts as unknown and the workflow receives the give-up fact.
 /// </param>
 /// <typeparam name="TInput">The record the workflow starts with. Available in every state.</typeparam>
@@ -118,7 +118,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// </remarks>
 public sealed record WorkflowDefinition<TInput, TState, TFact, TOutcome>(
     WorkflowTypeName TypeName,
-    Func<TInput, TState> Start,
+    Func<TInput, TState> InitialState,
     Func<TState, WorkContext<TInput, TFact>, WorkList<TFact>> Work,
     Func<TState, TFact, DecideContext<TInput, TState, TOutcome>, Transition<TState, TOutcome>> Decide,
     Func<CancelRequest, TFact> Cancel,
@@ -129,6 +129,16 @@ public sealed record WorkflowDefinition<TInput, TState, TFact, TOutcome>(
     where TFact : notnull
     where TOutcome : notnull
 {
+    /// <summary>Builds work that starts this workflow at the given id.</summary>
+    public WorkItem Start(WorkflowId id, TInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return new TargetWork(new StartRequest(TypeName, id, input, typeof(TInput)), Retry.Default);
+    }
+
+    /// <summary>Addresses a workflow of this type for a durable signal.</summary>
+    public WorkflowTarget<TFact> Of(WorkflowId id) => new(TypeName, id);
+
     internal ImmutableDictionary<Type, Func<object, TFact>> Accepted { get; init; } =
         ImmutableDictionary<Type, Func<object, TFact>>.Empty;
 
@@ -150,7 +160,7 @@ public sealed record WorkflowDefinition<TInput, TState, TFact, TOutcome>(
 /// </summary>
 /// <remarks>
 /// <para>Work and a wait are different. Work is a call to a service. It holds facts from outside while it has
-/// no answer, and it gives up after <see cref="EntityOptions.EffectTimeout"/>.</para>
+/// no answer, and it gives up after <see cref="EntityOptions.WorkTimeout"/>.</para>
 /// <para>A wait holds nothing: a fact from outside is decided at once. It can last months and it never gives
 /// up. A timer is decided when it is due and the workflow is at rest. One that comes due while work is in flight
 /// is decided when the work settles, if the workflow is still in that state. A timer belongs to its state: once

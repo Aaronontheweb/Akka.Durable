@@ -25,7 +25,7 @@ public sealed class OutboxSqlSpecs : IDisposable
 
     // Attempts that fail leave 1.5 s before the next; an attempt that hangs is cut off after 1 s. So a host that stops
     // soon after attempt 2 starts has journaled nothing more.
-    private static readonly EntityOptions Options = EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(1) };
+    private static readonly EntityOptions Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(1) };
 
     private async Task<IHost> StartHost(ProbeWorld world)
     {

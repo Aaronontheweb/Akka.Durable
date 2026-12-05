@@ -21,7 +21,7 @@ public abstract class OutboxCallsSpecs(ITestOutputHelper output) : EntityCallsKi
     // The wake of a call without a policy is due at time-out + 5 s, plus room for a slow machine.
     private static readonly TimeSpan Patience = CallTimeout + TimeSpan.FromSeconds(5) + TimeSpan.FromSeconds(20);
 
-    protected override EntityOptions Options => EntityOptions.Default with { EffectTimeout = CallTimeout };
+    protected override EntityOptions Options => EntityOptions.Default with { WorkTimeout = CallTimeout };
 
     protected SwitchableReminderStorage ReminderStore { get; } = new();
 

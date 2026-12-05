@@ -72,6 +72,9 @@ public interface IDurableEntityRef<in TCommand, TState, TEvent> : IEntityRef<TCo
     /// </remarks>
     Task<StateSnapshot<TState>> GetStateAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Reads pending work grouped by operation and continuation names.</summary>
+    Task<IReadOnlyList<PendingWorkGroup>> GetPendingWorkAsync(CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Waits until the entity's state satisfies <paramref name="until"/>, and returns that snapshot. Returns after
     /// one round trip when the current state already satisfies it. Activates the entity if needed.

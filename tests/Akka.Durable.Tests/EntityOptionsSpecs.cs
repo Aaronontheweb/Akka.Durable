@@ -22,7 +22,7 @@ public class EntityOptionsSpecs
         var options = EntityOptions.Default;
 
         Assert.Same(EntityOptions.DefaultPersistenceIdFactory, options.PersistenceIdFactory);
-        Assert.Equal(TimeSpan.FromSeconds(30), options.EffectTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.WorkTimeout);
         Assert.Equal(TimeSpan.FromMinutes(2), options.PassivateIdleAfter);
         Assert.Equal(100, options.NumberOfShards);
         Assert.False(options.SkipUnrecognizedJournalEntries);

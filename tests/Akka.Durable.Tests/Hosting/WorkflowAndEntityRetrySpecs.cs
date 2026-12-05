@@ -28,7 +28,7 @@ public sealed class WorkflowAndEntityRetrySpecs(ITestOutputHelper output) : Work
     protected override void ConfigureMore(AkkaConfigurationBuilder builder) => builder
         .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
         .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
-        .WithDurableEntity(ProbeEntity.Definition(_world, EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(30),  }));
+        .WithDurableEntity(ProbeEntity.Definition(_world, EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(30),  }));
 
     private IDurableEntityRef<CounterCommand, CounterState, CounterEvent> Counter(string id) =>
         DurableEntityRef<CounterCommand, CounterState, CounterEvent>(id);

@@ -99,7 +99,7 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
 /// </summary>
 public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec(output)
 {
-    private static EntityOptions ShortTimeout => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) };
+    private static EntityOptions ShortTimeout => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
     /// <summary>
     /// The function was called once, with the issued effect by value, and Decide received the command it returned and
@@ -122,7 +122,7 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
     [Theory]
     [InlineData("throw", GaveUpReason.Failed)]
     [InlineData("nothing", GaveUpReason.Failed)] // an answer that is the empty union is no answer
-    [InlineData("hang", GaveUpReason.TimedOut)] // past EntityOptions.EffectTimeout
+    [InlineData("hang", GaveUpReason.TimedOut)] // past EntityOptions.WorkTimeout
     public async Task A_handler_that_fails_or_runs_out_of_time_gives_up_through_the_definitions_GaveUp(
         string how, GaveUpReason reason)
     {

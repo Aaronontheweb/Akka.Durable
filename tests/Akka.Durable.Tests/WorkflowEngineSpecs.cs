@@ -370,7 +370,7 @@ internal static class PairedWork
 
     public static readonly WorkflowDefinition<string, string, string, string> Definition = new(
         new WorkflowTypeName("paired"),
-        Start: _ => "pair",
+        InitialState: _ => "pair",
         Work: (_, ctx) => ctx.All(ctx.Execute(new Step("first")), ctx.Execute(new Step("second"))),
         Decide: (_, _, ctx) => ctx.Stay(),
         Cancel: _ => "cancel",

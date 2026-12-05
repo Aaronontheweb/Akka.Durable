@@ -121,7 +121,7 @@ public static class Checkout
 {
     public static readonly WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =
         new(new WorkflowTypeName("checkouts"),
-            Start: _ => new Reserving(),
+            InitialState: _ => new Reserving(),
             Work,
             Decide,
             Cancel: request => new CancelRequested(request.Reason, request.By),

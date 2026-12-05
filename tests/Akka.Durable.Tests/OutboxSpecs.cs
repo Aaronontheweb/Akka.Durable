@@ -51,7 +51,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
 
     #region Helpers
 
-    private static EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) };
+    private static EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
     private IActorRef Spawn(string id)
     {

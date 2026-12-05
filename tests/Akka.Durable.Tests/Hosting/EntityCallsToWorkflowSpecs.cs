@@ -193,7 +193,7 @@ public sealed class LocalEntityCallsInFlightSpecs(ITestOutputHelper output) : En
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(1);
 
     protected override EntityOptions Options =>
-        EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(30), PassivateIdleAfter = IdleTimeout };
+        EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(30), PassivateIdleAfter = IdleTimeout };
 
     [Theory]
     [InlineData("start")]
@@ -236,7 +236,7 @@ public sealed class LocalEntityCallsInFlightSpecs(ITestOutputHelper output) : En
 public sealed class LocalEntityCallsPassivatedSpecs(ITestOutputHelper output) : EntityCallsKit(output)
 {
     protected override EntityOptions Options =>
-        EntityOptions.Default with { EffectTimeout = Interval, PassivateIdleAfter = TimeSpan.FromMilliseconds(300) };
+        EntityOptions.Default with { WorkTimeout = Interval, PassivateIdleAfter = TimeSpan.FromMilliseconds(300) };
 
     [Fact]
     public async Task A_start_that_gets_no_answer_is_completed_by_the_wake_after_the_entity_was_passivated()
@@ -302,7 +302,7 @@ public sealed class LocalUndeclaredWorkflowCallSpecs(ITestOutputHelper output) :
 /// </summary>
 public sealed class LocalEntityCallsRestartSpecs(ITestOutputHelper output) : EntityCallsKit(output)
 {
-    protected override EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(4) };
+    protected override EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(4) };
 
     protected override TimeSpan Quiet => TimeSpan.FromSeconds(5);
 

@@ -21,7 +21,7 @@ public abstract class ProbeHostingSpec(ITestOutputHelper output) : CounterHostin
 
     protected ProbeWorld World { get; } = new();
 
-    protected virtual EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(500) };
+    protected virtual EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(500) };
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
         ProbeEntity.Definition(World, Options);
@@ -173,7 +173,7 @@ public abstract class RecordedExecutePassivationSpec(ITestOutputHelper output) :
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(1);
 
     protected override EntityOptions Options =>
-        EntityOptions.Default with { PassivateIdleAfter = IdleTimeout, EffectTimeout = TimeSpan.FromSeconds(3) };
+        EntityOptions.Default with { PassivateIdleAfter = IdleTimeout, WorkTimeout = TimeSpan.FromSeconds(3) };
 
     [Fact]
     public async Task A_time_out_that_ends_a_deferred_stop_is_journaled_as_a_give_up_before_the_entity_stops()

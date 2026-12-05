@@ -7,10 +7,10 @@ using Xunit;
 namespace Akka.Durable.Tests.Hosting;
 
 /// <summary>
-/// <see cref="EntityOptions.EffectTimeout"/> must be positive, for entities and workflows, local and sharded,
+/// <see cref="EntityOptions.WorkTimeout"/> must be positive, for entities and workflows, local and sharded,
 /// and the refusal comes at registration, not when the first effect runs.
 /// </summary>
-public class EffectTimeoutRegistrationSpecs
+public class WorkTimeoutRegistrationSpecs
 {
     // Null means the definition carries no options at all, so the defaults apply.
     public static readonly TheoryData<bool, bool, long?, bool> Rows = Build();
@@ -43,7 +43,7 @@ public class EffectTimeoutRegistrationSpecs
     [MemberData(nameof(Rows))]
     public void Only_a_positive_effect_timeout_can_be_registered(bool workflow, bool sharded, long? ticks, bool accepted)
     {
-        var options = ticks is { } t ? EntityOptions.Default with { EffectTimeout = TimeSpan.FromTicks(t) } : null;
+        var options = ticks is { } t ? EntityOptions.Default with { WorkTimeout = TimeSpan.FromTicks(t) } : null;
 
         if (accepted)
         {

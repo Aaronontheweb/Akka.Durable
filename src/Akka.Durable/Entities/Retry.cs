@@ -10,7 +10,7 @@ namespace Akka.Durable;
 /// <para>The policy is journaled with each effect when it is issued, so a pending effect keeps the promise made then,
 /// also after a deployment that changes the registration.</para>
 /// </remarks>
-public sealed record RetryPolicy
+public record RetryPolicy
 {
     internal RetryPolicy(TimeSpan first, TimeSpan max, int? attempts)
     {
@@ -41,6 +41,18 @@ public sealed record RetryPolicy
     }
 }
 
+/// <summary>A policy that must settle through a give-up continuation if delivery fails.</summary>
+public sealed record BoundedRetry : RetryPolicy
+{
+    internal BoundedRetry(TimeSpan first, TimeSpan max, int attempts) : base(first, max, attempts) { }
+}
+
+/// <summary>A policy that permits retries until an attempt is acknowledged.</summary>
+public sealed record UnboundedRetry : RetryPolicy
+{
+    internal UnboundedRetry(TimeSpan first, TimeSpan max) : base(first, max, attempts: null) { }
+}
+
 /// <summary>Builds the retry policies for <c>AddEffectHandler</c>.</summary>
 /// <remarks>
 /// There are no defaults without numbers, no jitter and no filter on exceptions. A value that is not valid throws
@@ -48,14 +60,19 @@ public sealed record RetryPolicy
 /// </remarks>
 public static class Retry
 {
+    /// <summary>A single attempt.</summary>
+    public static BoundedRetry Once { get; } = new(TimeSpan.Zero, TimeSpan.Zero, 1);
+
+    internal static UnboundedRetry Default { get; } = UntilAcknowledged(TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1));
+
     /// <summary>Waits <paramref name="every"/> before each new attempt, for <paramref name="attempts"/> attempts in all.</summary>
     /// <param name="every">The wait between two attempts. Positive.</param>
     /// <param name="attempts">How many attempts in all, the first included. At least 2.</param>
-    public static RetryPolicy Every(TimeSpan every, int attempts)
+    public static BoundedRetry Every(TimeSpan every, int attempts)
     {
         Positive(every, nameof(every));
         AtLeastTwo(attempts);
-        return new RetryPolicy(every, every, attempts);
+        return new BoundedRetry(every, every, attempts);
     }
 
     /// <summary>
@@ -64,11 +81,11 @@ public static class Retry
     /// <param name="first">The wait before attempt 2. Positive, and not greater than <paramref name="max"/>.</param>
     /// <param name="max">The longest wait. Positive.</param>
     /// <param name="attempts">How many attempts in all, the first included. At least 2.</param>
-    public static RetryPolicy Backoff(TimeSpan first, TimeSpan max, int attempts)
+    public static BoundedRetry Backoff(TimeSpan first, TimeSpan max, int attempts)
     {
         FirstAndMax(first, max);
         AtLeastTwo(attempts);
-        return new RetryPolicy(first, max, attempts);
+        return new BoundedRetry(first, max, attempts);
     }
 
     /// <summary>
@@ -77,10 +94,10 @@ public static class Retry
     /// </summary>
     /// <param name="first">The wait before attempt 2. Positive, and not greater than <paramref name="max"/>.</param>
     /// <param name="max">The longest wait. Positive.</param>
-    public static RetryPolicy UntilAcknowledged(TimeSpan first, TimeSpan max)
+    public static UnboundedRetry UntilAcknowledged(TimeSpan first, TimeSpan max)
     {
         FirstAndMax(first, max);
-        return new RetryPolicy(first, max, attempts: null);
+        return new UnboundedRetry(first, max);
     }
 
     private static void Positive(TimeSpan value, string name)

@@ -18,7 +18,7 @@ namespace Akka.Durable.Tests;
 public sealed class HeaderEntitySpecs(ITestOutputHelper output) : ObserverSpecsBase(output)
 {
     // The retry of an attempt that was cut off by a restart is due after this time and the policy's wait.
-    protected override EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) };
+    protected override EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
     protected override void AddObservers(IServiceCollection services) => services
         .AddDurableObserver<RecordingObserver>()
@@ -179,7 +179,7 @@ public sealed class HeaderEntitySpecs(ITestOutputHelper output) : ObserverSpecsB
 /// </summary>
 public sealed class TimerHeaderSpecs(ITestOutputHelper output) : ObserverSpecsBase(output)
 {
-    protected override EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) };
+    protected override EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
     protected override void AddObservers(IServiceCollection services) => services
         .AddDurableObserver<RecordingObserver>()

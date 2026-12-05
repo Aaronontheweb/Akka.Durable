@@ -38,7 +38,7 @@ internal sealed class SqlCheckoutRig : IDisposable
     public int SnapshotEvery { get; init; } = 100;
 
     /// <summary>How long one attempt at work may take before it is cut off.</summary>
-    public TimeSpan EffectTimeout { get; init; } = TimeSpan.FromMilliseconds(300);
+    public TimeSpan WorkTimeout { get; init; } = TimeSpan.FromMilliseconds(300);
 
     /// <summary>A refused undo asks <c>Again(after: UndoDelay)</c> instead of <c>Again()</c>.</summary>
     public bool AgainAfterRefusedUndo { get; init; }
@@ -49,7 +49,7 @@ internal sealed class SqlCheckoutRig : IDisposable
 
     private WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition => Checkout.Definition with
     {
-        Options = EntityOptions.Default with { EffectTimeout = EffectTimeout, SnapshotEvery = SnapshotEvery },
+        Options = EntityOptions.Default with { WorkTimeout = WorkTimeout, SnapshotEvery = SnapshotEvery },
         Decide = (state, fact, ctx) => AgainAfterRefusedUndo && (state, fact) is (Undoing, UndoRefused)
             ? ctx.Again(UndoDelay)
             : Checkout.Decide(state, fact, ctx),

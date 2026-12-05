@@ -136,7 +136,7 @@ let private decideOf state fact = Checkout.definition.Decide.Invoke(state, fact,
 
 [<Fact>]
 let ``Start gives the first state`` () =
-    Assert.Equal(Reserving, Checkout.definition.Start.Invoke input)
+    Assert.Equal(Reserving, Checkout.definition.InitialState.Invoke input)
 
 [<Fact>]
 let ``Work gives the effect each state needs`` () =

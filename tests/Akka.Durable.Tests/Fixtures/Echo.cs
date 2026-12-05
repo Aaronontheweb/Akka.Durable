@@ -39,7 +39,7 @@ public static class Echo
 {
     public static readonly WorkflowDefinition<Shout, Listening, EchoFact, Heard> Definition =
         new(new WorkflowTypeName("echoes"),
-            Start: _ => new Listening(),
+            InitialState: _ => new Listening(),
             Work: (_, ctx) => ctx.Execute(new Repeat(ctx.Input.Text)),
             Decide: (_, fact, ctx) => fact switch
             {

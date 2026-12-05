@@ -54,14 +54,16 @@ internal sealed record WfRunning(
     [property: AkkaField(5)] ImmutableArray<object> Held,
     [property: AkkaField(6)] DateTimeOffset IssuedAt = default,
     [property: AkkaField(7)] ImmutableArray<object>? Attempts = null,
-    [property: AkkaField(8)] DateTimeOffset? Delayed = null) : IDurableEntityProtocol
+    [property: AkkaField(8)] DateTimeOffset? Delayed = null,
+    [property: AkkaField(9)] ImmutableArray<string>? Signals = null) : IDurableEntityProtocol
 {
     // ImmutableArray compares by reference; compare its contents so records with equal data are equal.
     public bool Equals(WfRunning? other) =>
         other is not null && Equals(Input, other.Input) && Equals(State, other.State) && Entry == other.Entry
         && EnteredAt == other.EnteredAt && Settled.SequenceEqual(other.Settled)
         && Held.SequenceEqual(other.Held) && IssuedAt == other.IssuedAt
-        && WorkAttempts.Of(Attempts).SequenceEqual(WorkAttempts.Of(other.Attempts)) && Delayed == other.Delayed;
+        && WorkAttempts.Of(Attempts).SequenceEqual(WorkAttempts.Of(other.Attempts)) && Delayed == other.Delayed
+        && (Signals ?? []).SequenceEqual(other.Signals ?? []);
 
     public override int GetHashCode() =>
         HashCode.Combine(Input, State, Entry, EnteredAt, Settled.Length, Held.Length, IssuedAt, Delayed);
@@ -187,8 +189,11 @@ internal sealed record WfFinishTaken(
     [property: AkkaField(0)] object Outcome,
     [property: AkkaField(1)] DateTimeOffset At) : IDurableEntityProtocol, IDurableJournalRecord;
 
+[AkkaSerializable(Manifest = "durable-wf-signal-received-v1")]
+internal sealed record WfSignalReceived([property: AkkaField(0)] string Id) : IDurableEntityProtocol, IDurableJournalRecord;
+
 [AkkaSerializable(Manifest = "durable-wf-event-v1")]
-internal readonly union WfEvent(WfStarted, WfFactRecorded, WfHeld, WfAttemptStarted, WfAttemptFailed, WfFinishTaken)
+internal readonly union WfEvent(WfStarted, WfFactRecorded, WfHeld, WfAttemptStarted, WfAttemptFailed, WfFinishTaken, WfSignalReceived)
     : IDurableEntityProtocol, IDurableJournalRecord;
 
 // ---- Commands and replies ----
@@ -240,7 +245,8 @@ internal sealed record WfFailed(
 [AkkaSerializable(Manifest = "durable-wf-deliver-v1")]
 internal sealed record WfDeliver(
     [property: AkkaField(0)] object Fact,
-    [property: AkkaField(1)] bool WantsReply)
+    [property: AkkaField(1)] bool WantsReply,
+    [property: AkkaField(2)] string? SignalId = null)
     : IDurableEntityProtocol, IReplies<WfCommand, WfDeliveryReply>
 {
     public WfCommand ToCommand() => new(this);
@@ -317,7 +323,7 @@ internal static class WorkflowWake
     public const string Key = "durable-workflow-wake";
 
     /// <summary>
-    /// How long after <see cref="EntityOptions.EffectTimeout"/> the reminder wakes a workflow whose work has no
+    /// How long after <see cref="EntityOptions.WorkTimeout"/> the reminder wakes a workflow whose work has no
     /// answer. If the process died in the middle of a call, the wake activates the workflow, and the interrupted
     /// work gives up. A live workflow has its answer or its give-up by then, so the wake finds nothing to do.
     /// </summary>
@@ -405,8 +411,8 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
             // An answer for a workflow that has ended. A finished workflow is closed.
             (WfNotStarted or WfFinished, WfAnswer) => ctx.Ignore(),
 
-            (WfRunning running, WfDeliver deliver) => deliver.Fact is TFact
-                ? Deliver(running, deliver.Fact, deliver, deliver.WantsReply, reached, ctx)
+            (WfRunning running, WfDeliver deliver) => deliver.Fact is TFact && deliver.Fact is not IUnion { Value: null }
+                ? DeliverFact(running, deliver, reached, ctx)
                 : ctx.Unhandled(),
             (WfRunning running, WfCancel cancel) => LogCancel(
                 Deliver(running, definition.Cancel(new CancelRequest(cancel.Reason, cancel.By)), cancel, wantsReply: true,
@@ -435,7 +441,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     private Handled<WfCommand, WfEvent> Begin(WfStart start, DecisionContext<WfState, WfCommand, WfEvent> ctx)
     {
         var input = (TInput)start.Input;
-        var first = definition.Start(input);
+        var first = definition.InitialState(input);
 
         return Issue(
             ctx.Persist(new WfStarted(start.Input, first, ctx.UtcNow)).Reply(start, Accepted),
@@ -475,6 +481,18 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     }
 
     /// <summary>A fact from outside: held while work is in flight, otherwise decided at once.</summary>
+    private Handled<WfCommand, WfEvent> DeliverFact(WfRunning running, WfDeliver deliver,
+        DateTimeOffset reached, DecisionContext<WfState, WfCommand, WfEvent> ctx)
+    {
+        if (deliver.SignalId is not { } signal)
+            return Deliver(running, deliver.Fact, deliver, deliver.WantsReply, reached, ctx);
+        if ((running.Signals ?? []).Contains(signal))
+            return ReplyIf(ctx.None(), deliver, deliver.WantsReply, Delivered);
+
+        var decided = Deliver(running, deliver.Fact, deliver, deliver.WantsReply, reached, ctx);
+        return decided with { Events = decided.Events.Insert(0, (WfEvent)new WfSignalReceived(signal)) };
+    }
+
     private Handled<WfCommand, WfEvent> Deliver(
         WfRunning running,
         object fact,
@@ -651,7 +669,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
             else if (at.Phase == WorkPhase.InFlight)
             {
                 // Work that is still in flight past this time is running in this process: look again a margin later.
-                var deadline = at.At + _options.EffectTimeout + WorkflowWake.BackstopMargin;
+                var deadline = at.At + _options.WorkTimeout + WorkflowWake.BackstopMargin;
                 backstop = Earliest(backstop, deadline > reached ? deadline : ctx.UtcNow + WorkflowWake.BackstopMargin);
             }
         }
@@ -884,7 +902,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
             {
                 // The cut-off attempt may still have been running up to its time limit, so the wait counts from there.
                 var record = new WfAttemptFailed(running.Entry, index, cut.Attempt,
-                    cut.At + _options.EffectTimeout + policy.WaitAfter(cut.Attempt));
+                    cut.At + _options.WorkTimeout + policy.WaitAfter(cut.Attempt));
                 handled = handled.Persist(record);
                 after = WorkflowEvolve.Apply(after, record);
             }
@@ -1092,6 +1110,8 @@ internal static class WorkflowEvolve
                 new WfRunning(started.Input, started.First, 1, started.At, [], [], started.At, []),
             (WfRunning running, WfHeld held) =>
                 running with { Held = running.Held.Add(held.Fact) },
+            (WfRunning running, WfSignalReceived signal) =>
+                running with { Signals = (running.Signals ?? []).Add(signal.Id) },
             // A fact taken from the held list leaves it, then its step applies as for any fact.
             (WfRunning running, WfFactRecorded { FromHeld: true } recorded) =>
                 Apply(running with { Held = running.Held.RemoveAt(0) }, recorded),

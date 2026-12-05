@@ -72,7 +72,9 @@ public static class DurableEntityHostingExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="retry">The retry policy. Null: one attempt.</param>
     /// <exception cref="InvalidOperationException">A handler is already registered for <typeparamref name="TEffect"/>.</exception>
-    public static IServiceCollection AddEffectHandler<TEffect, TOutcome, THandler>(
+    public static IServiceCollection AddEffectHandler<TEffect, TOutcome,
+        [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
+            System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicConstructors)] THandler>(
         this IServiceCollection services, RetryPolicy? retry = null)
         where TEffect : notnull
         where THandler : class, IEffectHandler<TEffect, TOutcome>
@@ -97,7 +99,9 @@ public static class DurableEntityHostingExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="retry">The retry policy. Null: one attempt.</param>
     /// <exception cref="InvalidOperationException">A handler is already registered for <typeparamref name="TEffect"/>.</exception>
-    public static IServiceCollection AddEffectHandler<TEffect, THandler>(
+    public static IServiceCollection AddEffectHandler<TEffect,
+        [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
+            System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicConstructors)] THandler>(
         this IServiceCollection services, RetryPolicy? retry = null)
         where TEffect : notnull
         where THandler : class, IEffectHandler<TEffect>
@@ -143,7 +147,11 @@ public static class DurableEntityHostingExtensions
         }
 
         return builder.HostEntity<TState, TCommand, TEvent, EntityRegion<TCommand>>(definition, sharding,
-            (registry, region) => registry.Register<EntityRegion<TCommand, TState, TEvent>>(region), issuesEffects: true);
+            (system, registry, region) =>
+            {
+                registry.Register<EntityRegion<TCommand, TState, TEvent>>(region);
+                WorkTargetRoute.Register(system, workflow: false, definition.TypeName.Value, new(region, typeof(TCommand)));
+            }, issuesEffects: true);
     }
 
     /// <summary>
@@ -159,7 +167,7 @@ public static class DurableEntityHostingExtensions
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         ShardedHosting? sharding,
-        Action<IActorRegistry, IActorRef>? alsoRegister = null,
+        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null,
         bool issuesEffects = false)
     {
         Func<string, Props> EntityProps(ActorSystem system, IDependencyResolver resolver)
@@ -171,10 +179,16 @@ public static class DurableEntityHostingExtensions
         }
 
         var options = definition.Options ?? EntityOptions.Default;
-        if (options.EffectTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(definition), options.EffectTimeout,
-                $"EntityOptions.EffectTimeout for [{definition.TypeName.Value}] was {options.EffectTimeout}; " +
-                "the limit on one piece of work must be positive, or every effect would time out at once.");
+        Positive(nameof(EntityOptions.WorkTimeout), options.WorkTimeout);
+        Positive(nameof(EntityOptions.FirstWorkAlertAfter), options.FirstWorkAlertAfter);
+        Positive(nameof(EntityOptions.WorkAlertInterval), options.WorkAlertInterval);
+
+        void Positive(string option, TimeSpan value)
+        {
+            if (value <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(definition), value,
+                    $"EntityOptions.{option} for [{definition.TypeName.Value}] must be positive.");
+        }
 
         var stopMessage = StopEntity.Instance;
         var passivateIdleAfter = options.PassivateIdleAfter;
@@ -217,7 +231,7 @@ public static class DurableEntityHostingExtensions
 
             return alsoRegister is null
                 ? builder
-                : builder.WithActors(async (_, registry) => alsoRegister(registry, await registry.GetAsync<TRegion>()));
+                : builder.WithActors(async (system, registry) => alsoRegister(system, registry, await registry.GetAsync<TRegion>()));
         }
 
         return builder.WithActors((system, registry, resolver) =>
@@ -227,7 +241,7 @@ public static class DurableEntityHostingExtensions
                 Props.Create(() => new LocalEntityHost(entityProps, stopMessage, passivateIdleAfter)),
                 LocalEntityHost.ActorName(definition.TypeName));
             registry.Register<TRegion>(host);
-            alsoRegister?.Invoke(registry, host);
+            alsoRegister?.Invoke(system, registry, host);
         });
     }
 

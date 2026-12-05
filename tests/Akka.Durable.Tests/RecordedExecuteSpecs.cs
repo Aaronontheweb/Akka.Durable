@@ -91,7 +91,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     /// <summary>The state of a new incarnation, read once its recovery is done.</summary>
     private async Task<CounterState> Recover(string id, EntityOptions? options = null) => await StateOf(Spawn(id, options));
 
-    private static EntityOptions WithTimeout() => EntityOptions.Default with { EffectTimeout = ShortTimeout };
+    private static EntityOptions WithTimeout() => EntityOptions.Default with { WorkTimeout = ShortTimeout };
 
     private static string[] GaveUpDecisions(IEnumerable<string> decided) =>
         [.. decided.Where(d => d.StartsWith("gaveup:", StringComparison.Ordinal))];

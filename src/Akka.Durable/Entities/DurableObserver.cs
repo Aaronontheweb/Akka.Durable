@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -23,6 +24,9 @@ public interface IDurableObserver
     /// <summary>A recorded effect (<c>Execute</c>) moved to a new stage.</summary>
     /// <param name="effect">The effect, and the stage it reached.</param>
     void EffectMoved(in EffectObserved effect) { }
+
+    /// <summary>Recorded work moved to a new stage.</summary>
+    void WorkMoved(in WorkObserved work) { }
 
     /// <summary>A timer of an entity was set, cancelled or fired.</summary>
     /// <param name="timer">The timer, and what happened to it.</param>
@@ -59,6 +63,9 @@ public enum CauseKind
 
     /// <summary>The library's own work after the entity recovered. No command decided the event, so its <see cref="EventSaved.Command"/> is null. Only workflows have it today.</summary>
     AfterRecovery,
+
+    /// <summary>A work continuation.</summary>
+    WorkAnswer,
 }
 
 /// <summary>What started a decision.</summary>
@@ -132,6 +139,29 @@ public readonly record struct EffectObserved(
     DateTimeOffset At,
     IReadOnlyDictionary<string, string> Headers) : IDurableObservation;
 
+/// <summary>The stage of a recorded work request.</summary>
+public enum WorkStage
+{
+    Issued,
+    AttemptStarted,
+    Acknowledged,
+    GaveUp,
+    Skipped,
+    Expired,
+    StillFailing,
+}
+
+/// <summary>A change in the delivery of a recorded work request.</summary>
+public readonly record struct WorkObserved(
+    EntityTypeName EntityType,
+    EntityId EntityId,
+    string Id,
+    IStoredWork Work,
+    WorkStage Stage,
+    int Attempt,
+    DateTimeOffset At,
+    IReadOnlyDictionary<string, string> Headers) : IDurableObservation;
+
 /// <summary>What happened to a timer.</summary>
 public enum TimerStage
 {
@@ -175,7 +205,8 @@ public static class DurableObserverExtensions
     /// with this service collection call it. Call it again to add more observers: they are called in the order added.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    public static IServiceCollection AddDurableObserver<TObserver>(this IServiceCollection services)
+    public static IServiceCollection AddDurableObserver<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TObserver>(this IServiceCollection services)
         where TObserver : class, IDurableObserver
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -208,6 +239,8 @@ internal sealed class EventStreamPublisher(IServiceProvider services) : IDurable
     public void EventSaved(in EventSaved saved) => System.EventStream.Publish(saved);
 
     public void EffectMoved(in EffectObserved effect) => System.EventStream.Publish(effect);
+
+    public void WorkMoved(in WorkObserved work) => System.EventStream.Publish(work);
 
     public void TimerMoved(in TimerObserved timer) => System.EventStream.Publish(timer);
 }

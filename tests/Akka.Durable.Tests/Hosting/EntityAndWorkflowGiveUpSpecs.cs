@@ -26,7 +26,7 @@ public static class SideBySide
     /// <summary>The checkout, with a give-up that names the effect and the reason.</summary>
     public static readonly WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Workflow = new(
         new WorkflowTypeName("checkouts"),
-        Start: _ => new Reserving(),
+        InitialState: _ => new Reserving(),
         Checkout.Work,
         Checkout.Decide,
         Cancel: request => new CancelRequested(request.Reason, request.By),

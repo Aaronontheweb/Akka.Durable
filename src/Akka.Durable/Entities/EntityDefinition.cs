@@ -37,6 +37,9 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     public Ignored Ignore() => Decisions.Ignore();
     public NotHandled Unhandled() => Decisions.Unhandled();
     public Stashed Stash() => Decisions.Stash();
+
+    /// <summary>Asks for another attempt of the same work from its answer continuation.</summary>
+    public Handled<TCommand, TEvent> RetryLater() => None() with { RetryRequested = true };
 }
 
 /// <summary>An entity type: its name, its first state, and the two functions that are its behavior.</summary>
@@ -71,6 +74,9 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
     EntityOptions? Options = null,
     Func<WorkGaveUp, TCommand>? GaveUp = null)
 {
+    /// <summary>Addresses an entity of this type for durable work.</summary>
+    public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
+
     /// <summary>
     /// The library's own work after recovery, for the workflow host: the give-ups of work that was interrupted.
     /// </summary>
@@ -206,13 +212,14 @@ public sealed record EntityOptions
     /// </remarks>
     public int NumberOfShards { get; init; } = 100;
 
-    /// <summary>
-    /// Time budget for one <c>Execute</c> handler call, and the default for <c>Run</c> effects.
-    /// Must be positive: registering an entity or workflow with zero or a negative value throws
-    /// <see cref="ArgumentOutOfRangeException"/>.
-    /// </summary>
-    public TimeSpan EffectTimeout { get; init; } =
-        TimeSpan.FromSeconds(30);
+    /// <summary>The positive time budget for one work attempt.</summary>
+    public TimeSpan WorkTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Age of failing work at its first alert.</summary>
+    public TimeSpan FirstWorkAlertAfter { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Time between alerts while a work request keeps failing.</summary>
+    public TimeSpan WorkAlertInterval { get; init; } = TimeSpan.FromHours(1);
 
     /// <summary>
     /// How long an entity may go without receiving a message before its host passivates it

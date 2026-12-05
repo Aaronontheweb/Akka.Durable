@@ -10,7 +10,6 @@ var builder = WebApplication.CreateBuilder(args);
 var expireAfter = TimeSpan.FromSeconds(builder.Configuration.GetValue("ExpireAfterSeconds", 5));
 
 builder.Services.AddDurableEntities();
-builder.Services.AddShop();
 builder.Services.AddAuditTrail();
 
 builder.Services.AddAkka("audit-trail", akka => akka

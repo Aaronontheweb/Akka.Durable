@@ -27,10 +27,10 @@ Wait about 5 seconds before the last call, to see the expiry. This is the output
 WHEN         ENTITY         EVENT            WHO      DOOR                     ACTION    STARTED BY
 15:45:55.932 order/o-1      OrderPlaced      ann      POST /orders/o-1         ae8beb9b  Command
 15:45:55.976 stock/widget   StockReserved    ann      POST /orders/o-1         ae8beb9b  Command
-15:45:55.992 order/o-1      StockConfirmed   ann      POST /orders/o-1         ae8beb9b  EffectAnswer order/o-1/2
+15:45:55.992 order/o-1      StockConfirmed   ann      POST /orders/o-1         ae8beb9b  WorkAnswer order/o-1/2
 15:45:56.030 order/o-2      OrderPlaced      ann      POST /orders/o-2         29ba97ef  Command
 15:45:56.032 stock/gadget   StockReserved    ann      POST /orders/o-2         29ba97ef  Command
-15:45:56.032 order/o-2      StockConfirmed   ann      POST /orders/o-2         29ba97ef  EffectAnswer order/o-2/2
+15:45:56.032 order/o-2      StockConfirmed   ann      POST /orders/o-2         29ba97ef  WorkAnswer order/o-2/2
 15:45:56.086 order/o-2      OrderPaid        bob      POST /orders/o-2/pay     4a129f87  Command
 15:46:00.987 order/o-1      OrderExpired     system   timer expire             dc3805e7  Timer expire
 ```

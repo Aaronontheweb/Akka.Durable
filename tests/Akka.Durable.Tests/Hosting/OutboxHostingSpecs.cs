@@ -29,7 +29,7 @@ public abstract class OutboxHostingSpec(ITestOutputHelper output) : CounterHosti
 
     protected virtual RetryPolicy? ComputePolicy => null;
 
-    protected virtual EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(500) };
+    protected virtual EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(500) };
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
         ProbeEntity.Definition(World, Options);

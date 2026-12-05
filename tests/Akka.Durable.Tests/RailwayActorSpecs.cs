@@ -46,7 +46,7 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
     {
         definition = (definition ?? Railway.Definition) with
         {
-            Options = EntityOptions.Default with { EffectTimeout = timeout ?? TimeSpan.FromSeconds(10) }
+            Options = EntityOptions.Default with { WorkTimeout = timeout ?? TimeSpan.FromSeconds(10) }
         };
         return Sys.ActorOf(Props.Create(() => new EntityActor<RailwayState, RailwayCommand, RailwayEvent>(
             new EntityId(id), definition, Host.Services, Sys.Scheduler)));

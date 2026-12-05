@@ -31,15 +31,15 @@ public sealed class EntityStartsWorkflowSmokeSpecs(ITestOutputHelper output) : D
             // The entity is registered before the workflow it uses.
             .WithDurableEntity(Billing.Definition with
             {
-                Options = EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(1) },
+                Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(1) },
             })
             .WithDurableWorkflow(Campaign.Definition with
             {
-                Start = input =>
+                InitialState = input =>
                 {
                     if (Interlocked.Increment(ref _starts) == 1 && _failFirstStart)
                         throw new InvalidOperationException("The first start is lost.");
-                    return Campaign.Definition.Start(input);
+                    return Campaign.Definition.InitialState(input);
                 },
             });
 

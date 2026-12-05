@@ -15,7 +15,6 @@ namespace Akka.Durable.Samples.AuditTrail.Tests;
 public sealed class AuditTrailSpecs(ITestOutputHelper output) : DurableEntityTestKit(output)
 {
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) => services
-        .AddShop()
         .AddAuditTrail();
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) => builder
@@ -62,7 +61,7 @@ public sealed class AuditTrailSpecs(ITestOutputHelper output) : DurableEntityTes
         Assert.Equal(("ann", placed1, "test place o-1"), (stock.Who, stock.ActionId, stock.Door));
         var confirmed = Row("order/o-1", "StockConfirmed");
         Assert.Equal(("ann", placed1), (confirmed.Who, confirmed.ActionId));
-        Assert.StartsWith("EffectAnswer", confirmed.Cause);
+        Assert.StartsWith("WorkAnswer", confirmed.Cause);
 
         // o-1 expired, started by its timer: the system did it, and the row names the timer.
         var expired = Row("order/o-1", "OrderExpired");

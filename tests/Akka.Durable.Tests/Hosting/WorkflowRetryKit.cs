@@ -23,12 +23,12 @@ public abstract class WorkflowRetryKit(ITestOutputHelper output) : CheckoutWorkf
     /// <summary>The policy of the charge's handler. Null: no policy.</summary>
     protected virtual RetryPolicy? ChargePolicy => Retry.Backoff(Minute, 5 * Minute, 6);
 
-    protected virtual TimeSpan EffectTimeout => TimeSpan.FromMilliseconds(300);
+    protected virtual TimeSpan WorkTimeout => TimeSpan.FromMilliseconds(300);
 
     protected override WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =>
         Checkout.Definition with
         {
-            Options = EntityOptions.Default with { EffectTimeout = EffectTimeout },
+            Options = EntityOptions.Default with { WorkTimeout = WorkTimeout },
             GaveUp = failure => new WorkStuck($"{failure.What}#{failure.Attempts}[{failure.Error}]", failure.Reason),
         };
 

@@ -130,7 +130,7 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
 
     protected virtual bool Sharded => false;
 
-    protected virtual EntityOptions Options => EntityOptions.Default with { EffectTimeout = Interval };
+    protected virtual EntityOptions Options => EntityOptions.Default with { WorkTimeout = Interval };
 
     protected virtual EntityDefinition<BillingState, BillingCommand, BillingEvent> Entity => Billing.Definition;
 
@@ -171,10 +171,10 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
             .WithDurableEntity(Entity with { Options = Options }, Sharded ? new ShardedHosting() : null)
             .WithDurableWorkflow(Campaign.Definition with
             {
-                Start = input =>
+                InitialState = input =>
                 {
                     Interlocked.Increment(ref _workflowStarts);
-                    return Campaign.Definition.Start(input);
+                    return Campaign.Definition.InitialState(input);
                 },
             }, Sharded ? new ShardedHosting() : null);
     }

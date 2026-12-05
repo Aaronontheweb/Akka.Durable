@@ -55,7 +55,7 @@ public sealed class TypedContractSpecs
                 .Execute(new Compute(new IncrementViaService(1, false)))
                 .Reply(new Increment(1), new Accepted());
             Handled<CounterCommand, CounterEvent> sent = ctx.Persist(new Incremented(1))
-                .Send<CounterCommand>(new EntityId("b"), new Increment(1))
+                .Then(Counter.Definition.At(new EntityId("b")).Ask(new Increment(1)))
                 .Schedule("tick", TimeSpan.FromSeconds(1), new Increment(1));
             Handled<CounterCommand, CounterEvent> ran = ctx.None()
                 .Run<Gate>((gate, ct) => gate.WaitAsync(ct))
@@ -79,7 +79,7 @@ public sealed class TypedContractSpecs
         "ctx.None().Reply(new Noop(), new Accepted());",
         "ctx.None().Reply(new Adjust(1), new Accepted());",
         "ctx.None().Schedule(\"tick\", TimeSpan.FromSeconds(1), new Adjust(1));",
-        "ctx.None().Send<CounterCommand>(new EntityId(\"b\"), new Adjust(1));",
+        "ctx.None().Then(Counter.Definition.At(new EntityId(\"b\")).Ask(new Adjust(1)));",
         "ctx.None().Run<Gate>((gate, ct) => gate.WaitAsync(ct), onSuccess: next => next);",
         "ctx.Persist(new Added(1));",
         // A give-up becomes one of the entity's own commands: not another entity's, and not any other value.
