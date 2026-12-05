@@ -203,7 +203,7 @@ The solution targets `net11.0` and enables preview C# features (C# 15 unions are
 ## Try the workflow authoring draft locally
 
 Follow [one renewal invoice through collection and recovery](samples/RenewalBilling/README.md).
-The sample runs the invoice, payment intent and card workflow in one process with SQLite. Its fault script kills the process while the payment result is unknown and checks the customer's paid term after restart.
+The sample runs the invoice, payment intent and card workflow in one process with SQLite. Its C# recovery tests kill the process while the payment result is unknown and check the customer's paid term after restart.
 
 | Tutorial | What you can try |
 |---|---|

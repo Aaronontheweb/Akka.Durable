@@ -26,19 +26,13 @@ Issuance returns `{"IssuanceAccepted":true}`. A status read may catch the collec
 
 ## Break it deliberately
 
-Build once, then run the fault script from the repository root. It requires Python 3 with its standard SQLite module. Each scenario has a fresh temporary directory. The script starts real host processes and kills them at specific points.
+The [billing recovery tests](../RenewalBilling.Tests/BillingRecoverySpecs.cs) start the sample as a child process. Each test uses its own SQLite databases. The restart cases kill the process, start a new one with those same databases, and check the outcome. Run all eight from the repository root.
 
 ```sh
-dotnet build samples/RenewalBilling
-python3 samples/RenewalBilling/recovery.py
+dotnet test --project samples/RenewalBilling.Tests/RenewalBilling.Tests.csproj
 ```
 
-You can also run one named scenario:
-
-```sh
-python3 samples/RenewalBilling/recovery.py "restart with lost capture reply"
-python3 samples/RenewalBilling/recovery.py "pruned outbox"
-```
+These cases also run with the solution's normal `dotnet test`.
 
 | Fault | What to look for |
 |---|---|

@@ -9,6 +9,7 @@
   <Project Path="samples/AuditTrail.Tests/Akka.Durable.Samples.AuditTrail.Tests.csproj" />
   <Project Path="samples/AuditTrail/Akka.Durable.Samples.AuditTrail.csproj" />
   <Project Path="samples/RenewalBilling/RenewalBilling.csproj" />
+  <Project Path="samples/RenewalBilling.Tests/RenewalBilling.Tests.csproj" />
   <Project Path="samples/TemporaryWorkflow/Akka.Durable.Samples.TemporaryWorkflow.csproj" />
   <Project Path="src/Akka.Durable.Analyzers/Akka.Durable.Analyzers.csproj" />
   <Project Path="src/Akka.Durable/Akka.Durable.csproj" />

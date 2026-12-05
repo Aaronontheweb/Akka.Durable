@@ -6,7 +6,17 @@ namespace RenewalBilling;
 // Independent of the actor journal. The tables represent the invoice projection, processor, and entitlement service.
 public sealed class ExternalSystems(string directory)
 {
-    private string Mode => File.ReadAllText(Path.Combine(directory, "mode")).Trim();
+    // Allow the test driver to replace the mode file atomically while a Windows host is reading it.
+    private string Mode
+    {
+        get
+        {
+            using var file = File.Open(Path.Combine(directory, "mode"), FileMode.Open, FileAccess.Read,
+                FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            return reader.ReadToEnd().Trim();
+        }
+    }
     private SqliteConnection Open()
     {
         var db = new SqliteConnection($"Data Source={Path.Combine(directory, "outside.db")}");
