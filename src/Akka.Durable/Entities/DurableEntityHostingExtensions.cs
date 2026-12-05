@@ -2,6 +2,7 @@ using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Cluster.Sharding;
 using Akka.DependencyInjection;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
 using Akka.Hosting;
@@ -72,7 +73,8 @@ public static class DurableEntityHostingExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="retry">The retry policy. Null: one attempt.</param>
     /// <exception cref="InvalidOperationException">A handler is already registered for <typeparamref name="TEffect"/>.</exception>
-    public static IServiceCollection AddEffectHandler<TEffect, TOutcome, THandler>(
+    public static IServiceCollection AddEffectHandler<TEffect, TOutcome,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler>(
         this IServiceCollection services, RetryPolicy? retry = null)
         where TEffect : notnull
         where THandler : class, IEffectHandler<TEffect, TOutcome>
@@ -97,7 +99,8 @@ public static class DurableEntityHostingExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="retry">The retry policy. Null: one attempt.</param>
     /// <exception cref="InvalidOperationException">A handler is already registered for <typeparamref name="TEffect"/>.</exception>
-    public static IServiceCollection AddEffectHandler<TEffect, THandler>(
+    public static IServiceCollection AddEffectHandler<TEffect,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler>(
         this IServiceCollection services, RetryPolicy? retry = null)
         where TEffect : notnull
         where THandler : class, IEffectHandler<TEffect>
@@ -105,6 +108,55 @@ public static class DurableEntityHostingExtensions
         AddRoute(services, EffectRoute.WithoutAnswer<TEffect, THandler>(retry));
         services.AddScoped<IEffectHandler<TEffect>, THandler>();
         return services;
+    }
+
+    /// <summary>Runs a service method for a recorded effect. Each delivery resolves the service in
+    /// the attempt's DI scope. The method's typed answer goes back to the decision.</summary>
+    public static IServiceCollection AddEffectMethod<TService, TEffect, TOutcome>(
+        this IServiceCollection services,
+        Func<TService, TEffect, EffectDelivery, CancellationToken, Task<TOutcome>> method,
+        RetryPolicy? retry = null) where TService : notnull where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        AddRoute(services, EffectRoute.WithAnswer<TEffect, TOutcome, AnsweringMethod<TService, TEffect, TOutcome>>(retry) with
+        {
+            HandlerType = typeof(TService),
+            MethodRegistration = $"AddEffectMethod<{typeof(TService).Name}, {typeof(TEffect).Name}, {typeof(TOutcome).Name}>({method.Method.Name})"
+        });
+        services.AddScoped<IEffectHandler<TEffect, TOutcome>>(provider =>
+            new AnsweringMethod<TService, TEffect, TOutcome>(provider.GetRequiredService<TService>(), method));
+        return services;
+    }
+
+    /// <summary>Runs a service method for a recorded effect. A successful return acknowledges delivery.</summary>
+    public static IServiceCollection AddEffectMethod<TService, TEffect>(
+        this IServiceCollection services,
+        Func<TService, TEffect, EffectDelivery, CancellationToken, Task> method,
+        RetryPolicy? retry = null) where TService : notnull where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        AddRoute(services, EffectRoute.WithoutAnswer<TEffect, EffectMethod<TService, TEffect>>(retry) with
+        {
+            HandlerType = typeof(TService),
+            MethodRegistration = $"AddEffectMethod<{typeof(TService).Name}, {typeof(TEffect).Name}>({method.Method.Name})"
+        });
+        services.AddScoped<IEffectHandler<TEffect>>(provider =>
+            new EffectMethod<TService, TEffect>(provider.GetRequiredService<TService>(), method));
+        return services;
+    }
+
+    private sealed class AnsweringMethod<TService, TEffect, TOutcome>(TService service,
+        Func<TService, TEffect, EffectDelivery, CancellationToken, Task<TOutcome>> method) : IEffectHandler<TEffect, TOutcome> where TEffect : notnull
+    {
+        public Task<TOutcome> HandleAsync(TEffect effect, EffectDelivery delivery, CancellationToken ct) =>
+            method(service, effect, delivery, ct);
+    }
+
+    private sealed class EffectMethod<TService, TEffect>(TService service,
+        Func<TService, TEffect, EffectDelivery, CancellationToken, Task> method) : IEffectHandler<TEffect> where TEffect : notnull
+    {
+        public Task HandleAsync(TEffect effect, EffectDelivery delivery, CancellationToken ct) =>
+            method(service, effect, delivery, ct);
     }
 
     private static void AddRoute(IServiceCollection services, EffectRoute route)

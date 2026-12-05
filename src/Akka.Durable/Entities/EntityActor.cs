@@ -374,7 +374,7 @@ internal sealed class EntityActor<TState, TCommand, TEvent> : ReceivePersistentA
         TCommand command, IActorRef origin, ReminderEnvelope? reminder, ImmutableDictionary<string, string>? headers,
         Settlement? settlement = null)
     {
-        var decision = _definition.Decide(State, command, NewContext());
+        var decision = _definition.DecideForWrite(State, command, NewContext());
 
         // A stashed timer comes back through HandleReminder when the stash is released, so it fires once: when decided.
         if (reminder is not null && decision is not Stashed) headers = FireTimer(reminder.Key.Name);

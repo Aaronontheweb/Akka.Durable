@@ -236,6 +236,25 @@ A workflow's fact table has its own rule: see [Workflow rules](workflow-rules.md
 
 Two things are faults at any size. A switch on the command whose helpers each branch on the state again, each with its own silent `_ => ctx.Ignore()`. And one `_ => ctx.Ignore()` that swallows both a caller's command and the answer of an effect.
 
+## Derive work from a batch of events
+
+Use `OnApplied` when work depends on what an entity records. For example, an invoice can publish its paid state once after the whole batch:
+
+```csharp
+var definition = Invoice.Definition.OnApplied((before, events, after, ctx) =>
+    (before, after) is (Issued, Paid paid) && events.Any(e => e is PaymentRecorded)
+        ? ctx.None().Execute(new PublishPaidInvoice(ctx.EntityId, paid.Total))
+        : ctx.None());
+```
+
+Register a handler and serializer for `PublishPaidInvoice`. The definition's `GaveUp` function can use the effect in `WorkGaveUp.Work` to choose the command for a failed delivery. To call a workflow from `OnApplied`, declare it with `Uses` as usual.
+
+The host calls the pure callback once for each new nonempty batch, before writing. It folds the events in order to calculate the final state, then writes the events and the derived work together. The entity dispatches that work before the original decision's reply. Completion and retries follow the usual effect rules.
+
+Keep replies and work for commands that record no events in `Decide`. During recovery, the entity folds the stored events with `Evolve` and resumes the work it already recorded.
+
+For a pure test or driver, call `definition.DecideForWrite(state, command, context)` to see the complete decision, including derived work. It performs no I/O, and `DeciderScenario` calls it for you. The `definition.Decide` delegate remains the command function supplied to the definition.
+
 ---
 
 Next: [Effects](effects.md)

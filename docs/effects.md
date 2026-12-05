@@ -97,6 +97,17 @@ EffectGaveUp => ctx.Ignore(),
 
 The function can also choose the command itself, with a `switch` on `g.Work`. A workflow's definition has a `GaveUp` function too, for its work: see [Workflows](workflows.md).
 
+## Use a service method as the handler
+
+A service method can handle a recorded effect. The same outbox, retry policy, timeout, and acknowledgment rules apply. Register the service in DI and bind the method once at startup. Each attempt resolves the service from its own scope.
+
+```csharp
+services.AddEffectMethod<ExternalSystems, WriteInvoiceRow, InvoiceCommand>(
+    Invoice.WriteRow, retry);
+```
+
+In the [renewal sample](../samples/RenewalBilling/Invoice.cs), `WriteRow` writes the invoice row and returns the typed `RowWritten` command. A method returning `Task` can acknowledge a delivery without producing a command. The journal holds the effect data and its policy. A recovered delivery looks up the method by effect type.
+
 ## Retry policies: the outbox
 
 A handler registered with a retry policy is run again until one attempt is acknowledged, or until the policy runs out. This is at least once. An attempt can do its work and lose its answer, so the handler can run more than once for one effect: it must be safe to repeat. Registering a handler with a policy is your statement that it is.

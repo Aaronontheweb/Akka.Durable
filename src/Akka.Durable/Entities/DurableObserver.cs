@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -175,7 +176,9 @@ public static class DurableObserverExtensions
     /// with this service collection call it. Call it again to add more observers: they are called in the order added.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    public static IServiceCollection AddDurableObserver<TObserver>(this IServiceCollection services)
+    public static IServiceCollection AddDurableObserver<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TObserver>(
+        this IServiceCollection services)
         where TObserver : class, IDurableObserver
     {
         ArgumentNullException.ThrowIfNull(services);

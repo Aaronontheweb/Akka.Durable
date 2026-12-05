@@ -71,6 +71,56 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
     EntityOptions? Options = null,
     Func<WorkGaveUp, TCommand>? GaveUp = null)
 {
+    private Func<TState, ImmutableArray<TEvent>, TState, AppliedContext<TCommand, TEvent>, AppliedWork<TCommand, TEvent>>?
+        BatchWork { get; init; }
+
+    /// <summary>
+    /// Derives work once from each new nonempty batch of events. The callback sees the state before the batch,
+    /// the events in order, the state after the batch, and the decision's identity and time.
+    /// </summary>
+    /// <remarks>
+    /// The callback is pure. Its work is prepared before the write and recorded with the events.
+    /// The entity dispatches the work before sending the decision's reply. Recovery folds events
+    /// with <see cref="Evolve"/> and resumes work from the journal without calling the callback.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The definition already has an OnApplied callback.</exception>
+    public EntityDefinition<TState, TCommand, TEvent> OnApplied(
+        Func<TState, ImmutableArray<TEvent>, TState, AppliedContext<TCommand, TEvent>, AppliedWork<TCommand, TEvent>> work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        if (BatchWork is not null)
+            throw new InvalidOperationException($"Entity type [{TypeName.Value}] already declares OnApplied.");
+        return this with { BatchWork = work };
+    }
+
+    /// <summary>
+    /// Returns the complete decision for a command, including any work derived with <see cref="OnApplied"/>.
+    /// </summary>
+    /// <remarks>
+    /// The host uses this method before writing. You can also use it to inspect a decision without running
+    /// the host. It performs no I/O. A decision without events is returned as supplied by <see cref="Decide"/>.
+    /// </remarks>
+    public Decision<TCommand, TEvent> DecideForWrite(
+        TState before, TCommand command, DecisionContext<TState, TCommand, TEvent> ctx)
+    {
+        var decision = Decide(before, command, ctx);
+        if (BatchWork is not { } derive || decision is not Handled<TCommand, TEvent> handled ||
+            handled.Events.IsDefaultOrEmpty)
+            return decision;
+
+        var after = handled.Events.Aggregate(before, Evolve);
+        var work = derive(before, handled.Events, after, new(ctx.EntityId, ctx.EntityType, ctx.UtcNow)).Effects;
+        if (work.IsDefaultOrEmpty) return decision;
+
+        var effects = handled.Effects;
+        if (effects.IsDefaultOrEmpty) return handled with { Effects = work };
+
+        var insertAt = 0;
+        while (insertAt < effects.Length && effects[insertAt] is not (ReplyEffect or StopEffect))
+            insertAt++;
+        return handled with { Effects = effects.InsertRange(insertAt, work) };
+    }
+
     /// <summary>
     /// The library's own work after recovery, for the workflow host: the give-ups of work that was interrupted.
     /// </summary>

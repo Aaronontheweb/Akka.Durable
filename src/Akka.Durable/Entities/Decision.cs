@@ -120,6 +120,12 @@ public sealed record Handled<TCommand, TEvent>(
     ImmutableArray<TEvent> Events,
     ImmutableArray<EntityEffect> Effects)
 {
+    /// <summary>A decision with no events or effects. A decider can still append a typed reply or work.</summary>
+    public static Handled<TCommand, TEvent> NoChange { get; } = new([], []);
+
+    /// <summary>Starts a decision with the events to persist.</summary>
+    public static Handled<TCommand, TEvent> Record(params TEvent[] events) => new([.. events], []);
+
     internal Handled<TCommand, TEvent> Add(EntityEffect effect)
     {
         // Stop ends the incarnation, so nothing can run after it.
@@ -339,9 +345,9 @@ public readonly union Decision<TCommand, TEvent>(Handled<TCommand, TEvent>, Igno
 public static class Decisions
 {
     public static Handled<TCommand, TEvent> Persist<TCommand, TEvent>(params TEvent[] events) =>
-        new([.. events], []);
+        Handled<TCommand, TEvent>.Record(events);
 
-    public static Handled<TCommand, TEvent> None<TCommand, TEvent>() => new([], []);
+    public static Handled<TCommand, TEvent> None<TCommand, TEvent>() => Handled<TCommand, TEvent>.NoChange;
 
     public static Ignored Ignore() => new();
     public static NotHandled Unhandled() => new();

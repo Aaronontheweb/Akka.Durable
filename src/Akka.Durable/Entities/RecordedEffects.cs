@@ -194,9 +194,10 @@ internal sealed record EffectRoute(
         }, policy);
 
     /// <summary>The registration call, as the author wrote it.</summary>
-    public string Registration => OutcomeType is null
+    internal string? MethodRegistration { get; init; }
+    public string Registration => MethodRegistration ?? (OutcomeType is null
         ? $"AddEffectHandler<{EffectType.Name}, {HandlerType.Name}>()"
-        : $"AddEffectHandler<{EffectType.Name}, {OutcomeType.Name}, {HandlerType.Name}>()";
+        : $"AddEffectHandler<{EffectType.Name}, {OutcomeType.Name}, {HandlerType.Name}>()");
 }
 
 /// <summary>Every <see cref="EffectRoute"/> registered in the service provider, by effect type. A singleton.</summary>

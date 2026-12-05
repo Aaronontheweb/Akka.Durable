@@ -256,7 +256,7 @@ public sealed record WorkList<TFact>(ImmutableArray<Work<TFact>> Items)
 /// <param name="Id">The workflow's id.</param>
 /// <param name="Input">The record the workflow started with.</param>
 /// <param name="EnteredAt">When the workflow entered the state. Journaled, so it does not change.</param>
-public readonly record struct WorkContext<TInput, TFact>(WorkflowId Id, TInput Input, DateTimeOffset EnteredAt)
+public readonly partial record struct WorkContext<TInput, TFact>(WorkflowId Id, TInput Input, DateTimeOffset EnteredAt)
 {
     /// <summary>
     /// A call to the <see cref="IEffectHandler{TEffect,TOutcome}"/> registered for <typeparamref name="TEffect"/>
