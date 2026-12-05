@@ -33,7 +33,7 @@ public sealed class WorkflowObserverSpecs(ITestOutputHelper output) : CheckoutWo
         Assert.IsType<WfStart>(events[0].Command);
 
         // A workflow's work is not a recorded effect, and its wake reminder is the library's own.
-        Assert.Empty(log.Effects);
+        Assert.Empty(log.Work);
         Assert.Empty(log.Timers);
     }
 }

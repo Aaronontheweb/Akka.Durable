@@ -20,15 +20,14 @@ public sealed class WorkflowAndEntityRetrySpecs(ITestOutputHelper output) : Work
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
         base.ConfigureTestServices(context, services);
-        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddSingleton(_world)
-            .AddEffectHandler<Probe, CounterCommand, ProbeHandler>(Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 4))
-            .AddEffectHandler<Note, NoteHandler>();
+        _world.ProbePolicy = _ => Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 4);
+        services.AddProbe(_world);
     }
 
     protected override void ConfigureMore(AkkaConfigurationBuilder builder) => builder
         .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
         .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
-        .WithDurableEntity(ProbeEntity.Definition(_world, EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(30),  }));
+        .WithDurableEntity(ProbeEntity.Definition(_world, EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(30),  }));
 
     private IDurableEntityRef<CounterCommand, CounterState, CounterEvent> Counter(string id) =>
         DurableEntityRef<CounterCommand, CounterState, CounterEvent>(id);
@@ -51,7 +50,7 @@ public sealed class WorkflowAndEntityRetrySpecs(ITestOutputHelper output) : Work
         await AwaitAssertAsync(async () => Assert.Equal(101, (await Counter("e1").GetStateAsync(AskCancellation())).State.Count),
             TimeSpan.FromSeconds(15), cancellationToken: TestCancellation);
         Assert.Equal([1, 2], _world.ProbeCalls.Select(c => c.Delivery.Attempt));
-        Assert.StartsWith("counter/e1/", _world.ProbeCalls.First().Delivery.Id.Value, StringComparison.Ordinal);
+        Assert.StartsWith("counter/e1/", _world.ProbeCalls.First().Delivery.Id, StringComparison.Ordinal);
 
         // The workflow was not touched by them: still on its first attempt, with its reminder where it was.
         Assert.Single(Charges);
@@ -94,10 +93,12 @@ public sealed class WorkflowAndEntityRetrySpecs(ITestOutputHelper output) : Work
     }
 
     [Theory]
-    [InlineData(typeof(EffectIssued), true)]
-    [InlineData(typeof(EffectRetried), true)]
-    [InlineData(typeof(EffectAcknowledged), true)]
-    [InlineData(typeof(EffectGaveUp), true)]
+    [InlineData(typeof(StoredCall), true)]
+    [InlineData(typeof(StoredAsk), true)]
+    [InlineData(typeof(StoredSignal), true)]
+    [InlineData(typeof(StoredStart), true)]
+    [InlineData(typeof(WorkAttemptStarted), true)]
+    [InlineData(typeof(WorkSettled), true)]
     [InlineData(typeof(EntitySnapshot), true)]
     [InlineData(typeof(WfEvent), true)]
     [InlineData(typeof(CounterEvent), false)]

@@ -121,7 +121,7 @@ public static class Checkout
 {
     public static readonly WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =
         new(new WorkflowTypeName("checkouts"),
-            Start: _ => new Reserving(),
+            InitialState: _ => new Reserving(),
             Work,
             Decide,
             Cancel: request => new CancelRequested(request.Reason, request.By),
@@ -248,8 +248,8 @@ public static class CheckoutHandlers
 {
     public static IServiceCollection AddCheckoutHandlers(this IServiceCollection services) => services
         .AddSingleton<CheckoutServices>()
-        .AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
-        .AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()
-        .AddEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
-        .AddEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
+        .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
+        .AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()
+        .AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
+        .AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
 }

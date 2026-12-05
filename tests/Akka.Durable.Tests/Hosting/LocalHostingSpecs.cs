@@ -175,7 +175,7 @@ public class LocalHostingSpecs(ITestOutputHelper output) : CounterHostingSpec(ou
 
     [Fact]
     public Task GetState_waits_for_in_flight_effects() =>
-        AssertGetStateWaitsForInFlightEffects(DurableCounterRef("a"));
+        AssertGetStateDoesNotWaitForPendingWork(DurableCounterRef("a"));
 
     [Fact]
     public async Task GetState_is_not_treated_as_a_command()

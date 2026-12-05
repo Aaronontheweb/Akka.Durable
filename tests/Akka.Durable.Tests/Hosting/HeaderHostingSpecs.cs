@@ -23,10 +23,10 @@ public sealed class RequestSightings
 /// header code: the headers come from the propagator, which the library restores before the handler runs.
 /// </summary>
 public sealed class ReserveThroughShipmentHandler(IEntityRefs<ShipmentCommand> shipments, RequestSightings sightings)
-    : IEffectHandler<StockReservation, OrderCommand>
+    : IStockService
 {
-    public async Task<OrderCommand> HandleAsync(
-        StockReservation effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public async Task<OrderCommand> Send(
+        StockReservation effect, CancellationToken cancellationToken)
     {
         sightings.Seen.Enqueue(RequestIdPropagator.Current);
         await shipments.Get(new EntityId(effect.Order)).Ask(new CreateShipment(), cancellationToken);
@@ -44,7 +44,7 @@ public sealed class HeaderHostingSpecs(ITestOutputHelper output) : DurableEntity
         .AddSingleton<RequestSightings>()
         .AddDurableObserver<RecordingObserver>()
         .AddDurableHeaderPropagator<RequestIdPropagator>()
-        .AddEffectHandler<StockReservation, OrderCommand, ReserveThroughShipmentHandler>();
+        .AddScoped<IStockService, ReserveThroughShipmentHandler>();
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) => builder
         .WithCustomSerializer(OrderSerializer.CreateSerializerDetails)
@@ -81,7 +81,7 @@ public sealed class HeaderHostingSpecs(ITestOutputHelper output) : DurableEntity
         HeaderAssert.Request("req-h", shipment.Headers);
         Assert.Equal(["req-h"], Host.Services.GetRequiredService<RequestSightings>().Seen);
         HeaderAssert.Request("req-h", Assert.Single(Propagator.Restored));
-        Assert.All(Seen.Effects, e => HeaderAssert.Request("req-h", e.Headers));
+        Assert.All(Seen.Work, e => HeaderAssert.Request("req-h", e.Headers));
         await AwaitAssertAsync(() => Assert.Equal(0, Propagator.Open), cancellationToken: TestCancellation);
     }
 }
@@ -157,12 +157,6 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
             .AddDurableObserver<RecordingObserver>()
             .AddDurableHeaderPropagator<RequestIdPropagator>();
 
-        // The kit puts its own refs in front of the workflow's, built with no propagators. These are the library's own.
-        services.AddSingleton<IWorkflowRefs<Invoice, CampaignState, CampaignFact, CampaignOutcome>>(provider =>
-            new WorkflowRefs<Invoice, CampaignState, CampaignFact, CampaignOutcome>(
-                provider.GetRequiredService<IRequiredActor<WorkflowRegion<Invoice, CampaignState, CampaignFact, CampaignOutcome>>>(),
-                provider.GetRequiredService<ActorSystem>(),
-                provider.GetRequiredService<HeaderPropagation>()));
     }
 
     [Fact]
@@ -175,8 +169,8 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
         await AwaitCampaign<WorkflowRunning<CampaignState>>("h1");
 
         var seen = Host.Services.GetRequiredService<Observations>();
-        var started = Assert.Single(seen.Effects, e => e.Stage == EffectStage.Issued);
-        Assert.IsType<StartWorkflow>(started.Effect);
+        var started = Assert.Single(seen.Work, e => e.Stage == WorkStage.Issued);
+        Assert.IsType<StoredStart>(started.Work);
         HeaderAssert.Is(RequestIdPropagator.Key, "req-b", started.Headers);
 
         // The library delivered the call with them restored, so the workflow's start carries them too.
@@ -200,7 +194,7 @@ public sealed class HeaderSendSpecs(ITestOutputHelper output) : DurableEntityTes
         services.AddSingleton<EffectRecorder>();
         services.AddSingleton<Gate>();
         services.AddScoped<ScopedRecorder>();
-        services.AddCounterHandlers();
+        services.AddCounterServices();
         services.AddSingleton<Observations>()
             .AddDurableObserver<RecordingObserver>()
             .AddDurableHeaderPropagator<RequestIdPropagator>();

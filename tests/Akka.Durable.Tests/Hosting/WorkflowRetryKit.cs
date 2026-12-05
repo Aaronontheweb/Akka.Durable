@@ -23,21 +23,21 @@ public abstract class WorkflowRetryKit(ITestOutputHelper output) : CheckoutWorkf
     /// <summary>The policy of the charge's handler. Null: no policy.</summary>
     protected virtual RetryPolicy? ChargePolicy => Retry.Backoff(Minute, 5 * Minute, 6);
 
-    protected virtual TimeSpan EffectTimeout => TimeSpan.FromMilliseconds(300);
+    protected virtual TimeSpan WorkTimeout => TimeSpan.FromMilliseconds(300);
 
     protected override WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =>
         Checkout.Definition with
         {
-            Options = EntityOptions.Default with { EffectTimeout = EffectTimeout },
+            Options = EntityOptions.Default with { WorkTimeout = WorkTimeout },
             GaveUp = failure => new WorkStuck($"{failure.What}#{failure.Attempts}[{failure.Error}]", failure.Reason),
         };
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) => services
         .AddSingleton<CheckoutServices>()
-        .AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
-        .AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(ChargePolicy)
-        .AddEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
-        .AddEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
+        .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
+        .AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(ChargePolicy)
+        .AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
+        .AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
 
     /// <summary>When each attempt at the charge started, in order.</summary>
     protected ConcurrentQueue<DateTimeOffset> ChargeStarts { get; } = new();

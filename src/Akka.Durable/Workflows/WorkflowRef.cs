@@ -339,7 +339,7 @@ internal sealed class WorkflowRef<TInput, TState, TFact, TOutcome>(
 
 }
 
-public static class DurableWorkflowHostingExtensions
+public static partial class DurableWorkflowHostingExtensions
 {
     /// <summary>
     /// Hosts a workflow type: in a shard region when <paramref name="sharding"/> is given, otherwise in a
@@ -374,6 +374,8 @@ public static class DurableWorkflowHostingExtensions
         // Every workflow stores a reminder that carries a WfCommand. Without this, Native AOT cannot build its envelope.
         ReminderMessageTypes.Register<WfCommand>();
 
-        return builder.HostEntity<WfState, WfCommand, WfEvent, WorkflowRegion<TInput, TState, TFact, TOutcome>>(entity, sharding);
+        return builder.HostEntity<WfState, WfCommand, WfEvent, WorkflowRegion<TInput, TState, TFact, TOutcome>>(entity, sharding,
+            (system, _, region) => WorkTargetRoute.Register(system, workflow: true, definition.TypeName.Value,
+                new(region, typeof(TFact), typeof(TInput))));
     }
 }

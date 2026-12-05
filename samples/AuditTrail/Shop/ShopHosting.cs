@@ -13,10 +13,6 @@ public sealed partial class ShopSerializer : AkkaSerializer
 
 public static class ShopHosting
 {
-    /// <summary>Registers the effect handler of the shop.</summary>
-    public static IServiceCollection AddShop(this IServiceCollection services) =>
-        services.AddEffectHandler<ReserveStock, OrderCommand, ReserveStockHandler>();
-
     /// <summary>Hosts the order and stock entities. An unpaid order expires after <paramref name="expireAfter"/>.</summary>
     public static AkkaConfigurationBuilder WithShop(this AkkaConfigurationBuilder builder, TimeSpan expireAfter) => builder
         .WithCustomSerializer(ShopSerializer.CreateSerializerDetails)

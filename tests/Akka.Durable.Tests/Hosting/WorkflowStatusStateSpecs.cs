@@ -26,8 +26,8 @@ public abstract class WorkflowStatusStateSpecs(ITestOutputHelper output) : Check
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddCheckoutHandlers()
-            .AddEffectHandler<Repeat, EchoFact, HoldEcho>()
-            .AddEffectHandler<Hold, NestFact, HoldHandler>();
+            .AddWorkflowEffectHandler<Repeat, EchoFact, HoldEcho>()
+            .AddWorkflowEffectHandler<Hold, NestFact, HoldHandler>();
 
     protected override void ConfigureMore(AkkaConfigurationBuilder builder) =>
         builder

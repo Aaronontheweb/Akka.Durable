@@ -23,7 +23,7 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : CheckoutWorkflo
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddCheckoutHandlers()
             .AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
-            .AddCounterHandlers();
+            .AddCounterServices();
 
     protected override void ConfigureMore(AkkaConfigurationBuilder builder) =>
         builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithDurableEntity(Counter.Definition);

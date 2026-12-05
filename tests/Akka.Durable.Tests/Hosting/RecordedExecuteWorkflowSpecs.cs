@@ -16,7 +16,7 @@ public sealed class RecordedExecuteWorkflowSpecs(ITestOutputHelper output) : Che
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
         base.ConfigureTestServices(context, services);
-        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterHandlers();
+        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterServices();
     }
 
     protected override void ConfigureMore(AkkaConfigurationBuilder builder) =>
@@ -33,7 +33,7 @@ public sealed class RecordedExecuteWorkflowSpecs(ITestOutputHelper output) : Che
 
         Assert.Equal(new OrderPlaced("charge-both"), (await checkout.WaitForOutcome(AskCancellation())).Value);
         await AwaitAssertAsync(
-            async () => Assert.Empty(await PendingEffects<CounterCommand>("both")), cancellationToken: TestCancellation);
+            async () => Assert.Empty(await PendingWork<CounterCommand>("both")), cancellationToken: TestCancellation);
         Assert.Contains(Host.Services.GetRequiredService<EffectRecorder>().Entries, e => e.StartsWith("announce:hi:counter/both/", StringComparison.Ordinal));
         Assert.Equal(2, Services.Issued.Count); // reserve and charge, once each
     }

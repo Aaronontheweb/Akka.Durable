@@ -5,10 +5,9 @@ using Akka.Serialization.V2;
 namespace Akka.Durable.Tests.Fixtures;
 
 using TallyContext = DecisionContext<TallyState, TallyCommand, TallyEvent>;
+using TallyWork = Work<TallyState, TallyCommand, TallyEvent>;
 
-// A small workflow: on StartTally it tells a Counter to increment, waits for the counter's reply, asks the
-// counter for its count, and answers its own asker with that count. It talks to the counter through Send and
-// receives the counter's replies as its own commands through Accepts. It never references Counter.Definition.
+// A tally asks a counter to increment and uses a continuation to ask for its count.
 
 public interface ITallyProtocol;
 
@@ -66,20 +65,27 @@ public static class Tally
         (state, command) switch
         {
             ({ Pending: null, Result: null }, StartTally s) => ctx.Persist(new TallyStarted(s))
-                .Send<CounterCommand>(new EntityId(s.Counter), new Increment(s.By)),
-
-            ({ Pending: { } p }, CounterAccepted) => ctx.None()
-                .Send<CounterCommand>(new EntityId(p.Counter), new GetCount()),
-
-            ({ Pending: { } p }, CounterCounted c) => ctx.Persist(new TallyFinished(c.Count))
-                .Reply(p, new TallyDone(c.Count))
-                .Stop(),
+                .Then(TallyWork.Ask(Counter.Definition.At(new EntityId(s.Counter)), new Increment(s.By),
+                    Retry.Once, OnIncremented, OnUnavailable)),
 
             ({ Result: { } r }, StartTally s) => ctx.None().Reply(s, new TallyDone(r)), // asker retried
             (_, StartTally) => ctx.Stash(),
-            _ => ctx.Ignore(),
+            (_, CounterAccepted or CounterCounted) => ctx.Ignore(),
         };
 
+    public static WorkItem ReadCount(StartTally request) =>
+        TallyWork.Ask(Counter.Definition.At(new EntityId(request.Counter)), new GetCount(), Retry.Default, OnCounted);
+
+    private static Decision<TallyCommand, TallyEvent> OnIncremented(TallyState state, Accepted answer, TallyContext ctx) =>
+        state.Pending is { } request ? ctx.None().Then(ReadCount(request)) : ctx.Ignore();
+
+    private static Decision<TallyCommand, TallyEvent> OnUnavailable(TallyState state, TallyContext ctx) =>
+        state.Pending is { } request ? ctx.Persist(new TallyFinished(-1)).Reply(request, new TallyDone(-1)) : ctx.Ignore();
+
+    private static Decision<TallyCommand, TallyEvent> OnCounted(TallyState state, CountIs answer, TallyContext ctx) =>
+        state.Pending is { } request
+            ? ctx.Persist(new TallyFinished(answer.Count)).Reply(request, new TallyDone(answer.Count)).Stop()
+            : ctx.Ignore();
 
     public static TallyState Evolve(TallyState state, TallyEvent @event) =>
         @event switch

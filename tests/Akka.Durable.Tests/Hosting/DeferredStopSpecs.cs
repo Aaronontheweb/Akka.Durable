@@ -100,7 +100,7 @@ public abstract class FaultingHandlerStopDeferredSpec(ITestOutputHelper output) 
     // The counter's services, with this handler for Compute instead of the counter's own.
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
-            .AddEffectHandler<Compute, CounterCommand, ComputeHandlerThatFaultsOnDisposal>();
+            .AddScoped<IComputeService, ComputeHandlerThatFaultsOnDisposal>();
 
     [Fact]
     public async Task A_handler_whose_task_faults_before_it_reports_still_lets_the_entity_stop()
@@ -138,12 +138,12 @@ public class ShardedFaultingHandlerStopDeferredSpecs(ITestOutputHelper output) :
 }
 
 /// <summary>Waits for the gate like the counter's own handler, then fails when its DI scope is disposed.</summary>
-public sealed class ComputeHandlerThatFaultsOnDisposal(Gate gate) : IEffectHandler<Compute, CounterCommand>, IAsyncDisposable
+public sealed class ComputeHandlerThatFaultsOnDisposal(Gate gate) : IComputeService, IAsyncDisposable
 {
-    public async Task<CounterCommand> HandleAsync(Compute effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public async Task<int> Compute(IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken)
     {
-        if (effect.Request.Wait) await gate.WaitAsync(cancellationToken);
-        return new Computed(effect.Request, effect.Request.By * 2);
+        if (request.Wait) await gate.WaitAsync(cancellationToken);
+        return request.By * 2;
     }
 
     public ValueTask DisposeAsync() => throw new InvalidOperationException("The scope cannot be disposed.");

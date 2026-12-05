@@ -322,10 +322,10 @@ public sealed class WorkflowHeldFactsSqlSpecs
                 {
                     collection.AddDurableEntities();
                     collection.AddSingleton(services)
-                        .AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
-                        .AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()
-                        .AddEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
-                        .AddEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
+                        .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
+                        .AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()
+                        .AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
+                        .AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
                     collection.AddAkka("workflow-held-sql", builder => builder
                         .WithSqlPersistence(connectionString: $"Data Source={_databasePath}", providerName: ProviderName.SQLiteMS)
                         .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))

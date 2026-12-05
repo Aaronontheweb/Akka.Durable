@@ -44,7 +44,7 @@ public sealed partial class BumpSerializer : AkkaSerializer
 public static class Bump
 {
     public static readonly WorkflowDefinition<BumpInput, Sending, BumpFact, Ended> Definition =
-        new(new WorkflowTypeName("bumps"), Start: _ => new Sending(), Work, Decide,
+        new(new WorkflowTypeName("bumps"), InitialState: _ => new Sending(), Work, Decide,
             Cancel: request => new BumpNoted($"cancel:{request.Reason}"),
             GaveUp: gaveUp => new BumpGaveUp(gaveUp.What, gaveUp.Reason, gaveUp.Error ?? ""));
 

@@ -18,7 +18,7 @@ namespace Akka.Durable.Tests;
 public sealed class HeaderEntitySpecs(ITestOutputHelper output) : ObserverSpecsBase(output)
 {
     // The retry of an attempt that was cut off by a restart is due after this time and the policy's wait.
-    protected override EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) };
+    protected override EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
     protected override void AddObservers(IServiceCollection services) => services
         .AddDurableObserver<RecordingObserver>()
@@ -147,10 +147,10 @@ public sealed class HeaderEntitySpecs(ITestOutputHelper output) : ObserverSpecsB
 
         SendCarried(entity, new NoHandler("issue:a"), "req-c");
 
-        await Await(() => Seen.Effects.Count(e => e.Stage == EffectStage.Acknowledged) == 2);
+        await Await(() => Seen.Work.Count(e => e.Stage == WorkStage.Acknowledged) == 2);
         Assert.Equal([("a", "req-c"), ("b", "req-c")], _sightings); // the second hop ran with them too
-        Assert.Equal(6, Seen.Effects.Length); // issued, started and acknowledged, for both
-        Assert.All(Seen.Effects, e => HeaderAssert.Request("req-c", e.Headers));
+        Assert.Equal(6, Seen.Work.Length); // issued, started and acknowledged, for both
+        Assert.All(Seen.Work, e => HeaderAssert.Request("req-c", e.Headers));
         Assert.Equal(3, Seen.Events.Length); // the command, the answer of a, the answer of b
         Assert.All(Seen.Events, e => HeaderAssert.Request("req-c", e.Headers));
     }
@@ -163,12 +163,12 @@ public sealed class HeaderEntitySpecs(ITestOutputHelper output) : ObserverSpecsB
         SendCarried(entity, new NoHandler("later:t"), "req-t");
 
         // The timer fires, and its command issues an effect that is answered.
-        await Await(() => Seen.Effects.Any(e => e.Stage == EffectStage.Acknowledged));
+        await Await(() => Seen.Work.Any(e => e.Stage == WorkStage.Acknowledged));
         HeaderAssert.Request("req-t", Assert.Single(Seen.Timers, t => t.Stage == TimerStage.Set).Headers);
         Assert.Empty(Assert.Single(Seen.Timers, t => t.Stage == TimerStage.Fired).Headers);
         Assert.Equal(new EventCause(CauseKind.Timer, "later"), Seen.Events[0].Cause);
         Assert.All(Seen.Events, e => Assert.Empty(e.Headers));
-        Assert.All(Seen.Effects, e => Assert.Empty(e.Headers));
+        Assert.All(Seen.Work, e => Assert.Empty(e.Headers));
         Assert.Empty(Propagator.Restored); // an effect with no headers restores nothing
     }
 }
@@ -179,7 +179,7 @@ public sealed class HeaderEntitySpecs(ITestOutputHelper output) : ObserverSpecsB
 /// </summary>
 public sealed class TimerHeaderSpecs(ITestOutputHelper output) : ObserverSpecsBase(output)
 {
-    protected override EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) };
+    protected override EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
     protected override void AddObservers(IServiceCollection services) => services
         .AddDurableObserver<RecordingObserver>()
@@ -199,13 +199,13 @@ public sealed class TimerHeaderSpecs(ITestOutputHelper output) : ObserverSpecsBa
 
         Send(Spawn("timer-origin"), new NoHandler("later:t")); // a bare command: nothing to carry to the timer
 
-        await Await(() => Seen.Effects.Any(e => e.Stage == EffectStage.Acknowledged));
+        await Await(() => Seen.Work.Any(e => e.Stage == WorkStage.Acknowledged));
         Assert.Empty(Assert.Single(Seen.Timers, t => t.Stage == TimerStage.Set).Headers); // not the setter's headers
         HeaderAssert.Is(TimerOriginPropagator.Key, mark, Assert.Single(Seen.Timers, t => t.Stage == TimerStage.Fired).Headers);
         Assert.Equal(2, Seen.Events.Length); // the timer's command, and the answer of its effect
         Assert.All(Seen.Events, e => HeaderAssert.Is(TimerOriginPropagator.Key, mark, e.Headers));
-        Assert.Equal(3, Seen.Effects.Length);
-        Assert.All(Seen.Effects, e => HeaderAssert.Is(TimerOriginPropagator.Key, mark, e.Headers));
+        Assert.Equal(3, Seen.Work.Length);
+        Assert.All(Seen.Work, e => HeaderAssert.Is(TimerOriginPropagator.Key, mark, e.Headers));
         Assert.Equal([mark], seen); // the handler ran with them restored
     }
 

@@ -95,25 +95,21 @@ public static class Billing
         new(bill.Value, dueAt, TimeSpan.FromDays(7), TimeSpan.FromDays(14), Reminders: 3);
 
     public static readonly EntityDefinition<BillingState, BillingCommand, BillingEvent> Definition =
-        new EntityDefinition<BillingState, BillingCommand, BillingEvent>(
-                TypeName, _ => new BillingState(false, []), Decide, Evolve)
-            .Uses(Campaign.Definition,
-                told: answer => new CampaignAnswered(answer.Value!.GetType().Name),
-                gaveUp: failure => new CampaignUnreachable(failure.Reason));
+        new(TypeName, _ => new BillingState(false, []), Decide, Evolve);
 
     public static Decision<BillingCommand, BillingEvent> Decide(BillingState state, BillingCommand command, BillingContext ctx) =>
         command switch
         {
             IssueBill c => ctx.Persist(new BillIssued())
-                .Start(Campaign.Definition, CampaignOf(ctx.EntityId), InputOf(ctx.EntityId, c.DueAt))
+                .Then(Campaign.Definition.Start(CampaignOf(ctx.EntityId), InputOf(ctx.EntityId, c.DueAt)))
                 .Reply(c, new BillingAck()),
 
             PayBill c => ctx.Persist(new BillPaid())
-                .Notify(Campaign.Definition, CampaignOf(ctx.EntityId), new Paid())
+                .Then(Campaign.Definition.Of(CampaignOf(ctx.EntityId)).Signal(new Paid()))
                 .Reply(c, new BillingAck()),
 
             StopCampaign c => ctx.None()
-                .Cancel(Campaign.Definition, CampaignOf(ctx.EntityId), c.Reason, "billing")
+                .Then(Campaign.Definition.Of(CampaignOf(ctx.EntityId)).Signal(new StopRequested(c.Reason, "billing")))
                 .Reply(c, new BillingAck()),
 
             CrashBilling => throw new InvalidOperationException("The billing entity was asked to crash."),

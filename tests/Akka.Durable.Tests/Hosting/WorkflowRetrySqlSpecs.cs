@@ -18,7 +18,7 @@ public sealed class WorkflowRetrySqlSpecs
     {
         // An attempt that hangs is cut off after 30 s; the wait between attempts is a minute.
         var timeout = TimeSpan.FromSeconds(30);
-        using var rig = new SqlCheckoutRig { ChargePolicy = Retry.Every(SqlCheckoutRig.Minute, attempts: 4), EffectTimeout = timeout };
+        using var rig = new SqlCheckoutRig { ChargePolicy = Retry.Every(SqlCheckoutRig.Minute, attempts: 4), WorkTimeout = timeout };
 
         // Attempt 1 fails, attempt 2 hangs, and the host stops with attempt 2 in flight.
         var started = new ConcurrentQueue<DateTimeOffset>();

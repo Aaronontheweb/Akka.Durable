@@ -1,107 +1,27 @@
-# Testing
+# Testing entities
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Use the `Aaron.Akka.Durable.TestKit` package. Decisions can be tested as plain functions:
+Use the `Aaron.Akka.Durable.TestKit` package. A scenario starts with events, applies them to the initial state and decides one command.
 
 ```csharp
-[Fact]
-public void Paying_in_full_marks_the_invoice_paid() =>
-    DeciderScenario.For(Invoice.Definition)
-        .Given(
-            new VerificationStarted(new IssueInvoice(250m, "billing@example.com")),
-            new InvoiceIssued(250m, "billing@example.com", DateTimeOffset.UnixEpoch))
-        .When(new RecordPayment(250m))
-        .ThenPersisted(new PaymentRecorded(250m))
-        .ThenReplied(new RecordPayment(250m), new PaymentAccepted())
-        .ThenState(s => Assert.True(s is Paid));
+var scenario = DeciderScenario.For(Invoice.Definition);
+var request = new IssueInvoice(250m, "billing@example.com");
+var decision = scenario.When(request)
+    .ThenPersisted(new VerificationStarted(request))
+    .Call<IRecipientDirectory>(directory => directory.LookupAsync(request.Recipient, Durable.Token));
 ```
 
-Effects are data, so both halves of an `Execute` are pure tests with no fakes. `ThenExecuted` and `ThenSent` compare the effect by value. `WhenGaveUp` decides the command that `GaveUp` on the definition returns, so each way an effect can end is a pure test too:
+Use `.Ask`, `.Signal` and `.Start` to assert the target and request of those kinds of work. The test compares the data without running any service or sending any message.
+
+Feed an answer into the work's continuation. Give the scenario the events the entity has seen before the answer arrives.
 
 ```csharp
-var command = new IssueInvoice(250m, "billing@example.com");
-
-DeciderScenario.For(Invoice.Definition)
-    .When(command)
-    .ThenPersisted(new VerificationStarted(command))
-    .ThenExecuted(new VerifyRecipient("billing@example.com"));
-
-DeciderScenario.For(Invoice.Definition)
-    .Given(new VerificationStarted(command))
-    .When(new RecipientRejected("unknown recipient"))
-    .ThenPersisted(new VerificationFailed("unknown recipient"))
-    .ThenReplied(command, new InvoiceRejected("unknown recipient"))
-    .ThenState(s => Assert.True(s is Draft));
-
-// The process stopped after VerifyRecipient was journaled and before its answer was.
-DeciderScenario.For(Invoice.Definition)
-    .Given(new VerificationStarted(command))
-    .WhenGaveUp(new VerifyRecipient("billing@example.com"), GaveUpReason.Interrupted)
-    .ThenPersisted(new VerificationFailed("directory: Interrupted"));
+scenario.Given(new VerificationStarted(request))
+    .WhenAnswered(Assert.Single(decision.Work), (LookupReply)new Known())
+    .ThenReplied(request, new InvoiceAccepted(new EntityId("test-entity")));
 ```
 
-A handler is a plain class. `EffectDelivery` has a public constructor, so a test can call a handler twice with the same delivery and check that the second call changes nothing. That is the test a handler registered with a retry policy needs.
+Use `WhenWorkGaveUp(work)` to test the give-up path. If the continuation asks for another attempt, check the outcome's `RetryRequested` property.
 
-For a handler with a limited policy, test the end of the policy the same way: `.WhenGaveUp(effect, GaveUpReason.RetriesExhausted, attempts: 5)`.
-
-Calls to a workflow are effects too. `ThenStarted`, `ThenNotified` and `ThenCancelled` compare them by value. They name the workflow by its definition, like the decision does:
-
-```csharp
-DeciderScenario.For(Invoice.Definition)
-    .Given(new VerificationStarted(command))
-    .When(new RecipientVerified())
-    .ThenStarted(ReminderCampaign.Definition, new WorkflowId("reminders-test-entity"),
-        new CampaignInput("test-entity", new DateTimeOffset(2026, 1, 31, 0, 0, 0, TimeSpan.Zero)));
-
-DeciderScenario.For(Invoice.Definition)
-    .Given(new VerificationStarted(command), new InvoiceIssued(250m, "billing@example.com", DateTimeOffset.UnixEpoch))
-    .When(new RecordPayment(250m))
-    .ThenNotified(ReminderCampaign.Definition, new WorkflowId("reminders-test-entity"), new InvoicePaid());
-
-DeciderScenario.For(Invoice.Definition)
-    .Given(new VerificationStarted(command), new InvoiceIssued(250m, "billing@example.com", DateTimeOffset.UnixEpoch))
-    .When(new WriteOff("customer closed"))
-    .ThenCancelled(ReminderCampaign.Definition, new WorkflowId("reminders-test-entity"), "customer closed", "invoices");
-```
-
-`When` fails the test when a decision calls a workflow type that the definition does not name with `Uses`, or notifies or cancels a workflow whose `Uses` has no `told` and `gaveUp`. It also fails the test when a decision issues an effect with `Execute` and the definition has no `GaveUp`. At run time each of these is refused with an error log.
-
-The answer of a call is an ordinary command, so you test what it means with `When`, like any other command.
-
-For the full runtime, `DurableEntityTestKit` hosts entities with a test journal (supports failure injection), in-memory reminders and DI. Register effect handlers in `ConfigureTestServices`, with real or fake services behind them. The test journal keeps objects in memory and never serializes them; to check that your types round-trip, run a spec against a real journal plugin. Akka.Durable's own tests use Akka.Persistence.Sql with SQLite. `DurableEntityTestKit` can also run with `akka.actor.serialize-messages = on`: override `VerifyMessageSerialization` to return `true`, and every message, including union events, is serialized and read back as if it crossed the network. The startup check still finds an effect type with no serializer, because it does not depend on the journal.
-
-`PendingEffects<TCommand>(id)` returns the effects an entity has issued and not yet had answered or given up, in the order they were issued. It is for tests only. Asking starts the entity, and a started entity first gives up any effect it finds pending in its journal, so the list holds only effects of the running incarnation.
-
-```csharp
-public class InvoiceSpecs(ITestOutputHelper output) : DurableEntityTestKit(output)
-{
-    protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services
-            .AddScoped<IInvoiceMailer, FakeInvoiceMailer>()
-            .AddEffectHandler<VerifyRecipient, InvoiceCommand, VerifyRecipientHandler>()
-            .AddSingleton<IRecipientDirectory, FakeDirectory>();
-
-    protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
-        builder
-            .WithCustomSerializer(InvoiceSerializer.CreateSerializerDetails)
-            .WithDurableEntity(Invoice.Definition);
-
-    [Fact]
-    public async Task Issued_invoice_accepts_payment()
-    {
-        var invoice = EntityRef<InvoiceCommand>("invoice-1");
-
-        await invoice.Ask(new IssueInvoice(250m, "billing@example.com"), AskCancellation());
-        await invoice.Ask(new RecordPayment(250m), AskCancellation());
-
-        var snapshot = await DurableEntityRef<InvoiceCommand, InvoiceState, InvoiceEvent>("invoice-1")
-            .GetStateAsync(AskCancellation());
-        Assert.True(snapshot.State is Paid);
-    }
-}
-```
-
----
-
-Next: [Observing what entities do](observing-what-entities-do.md)
+Use `DurableEntityTestKit` to test the runtime. Register the services the work calls in `ConfigureTestServices`. It hosts entities with a test journal and in-memory reminders. Override `VerifyMessageSerialization` to check serialization of sent messages. Use a real serializing journal to check that pending work survives a restart. See [Versioning entities](entity-versioning.md) for a test that reads a journal written by an older build.

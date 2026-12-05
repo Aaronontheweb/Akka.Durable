@@ -27,14 +27,14 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
         services.AddSingleton<EffectRecorder>();
         services.AddSingleton<Gate>();
         services.AddScoped<ScopedRecorder>();
-        services.AddCounterHandlers();
+        services.AddCounterServices();
     }
 
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
         // An Execute stores the wake reminder before its write.
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
             .WithResolver(system => new DirectEntityReminderResolver(system)));
     }
@@ -240,19 +240,17 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
     #region Run effects
 
     [Fact]
-    public async Task Zero_event_decision_holds_the_mailbox_until_Run_effects_complete()
+    public async Task Zero_event_work_keeps_its_reply_pending_while_the_entity_answers_other_commands()
     {
         var entity = SpawnEntity("c7");
 
         Send(entity, new WaitForGate());
         Send(entity, new GetCount());
 
-        // GetCount must not be processed while the Run effect is outstanding.
+        await ExpectMsgAsync<CountIs>(c => c.Count == 0, cancellationToken: Ct);
         await ExpectNoMsgAsync(NoMsgWindow, Ct);
-
         Gate.Open();
         await ExpectMsgAsync<GateOpened>(cancellationToken: Ct);
-        await ExpectMsgAsync<CountIs>(c => c.Count == 0, cancellationToken: Ct);
     }
 
     [Fact]
@@ -287,7 +285,10 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
     [Fact]
     public async Task Run_timeout_is_logged_and_later_effects_still_run()
     {
-        var entity = SpawnEntity("c11");
+        var entity = SpawnEntity("c11", Counter.Definition with
+        {
+            Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(200) },
+        });
 
         await EventFilter.Custom<Warning>(warning => warning.Cause is TimeoutException)
             .ExpectOneAsync(async () =>
@@ -361,12 +362,9 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
     {
         var entity = SpawnEntity("e6");
 
-        await EventFilter.Exception<InvalidOperationException>(contains: "No effect handler is registered")
-            .ExpectOneAsync(() =>
-            {
-                Send(entity, new NoHandler());
-                return Task.CompletedTask;
-            }, Ct);
+        Send(entity, new NoHandler());
+        var failure = await ExpectMsgAsync<Status.Failure>(cancellationToken: Ct);
+        Assert.Contains(nameof(IUnregisteredService), failure.Cause.Message);
 
         Assert.Equal(0, await CountOf(entity));
     }
@@ -395,7 +393,7 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
         // The effect is in the journal with no answer, so the next incarnation decides its give-up first.
         var recovered = SpawnEntity("r1");
         var state = await StateOf(recovered);
-        Assert.Equal("compute:Interrupted", state.LastGaveUp);
+        Assert.Equal("compute:gave up", state.LastGaveUp);
         Assert.Null(state.Pending);
         Assert.Equal(0, state.Count);
 
@@ -430,7 +428,7 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
         // The pending effect comes back from the snapshot alone.
         var recovered = SpawnEntity("r3", definition);
         var state = await StateOf(recovered);
-        Assert.Equal("compute:Interrupted", state.LastGaveUp);
+        Assert.Equal("compute:gave up", state.LastGaveUp);
         Assert.Equal(1, state.Count);
         Assert.Equal(1, Recorder.Entries.Count(e => e == "compute:2"));
     }

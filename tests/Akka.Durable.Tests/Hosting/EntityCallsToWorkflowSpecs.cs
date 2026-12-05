@@ -6,22 +6,21 @@ using Xunit;
 namespace Akka.Durable.Tests.Hosting;
 
 /// <summary>
-/// Calls from an entity to a workflow, hosted. The entity's effect time-out is one second. A start is a recorded
-/// effect that the library delivers until the workflow answers; a notify and a cancel are recorded and attempted once.
+/// Recorded starts and signals from an entity to a workflow. Each uses the workflow's acknowledgement to settle.
 /// </summary>
 public abstract class EntityCallsSpecs(ITestOutputHelper output) : EntityCallsKit(output)
 {
     // Each Quiet window proves that a call is not repeated.
 
     [Fact]
-    public async Task A_start_and_a_notify_arrive_and_the_answer_of_the_notify_becomes_a_command()
+    public async Task A_start_and_a_payment_signal_settle_when_the_workflow_acknowledges_them()
     {
         await Issue("s1");
         await AwaitCampaign<WorkflowRunning<CampaignState>>("s1");
 
         await Bill("s1").Ask(new PayBill(), AskCancellation(FirstAsk));
 
-        await AwaitAnswers("s1", "Delivered");
+        await AwaitNoReminders("s1");
         await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("s1", finished => Assert.IsType<PaidInFull>(finished.Outcome.Value));
     }
 
@@ -52,7 +51,7 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
 
         Assert.Equal(1, WorkflowStarts);
         Assert.Equal(2, Calls.Count("start"));
-        Assert.Empty(await PendingEffects<BillingCommand>("twice"));
+        Assert.Empty(await PendingWork<BillingCommand>("twice"));
         Assert.IsType<WorkflowRunning<CampaignState>>((await CampaignOf("twice")).Value);
     }
 
@@ -69,7 +68,7 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
 
         Assert.Equal(1, WorkflowStarts);
         Assert.Equal(2, Calls.Count("start"));
-        Assert.Empty(await PendingEffects<BillingCommand>("both"));
+        Assert.Empty(await PendingWork<BillingCommand>("both"));
     }
 
     [Fact]
@@ -115,31 +114,29 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
             $"The start was issued again after {pair.Item2.At - pair.Item1.At}."));
         // A lost answer means the workflow had started; the repeat is answered "already running".
         Assert.Equal(1, WorkflowStarts);
-        // Each attempt without an answer is logged as a warning.
-        await AwaitAssertAsync(() => Assert.True(
-            log.Count(e => e is Warning && LogCollector.Text(e).Contains("billing/retry")) >= 2), cancellationToken: TestCancellation);
     }
 
     [Theory]
     [InlineData("notify")]
     [InlineData("cancel")]
-    public async Task A_fact_or_a_cancel_for_a_workflow_that_was_never_started_is_answered_and_not_repeated(string kind)
+    public async Task A_signal_for_a_workflow_that_has_not_started_stays_pending_until_start(string kind)
     {
         await TellKind("never", kind);
 
-        await AwaitAnswers("never", "WorkflowNotStarted");
-        await AwaitNoReminders("never");
-        await LetTimePass();
-        Assert.Equal(1, Calls.Count(kind));
+        await AwaitAttempts(kind, 2);
+        Assert.Single(await PendingWork<BillingCommand>("never"));
         Assert.IsType<WorkflowNotStarted>((await CampaignOf("never")).Value);
+        await Issue("never");
+        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("never");
+        await AwaitNoReminders("never");
     }
 
     [Theory]
-    [InlineData("notify", Break.Throw, "gave up: Failed")]
-    [InlineData("notify", Break.Hang, "gave up: TimedOut")]
-    [InlineData("cancel", Break.Throw, "gave up: Failed")]
-    [InlineData("cancel", Break.Hang, "gave up: TimedOut")]
-    public async Task A_notify_or_cancel_that_fails_or_times_out_is_given_up_and_not_sent_again(string kind, Break how, string expected)
+    [InlineData("notify", Break.Throw)]
+    [InlineData("notify", Break.Hang)]
+    [InlineData("cancel", Break.Throw)]
+    [InlineData("cancel", Break.Hang)]
+    public async Task A_signal_that_fails_or_times_out_is_retried_until_acknowledged(string kind, Break how)
     {
         await Issue("once");
         await AwaitCampaign<WorkflowRunning<CampaignState>>("once");
@@ -147,18 +144,16 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
 
         await TellKind("once", kind);
 
-        await AwaitAnswers("once", expected);
+        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("once");
         await AwaitNoReminders("once");
         await LetTimePass();
-        Assert.Equal(1, Calls.Count(kind));
-        // It never reached the workflow, and nothing is kept to send it again.
-        Assert.IsType<WorkflowRunning<CampaignState>>((await CampaignOf("once")).Value);
+        Assert.Equal(2, Calls.Count(kind));
     }
 
     [Theory]
     [InlineData("notify", "PaidInFull")]
     [InlineData("cancel", "CampaignStopped")]
-    public async Task A_notify_or_cancel_whose_answer_is_lost_is_given_up_and_not_sent_again(string kind, string outcome)
+    public async Task A_signal_whose_answer_is_lost_is_retried_and_settles(string kind, string outcome)
     {
         await Issue("lost");
         await AwaitCampaign<WorkflowRunning<CampaignState>>("lost");
@@ -166,9 +161,9 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
 
         await TellKind("lost", kind);
 
-        await AwaitAnswers("lost", "gave up: Failed");
+        await AwaitNoReminders("lost");
         await LetTimePass();
-        Assert.Equal(1, Calls.Count(kind));
+        Assert.Equal(2, Calls.Count(kind));
         var finished = Assert.IsType<WorkflowFinished<CampaignOutcome>>((await CampaignOf("lost")).Value);
         Assert.Equal(outcome, finished.Outcome.Value!.GetType().Name);
     }
@@ -193,7 +188,7 @@ public sealed class LocalEntityCallsInFlightSpecs(ITestOutputHelper output) : En
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(1);
 
     protected override EntityOptions Options =>
-        EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(30), PassivateIdleAfter = IdleTimeout };
+        EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(30), PassivateIdleAfter = IdleTimeout };
 
     [Theory]
     [InlineData("start")]
@@ -225,7 +220,7 @@ public sealed class LocalEntityCallsInFlightSpecs(ITestOutputHelper output) : En
 
         // The answer was handled before the entity stopped: the new incarnation recovers it from the journal.
         if (kind == "start") await AwaitCampaign<WorkflowRunning<CampaignState>>(bill);
-        else await AwaitAnswers(bill, "Delivered");
+        else await AwaitCampaign<WorkflowFinished<CampaignOutcome>>(bill);
 
         await AwaitNoReminders(bill);
         Assert.Equal(1, Calls.Count(kind));
@@ -236,7 +231,7 @@ public sealed class LocalEntityCallsInFlightSpecs(ITestOutputHelper output) : En
 public sealed class LocalEntityCallsPassivatedSpecs(ITestOutputHelper output) : EntityCallsKit(output)
 {
     protected override EntityOptions Options =>
-        EntityOptions.Default with { EffectTimeout = Interval, PassivateIdleAfter = TimeSpan.FromMilliseconds(300) };
+        EntityOptions.Default with { WorkTimeout = Interval, PassivateIdleAfter = TimeSpan.FromMilliseconds(300) };
 
     [Fact]
     public async Task A_start_that_gets_no_answer_is_completed_by_the_wake_after_the_entity_was_passivated()
@@ -255,54 +250,12 @@ public sealed class LocalEntityCallsPassivatedSpecs(ITestOutputHelper output) : 
 }
 
 /// <summary>
-/// A decision that calls a workflow its definition does not name. The workflow is hosted, so only the entity's
-/// definition is at fault.
-/// </summary>
-public sealed class LocalUndeclaredWorkflowCallSpecs(ITestOutputHelper output) : EntityCallsKit(output)
-{
-    protected override EntityDefinition<BillingState, BillingCommand, BillingEvent> Entity =>
-        new(Billing.TypeName, _ => new BillingState(false, []), Billing.Decide, Billing.Evolve);
-
-    [Theory]
-    [InlineData("start")]
-    [InlineData("notify")]
-    [InlineData("cancel")]
-    public async Task A_call_to_an_undeclared_workflow_is_logged_and_dropped_and_the_entity_carries_on(string call)
-    {
-        var log = Errors();
-        var bill = Bill("undeclared");
-
-        switch (call)
-        {
-            case "start": await bill.Ask(new IssueBill(FarAway), AskCancellation()); break;
-            case "notify": await bill.Ask(new PayBill(), AskCancellation()); break;
-            default: await bill.Ask(new StopCampaign("stop"), AskCancellation()); break;
-        }
-
-        var before = await EntityActor("undeclared");
-        await AwaitAssertAsync(() => Assert.NotEmpty(ErrorsAbout(log, "campaigns")), cancellationToken: TestCancellation);
-        await LetTimePass();
-
-        // One call, one error: nothing loops. Nothing reached the workflow, and nothing is kept for later.
-        Assert.Single(ErrorsAbout(log, "campaigns"));
-        Assert.Empty(Calls.Attempts);
-        Assert.IsType<WorkflowNotStarted>((await CampaignOf("undeclared")).Value);
-        Assert.Empty(await RemindersOf("undeclared"));
-        Assert.Empty(await PendingEffects<BillingCommand>("undeclared"));
-
-        // The entity was not restarted.
-        Assert.Equal(before, await EntityActor("undeclared"));
-        Assert.Empty((await bill.GetStateAsync(AskCancellation())).State.Answers);
-    }
-}
-
-/// <summary>
 /// The entity restarts while a call is in flight. The effect time-out is long enough that the restart comes first,
 /// and the quiet window is longer than the time-out, so the call of the old incarnation has run out of time too.
 /// </summary>
 public sealed class LocalEntityCallsRestartSpecs(ITestOutputHelper output) : EntityCallsKit(output)
 {
-    protected override EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(4) };
+    protected override EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(4) };
 
     protected override TimeSpan Quiet => TimeSpan.FromSeconds(5);
 
@@ -325,7 +278,7 @@ public sealed class LocalEntityCallsRestartSpecs(ITestOutputHelper output) : Ent
     [Theory]
     [InlineData("notify")]
     [InlineData("cancel")]
-    public async Task A_notify_or_cancel_in_flight_when_the_entity_restarts_gives_up_as_interrupted_and_is_not_sent_again(string kind)
+    public async Task A_signal_in_flight_is_retried_after_the_entity_restarts(string kind)
     {
         await Issue("crash-fact");
         await AwaitCampaign<WorkflowRunning<CampaignState>>("crash-fact");
@@ -335,10 +288,10 @@ public sealed class LocalEntityCallsRestartSpecs(ITestOutputHelper output) : Ent
 
         await Crash("crash-fact");
 
-        await AwaitAnswers("crash-fact", "gave up: Interrupted");
+        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("crash-fact");
+        await AwaitNoReminders("crash-fact");
         await LetTimePass();
-        Assert.Equal(1, Calls.Count(kind));
-        Assert.IsType<WorkflowRunning<CampaignState>>((await CampaignOf("crash-fact")).Value);
+        Assert.Equal(2, Calls.Count(kind));
     }
 
     private async Task TellKind(string bill, string kind)

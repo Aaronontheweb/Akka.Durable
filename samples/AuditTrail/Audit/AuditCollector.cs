@@ -44,7 +44,7 @@ public sealed class AuditCollector : ReceiveActor
                 who?.Who ?? "unknown", who?.Door ?? "unknown", who?.ActionId ?? "unknown", cause));
         });
 
-        // Effects and timers are published too. This trail does not need them.
+        // Work and timers are published too. This trail does not need them.
         ReceiveAny(_ => { });
     }
 }

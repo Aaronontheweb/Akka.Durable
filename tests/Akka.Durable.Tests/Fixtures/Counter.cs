@@ -6,6 +6,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Akka.Durable.Tests.Fixtures;
 
 using CounterContext = DecisionContext<CounterState, CounterCommand, CounterEvent>;
+using CounterWork = Work<CounterState, CounterCommand, CounterEvent>;
+using CounterDecision = Decision<CounterCommand, CounterEvent>;
 
 // A deliberately small entity whose commands each exercise one runtime behavior. Every type that can
 // cross a serialization boundary (journal, snapshots, reminders, remoting, replies) is serializable,
@@ -194,17 +196,36 @@ public static class Counter
     public static readonly EntityTypeName TypeName = new("counter");
 
     public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =
-        new(TypeName, _ => new CounterState(0, false), Decide, Evolve, GaveUp: GaveUp);
+        new(TypeName, _ => new CounterState(0, false), Decide, Evolve);
 
-    /// <summary>The command a give-up becomes: one for <see cref="Compute"/>, and one that names any other effect.</summary>
-    public static CounterCommand GaveUp(WorkGaveUp gaveUp) => gaveUp.Work switch
-    {
-        Compute compute => new ComputeGaveUp(compute.Request, gaveUp.Reason.ToString(), gaveUp.Attempts),
-        Explode => new EffectGaveUpNoted($"explode:{gaveUp.Reason}"),
-        Unregistered => new EffectGaveUpNoted($"unregistered:{gaveUp.Reason}"),
-        Announcement => new EffectGaveUpNoted($"announce:{gaveUp.Reason}"),
-        _ => new EffectGaveUpNoted($"{gaveUp.What}:{gaveUp.Reason}"),
-    };
+    public static CounterWork Compute(IncrementViaService request, BoundedRetry? policy = null) =>
+        CounterWork.Call((IComputeService service) => service.Compute(request, Durable.Delivery, Durable.Token), policy ?? Retry.Once,
+            with: request, then: OnComputed, gaveUp: ComputeFailed);
+
+    private static CounterDecision OnComputed(CounterState state, int result, IncrementViaService request, CounterContext ctx) =>
+        Equals(state.Pending, request)
+            ? ctx.Persist(new ServiceIncrementFinished(result)).Reply(request, new Accepted()).UnstashAll()
+            : ctx.Ignore();
+
+    private static CounterDecision ComputeFailed(CounterState state, IncrementViaService request, CounterContext ctx) =>
+        Equals(state.Pending, request)
+            ? ctx.Persist(new GaveUpNoted("compute:gave up", EndsServiceIncrement: true)).Reply(request, new Accepted()).UnstashAll()
+            : ctx.Ignore();
+
+    private static CounterDecision RecordCompleted(CounterState state, IncrementAndRecord request, CounterContext ctx) =>
+        ctx.None().Reply(request, new Accepted());
+
+    private static CounterDecision RecordFailed(CounterState state, IncrementThenFail request, CounterContext ctx) =>
+        ctx.Persist(new GaveUpNoted("record:gave up", EndsServiceIncrement: false)).Reply(request, new Accepted());
+
+    private static CounterDecision GateCompleted(CounterState state, WaitForGate request, CounterContext ctx) =>
+        ctx.None().Reply(request, new GateOpened());
+
+    private static CounterDecision TimedGateCompleted(CounterState state, WaitForGateWithTimeout request, CounterContext ctx) =>
+        ctx.None().Reply(request, new Accepted());
+
+    private static CounterDecision ExplodeFailed(CounterState state, CounterContext ctx) =>
+        ctx.Persist(new GaveUpNoted("explode:gave up", EndsServiceIncrement: false));
 
     public static Decision<CounterCommand, CounterEvent> Decide(
         CounterState state, CounterCommand command, CounterContext ctx) =>
@@ -220,22 +241,21 @@ public static class Counter
             LockCounter c => ctx.Persist(new CounterLocked()).Reply(c, new Accepted()),
             UnlockCounter c => ctx.Persist(new CounterUnlocked()).UnstashAll().Reply(c, new Accepted()),
 
-            // Best-effort work: the reply follows once it has run, whether or not it succeeded.
             IncrementAndRecord c => ctx.Persist(new Incremented(c.By))
-                .Run<ScopedRecorder>((recorder, ct) => recorder.RecordAsync($"run:{c.By}", ct))
-                .Reply(c, new Accepted()),
+                .Then(CounterWork.Call((ScopedRecorder recorder) => recorder.RecordAsync($"run:{c.By}", Durable.Token),
+                    Retry.Once, with: c, then: RecordCompleted, gaveUp: RecordCompleted)),
 
             IncrementThenFail c => ctx.Persist(new Incremented(c.By))
-                .Run<ScopedRecorder>((_, _) => throw new InvalidOperationException("boom"))
-                .Reply(c, new Accepted()),
+                .Then(CounterWork.Call((ComputeService service) => service.Fail(),
+                    Retry.Once, with: c, then: RecordFailed, gaveUp: RecordFailed)),
 
             WaitForGate c => ctx.None()
-                .Run<Gate>((gate, ct) => gate.WaitAsync(ct))
-                .Reply(c, new GateOpened()),
+                .Then(CounterWork.Call((Gate gate) => gate.WaitAsync(Durable.Token),
+                    Retry.Default, with: c, then: GateCompleted)),
 
             WaitForGateWithTimeout c => ctx.None()
-                .Run<Gate>((gate, ct) => gate.WaitAsync(ct), timeout: c.Timeout)
-                .Reply(c, new Accepted()),
+                .Then(CounterWork.Call((Gate gate) => gate.WaitAsync(Durable.Token),
+                    Retry.Once, with: c, then: TimedGateCompleted, gaveUp: TimedGateCompleted)),
 
             RemindLater r => ctx.None().Schedule("tick", r.Delay, new Increment(1)),
 
@@ -243,23 +263,13 @@ public static class Counter
 
             // One service increment at a time: the state records the request, the handler answers with Computed.
             IncrementViaService when state.Pending is not null => ctx.Stash(),
-            IncrementViaService c => ctx.Persist(new ServiceIncrementStarted(c)).Execute(new Compute(c)),
-            Computed r when Equals(state.Pending, r.Request) => ctx.Persist(new ServiceIncrementFinished(r.Value))
-                .Reply(r.Request, new Accepted())
-                .UnstashAll(),
-            Computed => ctx.Ignore(), // an answer for a request that is no longer pending
-
-            // The service increment got no answer: it ends without a change to the count.
-            ComputeGaveUp g when Equals(state.Pending, g.Request) =>
-                ctx.Persist(new GaveUpNoted($"compute:{g.Reason}", EndsServiceIncrement: true))
-                    .Reply(g.Request, new Accepted())
-                    .UnstashAll(),
-            ComputeGaveUp => ctx.Ignore(),
+            IncrementViaService c => ctx.Persist(new ServiceIncrementStarted(c)).Then(Compute(c)),
+            Computed or ComputeGaveUp => ctx.Ignore(),
             EffectGaveUpNoted n => ctx.Persist(new GaveUpNoted(n.What, EndsServiceIncrement: false)),
 
-            ExplodeLater c => ctx.None().Execute(new Explode()).Reply(c, new Accepted()),
-            NoHandler c => ctx.None().Execute(new Unregistered(c.Note)),
-            Announce c => ctx.None().Execute(new Announcement(c.Text)).Reply(c, new Accepted()),
+            ExplodeLater c => ctx.None().Then(CounterWork.Call((ComputeService service) => service.Fail(), Retry.Once, gaveUp: ExplodeFailed)).Reply(c, new Accepted()),
+            NoHandler c => ctx.None().Then(CounterWork.Call((IUnregisteredService service) => service.Send(c.Note))),
+            Announce c => ctx.None().Then(CounterWork.Call((ComputeService service) => service.Announce(c.Text, Durable.Delivery, Durable.Token))).Reply(c, new Accepted()),
         };
 
     public static CounterState Evolve(CounterState state, CounterEvent @event) =>
@@ -278,37 +288,33 @@ public static class Counter
         };
 }
 
-/// <summary>
-/// Doubles the request, optionally waiting for the test's <see cref="Gate"/> first. Goes through the scoped
-/// recorder so tests can see the handler's DI scope being disposed.
-/// </summary>
-public sealed class ComputeHandler(Gate gate, ScopedRecorder recorder) : IEffectHandler<Compute, CounterCommand>
+public interface IUnregisteredService
 {
-    public async Task<CounterCommand> HandleAsync(Compute effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    Task Send(string note);
+}
+
+public interface IComputeService
+{
+    Task<int> Compute(IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken);
+}
+
+public sealed class ComputeService(Gate gate, ScopedRecorder recorder) : IComputeService
+{
+    public async Task<int> Compute(IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken)
     {
-        await recorder.RecordAsync($"compute:{effect.Request.By}", cancellationToken);
-        if (effect.Request.Wait) await gate.WaitAsync(cancellationToken);
-        return new Computed(effect.Request, effect.Request.By * 2);
+        await recorder.RecordAsync($"compute:{request.By}", cancellationToken);
+        if (request.Wait) await gate.WaitAsync(cancellationToken);
+        return request.By * 2;
     }
+
+    public Task Fail() => throw new InvalidOperationException("boom");
+
+    public Task Announce(string text, WorkDelivery delivery, CancellationToken cancellationToken) =>
+        recorder.RecordAsync($"announce:{text}:{delivery.Id}:{delivery.Attempt}", cancellationToken);
 }
 
-public sealed class ExplodeHandler : IEffectHandler<Explode, CounterCommand>
+public static class CounterServices
 {
-    public Task<CounterCommand> HandleAsync(Explode effect, EffectDelivery delivery, CancellationToken cancellationToken) =>
-        throw new InvalidOperationException("boom");
-}
-
-/// <summary>Records the announcement and the id it was delivered with. Has no answer.</summary>
-public sealed class AnnounceHandler(ScopedRecorder recorder) : IEffectHandler<Announcement>
-{
-    public Task HandleAsync(Announcement effect, EffectDelivery delivery, CancellationToken cancellationToken) =>
-        recorder.RecordAsync($"announce:{effect.Text}:{delivery.Id.Value}:{delivery.Attempt}", cancellationToken);
-}
-
-public static class CounterHandlers
-{
-    public static IServiceCollection AddCounterHandlers(this IServiceCollection services) => services
-        .AddEffectHandler<Compute, CounterCommand, ComputeHandler>()
-        .AddEffectHandler<Explode, CounterCommand, ExplodeHandler>()
-        .AddEffectHandler<Announcement, AnnounceHandler>();
+    public static IServiceCollection AddCounterServices(this IServiceCollection services) =>
+        services.AddScoped<ComputeService>().AddScoped<IComputeService>(provider => provider.GetRequiredService<ComputeService>());
 }

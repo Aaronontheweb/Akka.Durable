@@ -1,3 +1,18 @@
+#### 0.2.0-alpha.1 December 5th 2026 ####
+
+**Typed work and continuations for entities.** A decision can record a call with its events. The result reaches a named static continuation with the current state and the context carried by the request.
+
+* **`Call`, `Ask`, `Signal` and `Start`.** Attach work with `Then`. The runtime delivers it after the write. Calls resolve services from a fresh DI scope for each attempt.
+* **Retry and delivery controls.** Use `Retry.Once` or `Retry.Backoff` with a give-up continuation. Use `Retry.UntilAcknowledged` for work that can repeat until it succeeds. A continuation can request another attempt with `ctx.RetryLater()`.
+* **Pending work and observations.** Read the operation and continuation names with `GetPendingWorkAsync()`. The observer reports attempts, outcomes and stuck work.
+* **Stored work and tests.** Read event adapters can update public records such as `StoredCall`. The TestKit can assert work, drive its continuations and copy a SQLite journal between an old writer and a new reader.
+
+**What you change from 0.1.0-alpha.11.** Use `EntityOptions.WorkTimeout` for the time limit of an attempt. Use `InitialState` for the initializer on `WorkflowDefinition`; `Start(id, input)` builds entity work.
+
+* Entity decision builders remove `Execute`, `Run`, `Send`, `Tell` and calls declared with `.Uses`. Use `Then` with typed work. Use a named give-up continuation on each bounded work request in place of `GaveUp` on the entity definition.
+* Register entity call targets as ordinary DI services. `WorkDelivery` gives a service its work ID and attempt number. The workflow engine still uses `IEffectHandler<TEffect, TOutcome>` and `EffectDelivery`. Register those handlers with `AddWorkflowEffectHandler`.
+* Observers use `WorkMoved`, `WorkObserved` and `CauseKind.WorkAnswer`. The journal and snapshot serializers no longer read the 0.1 entity effect records.
+
 #### 0.1.0-alpha.11 November 19th 2026 ####
 
 **Headers beside a command.** A few opaque strings travel beside a command, so an application can say which request a chain of work belongs to without putting that into its command and event types. Akka.Durable is still a proof of concept, not an official Akka.NET project.

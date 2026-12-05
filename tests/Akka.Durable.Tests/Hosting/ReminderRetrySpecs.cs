@@ -17,11 +17,10 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
         base.ConfigureTestServices(context, services);
-        services.AddEffectHandler<SendMail, CounterCommand, UnavailableMailer>();
+        services.AddScoped<UnavailableMailer>();
     }
 
-    // The reminder's command issues an effect. The handler cannot deliver, and says so by returning the
-    // command that re-arms the same reminder key one hour out.
+    // The reminder's command issues work. Its continuation receives the time to wait and rearms the same key.
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => Counter.Definition with
     {
         InitialState = id =>
@@ -32,7 +31,8 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
         Decide = (state, command, ctx) => command switch
         {
             RemindLater c => ctx.None().Schedule("reminder", c.Delay, new Noop()),
-            Noop => ctx.None().Execute(new SendMail()),
+            Noop => ctx.None().Then(Work<CounterState, CounterCommand, CounterEvent>.Call(
+                (UnavailableMailer mailer) => mailer.Send(Durable.Token), then: Rearm)),
             _ => Counter.Decide(state, command, ctx)
         }
     };
@@ -59,20 +59,21 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
 
         var snapshot = await counter.GetStateAsync(AskCancellation());
         Assert.Equal(new CounterState(5, false), snapshot.State);
-        Assert.Empty(await PendingEffects<CounterCommand>("retry")); // the mail was answered, and the answer journaled
+        Assert.Empty(await PendingWork<CounterCommand>("retry")); // the mail was answered, and the answer journaled
         Assert.Equal(1, Volatile.Read(ref _initializations));
         Assert.Equal(["mail", "disposed"], Recorder.Entries);
     }
 
-    [AkkaSerializable(Manifest = "counter-test-send-mail-v1", AllowEmpty = true)]
-    public sealed record SendMail : ICounterProtocol;
+    private static Decision<CounterCommand, CounterEvent> Rearm(CounterState state, TimeSpan delay,
+        DecisionContext<CounterState, CounterCommand, CounterEvent> ctx) =>
+        ctx.None().Schedule("reminder", delay, new Noop());
 
-    private sealed class UnavailableMailer(ScopedRecorder recorder) : IEffectHandler<SendMail, CounterCommand>
+    private sealed class UnavailableMailer(ScopedRecorder recorder)
     {
-        public async Task<CounterCommand> HandleAsync(SendMail effect, EffectDelivery delivery, CancellationToken cancellationToken)
+        public async Task<TimeSpan> Send(CancellationToken cancellationToken)
         {
             await recorder.RecordAsync("mail", cancellationToken);
-            return new RemindLater(TimeSpan.FromHours(1));
+            return TimeSpan.FromHours(1);
         }
     }
 }

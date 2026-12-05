@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -20,9 +21,8 @@ public interface IDurableObserver
     /// <param name="saved">What was written, and why.</param>
     void EventSaved(in EventSaved saved) { }
 
-    /// <summary>A recorded effect (<c>Execute</c>) moved to a new stage.</summary>
-    /// <param name="effect">The effect, and the stage it reached.</param>
-    void EffectMoved(in EffectObserved effect) { }
+    /// <summary>Recorded work moved to a new stage.</summary>
+    void WorkMoved(in WorkObserved work) { }
 
     /// <summary>A timer of an entity was set, cancelled or fired.</summary>
     /// <param name="timer">The timer, and what happened to it.</param>
@@ -54,16 +54,16 @@ public enum CauseKind
     /// <summary>A timer that fired.</summary>
     Timer,
 
-    /// <summary>The answer of a recorded effect, or its give-up.</summary>
-    EffectAnswer,
-
     /// <summary>The library's own work after the entity recovered. No command decided the event, so its <see cref="EventSaved.Command"/> is null. Only workflows have it today.</summary>
     AfterRecovery,
+
+    /// <summary>A work continuation.</summary>
+    WorkAnswer,
 }
 
 /// <summary>What started a decision.</summary>
 /// <param name="Kind">The kind of cause.</param>
-/// <param name="Id">The timer's key for a timer, the effect's id for an effect's answer, otherwise null.</param>
+/// <param name="Id">The timer's key for a timer, the work id for a continuation, otherwise null.</param>
 public readonly record struct EventCause(CauseKind Kind, string? Id);
 
 /// <summary>An event of an entity was written to the journal.</summary>
@@ -75,14 +75,13 @@ public readonly record struct EventCause(CauseKind Kind, string? Id);
 /// workflow's events are the library's own types, and their contents may change.
 /// </param>
 /// <param name="Command">
-/// The command whose decision wrote the event. A union command type is shown as its case. It is null only when
-/// <paramref name="Cause"/> is <see cref="CauseKind.AfterRecovery"/>: the library decided that event without a command.
+/// The command whose decision wrote the event. A union command type is shown as its case. It is null when a work continuation or
+/// the workflow recovery hook decided the event without a command.
 /// </param>
 /// <param name="Cause">What started the decision.</param>
 /// <param name="At">The time.</param>
 /// <param name="Headers">
-/// The headers that travelled beside the command that started the decision, or the headers of the effect whose answer
-/// it is, or, for a timer, the headers that a propagator added for it. Empty when there were none. Never null.
+/// The headers that travelled beside the command that started the decision, or the headers carried by a work continuation, or, for a timer, the headers that a propagator added for it. Empty when there were none. Never null.
 /// </param>
 public readonly record struct EventSaved(
     EntityTypeName EntityType,
@@ -94,40 +93,25 @@ public readonly record struct EventSaved(
     DateTimeOffset At,
     IReadOnlyDictionary<string, string> Headers) : IDurableObservation;
 
-/// <summary>The stage of a recorded effect.</summary>
-public enum EffectStage
+/// <summary>The stage of a recorded work request.</summary>
+public enum WorkStage
 {
-    /// <summary>The effect was written to the journal with the decision that issued it.</summary>
     Issued,
-
-    /// <summary>An attempt of the effect started. Each attempt has its own call.</summary>
     AttemptStarted,
-
-    /// <summary>The effect was acknowledged: it is done.</summary>
     Acknowledged,
-
-    /// <summary>The effect gave up: it will not be attempted again.</summary>
     GaveUp,
+    Skipped,
+    Expired,
+    StillFailing,
 }
 
-/// <summary>A recorded effect (<c>Execute</c>) moved to a new stage. Effects that are not recorded are not reported.</summary>
-/// <param name="EntityType">The type of the entity.</param>
-/// <param name="EntityId">The id of the entity.</param>
-/// <param name="Id">The effect's public id, the same text a handler gets in <see cref="EffectId"/>.</param>
-/// <param name="Effect">The effect, as the entity issued it.</param>
-/// <param name="Stage">The stage it reached.</param>
-/// <param name="Attempt">The attempt: 1 when issued, the number of the attempt that started, or that settled the effect.</param>
-/// <param name="At">The time.</param>
-/// <param name="Headers">
-/// The headers of the decision that issued the effect, which every attempt runs with. Empty when there were none.
-/// Never null.
-/// </param>
-public readonly record struct EffectObserved(
+/// <summary>A change in the delivery of a recorded work request.</summary>
+public readonly record struct WorkObserved(
     EntityTypeName EntityType,
     EntityId EntityId,
     string Id,
-    object Effect,
-    EffectStage Stage,
+    IStoredWork Work,
+    WorkStage Stage,
     int Attempt,
     DateTimeOffset At,
     IReadOnlyDictionary<string, string> Headers) : IDurableObservation;
@@ -175,7 +159,8 @@ public static class DurableObserverExtensions
     /// with this service collection call it. Call it again to add more observers: they are called in the order added.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    public static IServiceCollection AddDurableObserver<TObserver>(this IServiceCollection services)
+    public static IServiceCollection AddDurableObserver<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TObserver>(this IServiceCollection services)
         where TObserver : class, IDurableObserver
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -207,7 +192,7 @@ internal sealed class EventStreamPublisher(IServiceProvider services) : IDurable
 
     public void EventSaved(in EventSaved saved) => System.EventStream.Publish(saved);
 
-    public void EffectMoved(in EffectObserved effect) => System.EventStream.Publish(effect);
+    public void WorkMoved(in WorkObserved work) => System.EventStream.Publish(work);
 
     public void TimerMoved(in TimerObserved timer) => System.EventStream.Publish(timer);
 }

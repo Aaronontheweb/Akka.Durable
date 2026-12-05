@@ -143,7 +143,7 @@ public static class Campaign
 {
     public static readonly WorkflowDefinition<Invoice, CampaignState, CampaignFact, CampaignOutcome> Definition =
         new(new WorkflowTypeName("campaigns"),
-            Start: _ => new Waiting(),
+            InitialState: _ => new Waiting(),
             Work,
             Decide,
             Cancel: request => new StopRequested(request.Reason, request.By),
@@ -263,7 +263,7 @@ public static class CampaignHandlers
 {
     public static IServiceCollection AddCampaignHandlers(this IServiceCollection services) => services
         .AddSingleton<CampaignServices>()
-        .AddEffectHandler<SendReminder, CampaignFact, SendReminderHandler>()
-        .AddEffectHandler<NotifyCollections, CampaignFact, NotifyCollectionsHandler>()
-        .AddEffectHandler<CheckPayment, CampaignFact, CheckPaymentHandler>();
+        .AddWorkflowEffectHandler<SendReminder, CampaignFact, SendReminderHandler>()
+        .AddWorkflowEffectHandler<NotifyCollections, CampaignFact, NotifyCollectionsHandler>()
+        .AddWorkflowEffectHandler<CheckPayment, CampaignFact, CheckPaymentHandler>();
 }

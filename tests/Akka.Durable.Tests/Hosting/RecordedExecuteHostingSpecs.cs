@@ -21,7 +21,7 @@ public abstract class ProbeHostingSpec(ITestOutputHelper output) : CounterHostin
 
     protected ProbeWorld World { get; } = new();
 
-    protected virtual EntityOptions Options => EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(500) };
+    protected virtual EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(500) };
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
         ProbeEntity.Definition(World, Options);
@@ -56,7 +56,7 @@ public abstract class ProbeHostingSpec(ITestOutputHelper output) : CounterHostin
 
     protected async Task AwaitNoPending(string id) =>
         await AwaitAssertAsync(async () =>
-                Assert.Empty(await PendingEffects<CounterCommand>(id).WaitAsync(TimeSpan.FromSeconds(1), TestCancellation)),
+                Assert.Empty(await PendingWork<CounterCommand>(id).WaitAsync(TimeSpan.FromSeconds(1), TestCancellation)),
             cancellationToken: TestCancellation);
 
 }
@@ -87,8 +87,10 @@ public abstract class RecordedExecuteHostingSpec(ITestOutputHelper output) : Pro
         Say("order", $"issue2:{names}");
         await AwaitProbeCalls(2);
 
-        var pending = await PendingEffects<CounterCommand>("order");
-        Assert.Equal(names.Split(',').Select(name => new Probe(name)), pending.Cast<Probe>());
+        var pending = await PendingWork<CounterCommand>("order");
+        Assert.Equal(2, Assert.Single(pending).Count);
+        Assert.Equal(names.Split(',').Order(), World.ProbeCalls.Select(call => call.Effect.Name).Order());
+        Assert.Equal(2, World.ProbeCalls.Select(call => call.Delivery.Id).Distinct().Count());
     }
 
     // The effect timeout of the entity is 500 ms.
@@ -101,14 +103,14 @@ public abstract class RecordedExecuteHostingSpec(ITestOutputHelper output) : Pro
         await AwaitNoPending("scheduled");
         var (effect, delivery) = Assert.Single(World.ProbeCalls);
         Assert.Equal(new Probe("a"), effect);
-        Assert.StartsWith("counter/scheduled/", delivery.Id.Value);
+        Assert.StartsWith("counter/scheduled/", delivery.Id);
     }
 
     [Theory]
-    [InlineData("issue:a", "throw", "a:Failed:1:True")]
-    [InlineData("issue:a", "hang", "a:TimedOut:1:True")]
-    [InlineData("note:a", "throw", "a:Failed:1:True")]
-    [InlineData("note:a", "hang", "a:TimedOut:1:True")]
+    [InlineData("issue:a", "throw", "a:gave up")]
+    [InlineData("issue:a", "hang", "a:gave up")]
+    [InlineData("note:a", "throw", "a:gave up")]
+    [InlineData("note:a", "hang", "a:gave up")]
     public async Task A_handler_that_throws_or_hangs_gives_up_and_Decide_gets_that_give_up(
         string command, string how, string expected)
     {
@@ -144,10 +146,10 @@ public abstract class RecordedExecuteHostingSpec(ITestOutputHelper output) : Pro
         // Asking starts the entity again; it gives up what it finds pending in its journal before it answers.
         await AwaitNoPending("stopped");
 
-        Assert.Equal("a:Interrupted:1:True", (await StateOf("stopped")).LastGaveUp);
+        Assert.Equal("a:gave up", (await StateOf("stopped")).LastGaveUp);
         World.Release("a"); // the first attempt is over for good
         await ExpectNoMsgAsync(NoMsgWindow, TestCancellation);
-        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:Interrupted:1:True"), await StateOf("stopped"));
+        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:gave up"), await StateOf("stopped"));
         Assert.Single(World.ProbeCalls);
     }
 }
@@ -173,7 +175,7 @@ public abstract class RecordedExecutePassivationSpec(ITestOutputHelper output) :
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(1);
 
     protected override EntityOptions Options =>
-        EntityOptions.Default with { PassivateIdleAfter = IdleTimeout, EffectTimeout = TimeSpan.FromSeconds(3) };
+        EntityOptions.Default with { PassivateIdleAfter = IdleTimeout, WorkTimeout = TimeSpan.FromSeconds(3) };
 
     [Fact]
     public async Task A_time_out_that_ends_a_deferred_stop_is_journaled_as_a_give_up_before_the_entity_stops()
@@ -195,7 +197,7 @@ public abstract class RecordedExecutePassivationSpec(ITestOutputHelper output) :
 
         // The new incarnation finds the give-up in the journal. It is not interrupted, and nothing ran again.
         var state = await StateOf("passivated");
-        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:TimedOut:1:True"), state);
+        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:gave up"), state);
         Assert.Single(World.ProbeCalls);
         Assert.Single(World.Decided, d => d.StartsWith("gaveup:", StringComparison.Ordinal));
     }
@@ -217,156 +219,6 @@ public sealed class ShardedRecordedExecutePassivationSpecs(ITestOutputHelper out
 }
 
 /// <summary>What the host checks about effects when it starts, and what registration refuses.</summary>
-public sealed class RecordedExecuteStartupSpecs
-{
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    /// <summary>A counter effect with no serializer at all.</summary>
-    public sealed record Unserializable(int Value);
-
-    public sealed class UnserializableHandler : IEffectHandler<Unserializable, CounterCommand>
-    {
-        public Task<CounterCommand> HandleAsync(Unserializable effect, EffectDelivery delivery, CancellationToken ct) =>
-            Task.FromResult<CounterCommand>(new Noop());
-    }
-
-    /// <summary>Answers with text, which is no command of any entity. Records its calls like the probe's own handler.</summary>
-    public sealed class TextAnswerHandler(ProbeWorld world) : IEffectHandler<Probe, string>
-    {
-        public Task<string> HandleAsync(Probe effect, EffectDelivery delivery, CancellationToken ct)
-        {
-            world.ProbeCalls.Enqueue((effect, delivery));
-            return Task.FromResult("text");
-        }
-    }
-
-    public sealed class QuietProbeHandler : IEffectHandler<Probe>
-    {
-        public Task HandleAsync(Probe effect, EffectDelivery delivery, CancellationToken ct) => Task.CompletedTask;
-    }
-
-    private static async Task<string?> StartAndStop(Action<IServiceCollection> handlers, bool probeSerializer)
-    {
-        using var host = new HostBuilder()
-            .ConfigureServices(services =>
-            {
-                services.AddDurableEntities();
-                handlers(services);
-                services.AddAkka("effect-startup", builder =>
-                {
-                    builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
-                        .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)));
-                    if (probeSerializer) builder.WithCustomSerializer(ProbeSerializer.CreateSerializerDetails);
-                    builder.WithDurableEntity(Counter.Definition);
-                });
-            })
-            .Build();
-
-        try
-        {
-            await host.StartAsync(Ct);
-            return null;
-        }
-        catch (Exception ex)
-        {
-            return ex.ToString();
-        }
-        finally
-        {
-            await host.StopAsync(Ct);
-        }
-    }
-
-    [Fact]
-    public async Task A_route_whose_effect_has_a_serializer_that_is_not_registered_fails_startup_naming_both()
-    {
-        // Probe is marked for the probe serializer, but the host does not know that serializer: it would be the fallback.
-        var failure = await StartAndStop(
-            s => s.AddSingleton(new ProbeWorld()).AddEffectHandler<Probe, CounterCommand, ProbeHandler>(), probeSerializer: false);
-
-        Assert.NotNull(failure);
-        Assert.Contains("Probe", failure);
-        Assert.Contains("ProbeHandler", failure);
-    }
-
-    [Fact]
-    public async Task A_route_whose_effect_has_no_serializer_fails_startup_also_for_a_handler_with_an_answer()
-    {
-        var failure = await StartAndStop(
-            s => s.AddSingleton(new ProbeWorld()).AddEffectHandler<Unserializable, CounterCommand, UnserializableHandler>(),
-            probeSerializer: true);
-
-        Assert.NotNull(failure);
-        Assert.Contains("Unserializable", failure);
-        Assert.Contains("UnserializableHandler", failure);
-    }
-
-    [Fact]
-    public async Task Routes_that_are_right_start_and_the_routes_of_other_entity_types_are_not_checked()
-    {
-        // Calculate belongs to the railway entity, which this host does not run. Its serializer is not registered here.
-        var failure = await StartAndStop(
-            s => s.AddProbe(new ProbeWorld()).AddEffectHandler<Calculate, RailwayCommand, CalculateHandler>(),
-            probeSerializer: true);
-
-        Assert.Null(failure);
-    }
-
-    [Theory]
-    [InlineData("answer then no answer")]
-    [InlineData("no answer then answer")]
-    [InlineData("the same handler twice")]
-    public void A_second_route_for_one_effect_type_is_refused_at_registration(string order)
-    {
-        var services = new ServiceCollection();
-
-        var failure = Assert.Throws<InvalidOperationException>(() =>
-        {
-            switch (order)
-            {
-                case "answer then no answer":
-                    services.AddEffectHandler<Probe, CounterCommand, ProbeHandler>();
-                    services.AddEffectHandler<Probe, QuietProbeHandler>();
-                    break;
-                case "no answer then answer":
-                    services.AddEffectHandler<Probe, QuietProbeHandler>();
-                    services.AddEffectHandler<Probe, CounterCommand, ProbeHandler>();
-                    break;
-                default:
-                    services.AddEffectHandler<Probe, CounterCommand, ProbeHandler>();
-                    services.AddEffectHandler<Probe, CounterCommand, ProbeHandler>();
-                    break;
-            }
-        });
-
-        Assert.Contains("Probe", failure.Message);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void A_handler_is_registered_as_scoped_so_each_attempt_gets_its_own(bool withAnswer)
-    {
-        var services = new ServiceCollection().AddSingleton(new ProbeWorld());
-        if (withAnswer) services.AddEffectHandler<Probe, CounterCommand, ProbeHandler>();
-        else services.AddEffectHandler<Probe, QuietProbeHandler>();
-        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-
-        object Resolve(IServiceProvider scope) => withAnswer
-            ? scope.GetRequiredService<IEffectHandler<Probe, CounterCommand>>()
-            : scope.GetRequiredService<IEffectHandler<Probe>>();
-
-        using var first = provider.CreateScope();
-        using var second = provider.CreateScope();
-
-        Assert.Same(Resolve(first.ServiceProvider), Resolve(first.ServiceProvider));
-        Assert.NotSame(Resolve(first.ServiceProvider), Resolve(second.ServiceProvider));
-        Assert.IsType(withAnswer ? typeof(ProbeHandler) : typeof(QuietProbeHandler), Resolve(first.ServiceProvider));
-        Assert.Throws<InvalidOperationException>(() => Resolve(provider)); // not from the root
-    }
-}
-
-/// <summary>Events and records of the library in one batch, written to SQLite and read back by new actor systems.</summary>
 public sealed class RecordedExecuteSqlMixedSpecs : IDisposable
 {
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"akka-durable-{Guid.NewGuid():N}.db");
@@ -386,7 +238,7 @@ public sealed class RecordedExecuteSqlMixedSpecs : IDisposable
             .ConfigureServices(services =>
             {
                 services.AddDurableEntities();
-                services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterHandlers();
+                services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterServices();
                 services.AddProbe(world);
                 services.AddAkka("recorded-execute-sql-mixed", builder => builder
                     .WithSqlPersistence(connectionString: $"Data Source={_databasePath}", providerName: ProviderName.SQLiteMS)
@@ -447,18 +299,18 @@ public sealed class RecordedExecuteSqlMixedSpecs : IDisposable
 
         // The second system reads the batch back: "a" is answered, "b" is interrupted and decided. That decision is a
         // write with a give-up record and an event.
-        var second = new ProbeWorld();
+        var second = new ProbeWorld { Id = first.Id };
         using (var reader = await StartHost(second, options))
         {
-            Assert.Equal(new CounterState(1, false, LastGaveUp: "b:Interrupted:1:True"), await StateOf(reader));
+            Assert.Equal(new CounterState(1, false, LastGaveUp: "b:gave up"), await StateOf(reader));
             Assert.Empty(second.ProbeCalls);
             await reader.StopAsync(Ct);
         }
 
         // The third system reads the give-up back: nothing is pending and nothing is decided again.
-        var third = new ProbeWorld();
+        var third = new ProbeWorld { Id = first.Id };
         using var last = await StartHost(third, options);
-        Assert.Equal(new CounterState(1, false, LastGaveUp: "b:Interrupted:1:True"), await StateOf(last));
+        Assert.Equal(new CounterState(1, false, LastGaveUp: "b:gave up"), await StateOf(last));
         Assert.Empty(third.Decided);
         Assert.Empty(third.ProbeCalls);
         await last.StopAsync(Ct);

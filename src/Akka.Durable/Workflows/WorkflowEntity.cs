@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Akka.Serialization.V2;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Akka.Durable;
 
@@ -54,14 +55,16 @@ internal sealed record WfRunning(
     [property: AkkaField(5)] ImmutableArray<object> Held,
     [property: AkkaField(6)] DateTimeOffset IssuedAt = default,
     [property: AkkaField(7)] ImmutableArray<object>? Attempts = null,
-    [property: AkkaField(8)] DateTimeOffset? Delayed = null) : IDurableEntityProtocol
+    [property: AkkaField(8)] DateTimeOffset? Delayed = null,
+    [property: AkkaField(9)] ImmutableArray<string>? Signals = null) : IDurableEntityProtocol
 {
     // ImmutableArray compares by reference; compare its contents so records with equal data are equal.
     public bool Equals(WfRunning? other) =>
         other is not null && Equals(Input, other.Input) && Equals(State, other.State) && Entry == other.Entry
         && EnteredAt == other.EnteredAt && Settled.SequenceEqual(other.Settled)
         && Held.SequenceEqual(other.Held) && IssuedAt == other.IssuedAt
-        && WorkAttempts.Of(Attempts).SequenceEqual(WorkAttempts.Of(other.Attempts)) && Delayed == other.Delayed;
+        && WorkAttempts.Of(Attempts).SequenceEqual(WorkAttempts.Of(other.Attempts)) && Delayed == other.Delayed
+        && (Signals ?? []).SequenceEqual(other.Signals ?? []);
 
     public override int GetHashCode() =>
         HashCode.Combine(Input, State, Entry, EnteredAt, Settled.Length, Held.Length, IssuedAt, Delayed);
@@ -187,8 +190,11 @@ internal sealed record WfFinishTaken(
     [property: AkkaField(0)] object Outcome,
     [property: AkkaField(1)] DateTimeOffset At) : IDurableEntityProtocol, IDurableJournalRecord;
 
+[AkkaSerializable(Manifest = "durable-wf-signal-received-v1")]
+internal sealed record WfSignalReceived([property: AkkaField(0)] string Id) : IDurableEntityProtocol, IDurableJournalRecord;
+
 [AkkaSerializable(Manifest = "durable-wf-event-v1")]
-internal readonly union WfEvent(WfStarted, WfFactRecorded, WfHeld, WfAttemptStarted, WfAttemptFailed, WfFinishTaken)
+internal readonly union WfEvent(WfStarted, WfFactRecorded, WfHeld, WfAttemptStarted, WfAttemptFailed, WfFinishTaken, WfSignalReceived)
     : IDurableEntityProtocol, IDurableJournalRecord;
 
 // ---- Commands and replies ----
@@ -240,7 +246,8 @@ internal sealed record WfFailed(
 [AkkaSerializable(Manifest = "durable-wf-deliver-v1")]
 internal sealed record WfDeliver(
     [property: AkkaField(0)] object Fact,
-    [property: AkkaField(1)] bool WantsReply)
+    [property: AkkaField(1)] bool WantsReply,
+    [property: AkkaField(2)] string? SignalId = null)
     : IDurableEntityProtocol, IReplies<WfCommand, WfDeliveryReply>
 {
     public WfCommand ToCommand() => new(this);
@@ -317,7 +324,7 @@ internal static class WorkflowWake
     public const string Key = "durable-workflow-wake";
 
     /// <summary>
-    /// How long after <see cref="EntityOptions.EffectTimeout"/> the reminder wakes a workflow whose work has no
+    /// How long after <see cref="EntityOptions.WorkTimeout"/> the reminder wakes a workflow whose work has no
     /// answer. If the process died in the middle of a call, the wake activates the workflow, and the interrupted
     /// work gives up. A live workflow has its answer or its give-up by then, so the wake finds nothing to do.
     /// </summary>
@@ -387,7 +394,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     /// </summary>
     private static Handled<WfCommand, WfEvent> CancelWakeFirst(Handled<WfCommand, WfEvent> handled)
     {
-        EntityEffect cancel = new CancelTimerEffect(WorkflowWake.Key, BestEffort: true);
+        EntityEffect cancel = new CancelTimerEffect(WorkflowWake.Key) { BestEffort = true };
         return handled with { Effects = handled.Effects.IsDefault ? [cancel] : handled.Effects.Insert(0, cancel) };
     }
 
@@ -405,8 +412,8 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
             // An answer for a workflow that has ended. A finished workflow is closed.
             (WfNotStarted or WfFinished, WfAnswer) => ctx.Ignore(),
 
-            (WfRunning running, WfDeliver deliver) => deliver.Fact is TFact
-                ? Deliver(running, deliver.Fact, deliver, deliver.WantsReply, reached, ctx)
+            (WfRunning running, WfDeliver deliver) => deliver.Fact is TFact && deliver.Fact is not IUnion { Value: null }
+                ? DeliverFact(running, deliver, reached, ctx)
                 : ctx.Unhandled(),
             (WfRunning running, WfCancel cancel) => LogCancel(
                 Deliver(running, definition.Cancel(new CancelRequest(cancel.Reason, cancel.By)), cancel, wantsReply: true,
@@ -435,7 +442,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     private Handled<WfCommand, WfEvent> Begin(WfStart start, DecisionContext<WfState, WfCommand, WfEvent> ctx)
     {
         var input = (TInput)start.Input;
-        var first = definition.Start(input);
+        var first = definition.InitialState(input);
 
         return Issue(
             ctx.Persist(new WfStarted(start.Input, first, ctx.UtcNow)).Reply(start, Accepted),
@@ -464,7 +471,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         // retries. It is dropped, not decided and not held, so that a fact type several pieces of work share is not
         // taken as the answer to the current work.
         var (type, id, current) = (definition.TypeName.Value, ctx.EntityId.Value, running.Entry);
-        return ctx.None().Run<ILoggerFactory>((loggers, _) =>
+        return ctx.None().Log((loggers, _) =>
         {
             loggers.CreateLogger("Akka.Durable.Workflow").LogDebug(
                 "Workflow [{WorkflowType}/{WorkflowId}] dropped the answer {Fact} to work {Index} of entry {Entry}: " +
@@ -475,6 +482,18 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     }
 
     /// <summary>A fact from outside: held while work is in flight, otherwise decided at once.</summary>
+    private Handled<WfCommand, WfEvent> DeliverFact(WfRunning running, WfDeliver deliver,
+        DateTimeOffset reached, DecisionContext<WfState, WfCommand, WfEvent> ctx)
+    {
+        if (deliver.SignalId is not { } signal)
+            return Deliver(running, deliver.Fact, deliver, deliver.WantsReply, reached, ctx);
+        if ((running.Signals ?? []).Contains(signal))
+            return ReplyIf(ctx.None(), deliver, deliver.WantsReply, Delivered);
+
+        var decided = Deliver(running, deliver.Fact, deliver, deliver.WantsReply, reached, ctx);
+        return decided with { Events = decided.Events.Insert(0, (WfEvent)new WfSignalReceived(signal)) };
+    }
+
     private Handled<WfCommand, WfEvent> Deliver(
         WfRunning running,
         object fact,
@@ -531,7 +550,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         {
             var nextAt = ctx.UtcNow + policy.WaitAfter(attempt);
             var record = new WfAttemptFailed(running.Entry, failed.Index, attempt, nextAt);
-            var logged = ctx.Persist(record).Run<ILoggerFactory>((loggers, _) =>
+            var logged = ctx.Persist(record).Log((loggers, _) =>
             {
                 loggers.CreateLogger("Akka.Durable.Workflow").LogWarning(
                     "Attempt {Attempt} of the work {Work} of workflow [{WorkflowType}/{WorkflowId}] failed ({Reason}: " +
@@ -544,7 +563,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
 
         var gaveUp = new WorkGaveUp(execute.Effect, policy is null ? reason : GaveUpReason.RetriesExhausted,
             failed.Error, attempt);
-        var told = ctx.None().Run<ILoggerFactory>((loggers, _) =>
+        var told = ctx.None().Log((loggers, _) =>
         {
             loggers.CreateLogger("Akka.Durable.Workflow").LogWarning(
                 "The work {Work} of workflow [{WorkflowType}/{WorkflowId}] gave up as {Reason} after {Attempts} " +
@@ -559,7 +578,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         Handled<WfCommand, WfEvent> handled, WfCancel cancel, DecisionContext<WfState, WfCommand, WfEvent> ctx)
     {
         var (type, id) = (definition.TypeName.Value, ctx.EntityId.Value);
-        return handled.Run<ILoggerFactory>((loggers, _) =>
+        return handled.Log((loggers, _) =>
         {
             loggers.CreateLogger("Akka.Durable.Workflow").LogInformation(
                 "Workflow [{WorkflowType}/{WorkflowId}] was asked to cancel by {By}. Reason: {Reason}",
@@ -651,7 +670,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
             else if (at.Phase == WorkPhase.InFlight)
             {
                 // Work that is still in flight past this time is running in this process: look again a margin later.
-                var deadline = at.At + _options.EffectTimeout + WorkflowWake.BackstopMargin;
+                var deadline = at.At + _options.WorkTimeout + WorkflowWake.BackstopMargin;
                 backstop = Earliest(backstop, deadline > reached ? deadline : ctx.UtcNow + WorkflowWake.BackstopMargin);
             }
         }
@@ -836,7 +855,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
 
         var (type, id) = (definition.TypeName.Value, ctx.EntityId.Value);
         foreach (var (fact, inState) in unexpected)
-            handled = handled.Run<ILoggerFactory>((loggers, _) =>
+            handled = handled.Log((loggers, _) =>
             {
                 loggers.CreateLogger("Akka.Durable.Workflow").LogWarning(
                     "Workflow [{WorkflowType}/{WorkflowId}] received the fact {Fact} in the state {State}, " +
@@ -884,7 +903,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
             {
                 // The cut-off attempt may still have been running up to its time limit, so the wait counts from there.
                 var record = new WfAttemptFailed(running.Entry, index, cut.Attempt,
-                    cut.At + _options.EffectTimeout + policy.WaitAfter(cut.Attempt));
+                    cut.At + _options.WorkTimeout + policy.WaitAfter(cut.Attempt));
                 handled = handled.Persist(record);
                 after = WorkflowEvolve.Apply(after, record);
             }
@@ -905,7 +924,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
 
         // Nothing runs: the notice comes back to the workflow through the path every answer takes.
         foreach (var (effect, answer) in answers)
-            handled = handled.Add(new ExecuteEffect(new InterruptedWork(effect))
+            handled = handled.Add(new WorkflowExecute(new InterruptedWork(effect))
             {
                 Resolve = _ => _ => Task.FromResult<object?>(answer),
             });
@@ -963,7 +982,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     /// answer: the give-up fact. With one, it comes back as a <see cref="WfFailed"/>, and the workflow attempts the work
     /// again or gives up.
     /// </summary>
-    private ExecuteEffect Execute(
+    private WorkflowExecute Execute(
         ExecuteWork<TFact> work, int entry, int index, int attempt, DecisionContext<WfState, WfCommand, WfEvent> ctx)
     {
         if (work.Resolve is null)
@@ -972,7 +991,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         var delivery = DeliveryOf(entry, index, attempt, ctx);
         var retried = PolicyOf(work, ctx) is not null;
         var answered = retried ? attempt : 0;
-        return new ExecuteEffect(work.Effect)
+        return new WorkflowExecute(work.Effect)
         {
             // The handler returns one of the author's facts. The entity's command is the answer that carries it.
             Resolve = services =>
@@ -1092,6 +1111,8 @@ internal static class WorkflowEvolve
                 new WfRunning(started.Input, started.First, 1, started.At, [], [], started.At, []),
             (WfRunning running, WfHeld held) =>
                 running with { Held = running.Held.Add(held.Fact) },
+            (WfRunning running, WfSignalReceived signal) =>
+                running with { Signals = (running.Signals ?? []).Add(signal.Id) },
             // A fact taken from the held list leaves it, then its step applies as for any fact.
             (WfRunning running, WfFactRecorded { FromHeld: true } recorded) =>
                 Apply(running with { Held = running.Held.RemoveAt(0) }, recorded),
@@ -1148,3 +1169,30 @@ internal static class WorkflowEvolve
                 : running,
         };
 }
+
+internal static class WorkflowLogging
+{
+    public static Handled<TCommand, TEvent> Log<TCommand, TEvent>(this Handled<TCommand, TEvent> handled,
+        Func<ILoggerFactory, CancellationToken, Task> write) =>
+        handled.Add(new WorkflowLog((services, ct) => write(services.GetRequiredService<ILoggerFactory>(), ct)));
+}
+
+/// <summary>The request described by a workflow's <c>ctx.Send</c>.</summary>
+public sealed record SendEffect(Type CommandType, EntityId Target, object Command);
+
+/// <summary>An action of the workflow engine.</summary>
+public abstract record WorkflowAction
+{
+    private protected WorkflowAction() { }
+}
+
+internal sealed record WorkflowExecute(object Effect) : WorkflowAction
+{
+    internal Func<IServiceProvider, Func<CancellationToken, Task<object?>>>? Resolve { get; init; }
+    internal Func<Exception, object?>? Failed { get; init; }
+
+    public bool Equals(WorkflowExecute? other) => other is not null && Equals(Effect, other.Effect);
+    public override int GetHashCode() => Effect.GetHashCode();
+}
+
+internal sealed record WorkflowLog(Func<IServiceProvider, CancellationToken, Task> Write) : WorkflowAction;

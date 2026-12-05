@@ -32,13 +32,13 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         services.AddSingleton<EffectRecorder>();
         services.AddSingleton<Gate>();
         services.AddScoped<ScopedRecorder>();
-        services.AddCounterHandlers();
+        services.AddCounterServices();
     }
 
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
             .WithResolver(system => new DirectEntityReminderResolver(system)));
     }

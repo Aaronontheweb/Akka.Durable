@@ -100,7 +100,7 @@ public sealed class WorkflowAlpha4DataSpecs
         w.WriteRaw(Date(enteredAt));
     });
 
-    /// <summary>The snapshot of an entity: the state in a <c>WfState</c>, and no pending effects.</summary>
+    /// <summary>The snapshot of an entity: the state in a <c>WfState</c>, and no pending entity work.</summary>
     private static byte[] SnapshotOf(byte[] running) => Bytes((ref MessagePackWriter w) =>
     {
         w.WriteMapHeader(2);
@@ -137,7 +137,7 @@ public sealed class WorkflowAlpha4DataSpecs
     public async Task A_running_state_written_without_attempts_and_delay_is_read_with_both_empty_and_the_workflow_goes_on()
     {
         // The first system: the charge hangs, and a snapshot is taken with the second event (the start, the reservation).
-        using var rig = new SqlCheckoutRig { SnapshotEvery = 2, EffectTimeout = TimeSpan.FromSeconds(30) };
+        using var rig = new SqlCheckoutRig { SnapshotEvery = 2, WorkTimeout = TimeSpan.FromSeconds(30) };
         var first = new CheckoutServices { Charge = (_, ct) => Task.Delay(Timeout.Infinite, ct).ContinueWith<CheckoutFact>(_ => default) };
         using (var one = await rig.StartAsync(first))
         {
@@ -146,7 +146,7 @@ public sealed class WorkflowAlpha4DataSpecs
             await one.StopAsync(Ct);
         }
 
-        // What alpha.4 would have written in its place, and the events below it gone.
+        // The current snapshot envelope carries the alpha.4 workflow state. Remove the events below it.
         var issuedAt = DateTimeOffset.UtcNow;
         var old = SnapshotOf(OldRunningCharging(issuedAt));
         Assert.Equal(1, rig.Execute("UPDATE snapshot SET snapshot = @bytes WHERE persistence_id = @id AND sequence_number = 2",
@@ -159,7 +159,7 @@ public sealed class WorkflowAlpha4DataSpecs
         using var two = await rig.StartAsync(second);
 
         // Read on its own: the fields that the bytes do not have are empty.
-        var snapshot = Assert.IsType<EntitySnapshot>(Read(two, old, "durable-entity-snapshot-v1"));
+        var snapshot = Assert.IsType<EntitySnapshot>(Read(two, old, "durable-entity-work-snapshot-v1"));
         var read = Assert.IsType<WfRunning>(Assert.IsType<WfState>(snapshot.State).Value);
         Assert.Empty(WorkAttempts.Of(read.Attempts));
         Assert.Null(read.Delayed);
@@ -188,7 +188,7 @@ public sealed class WorkflowAlpha4DataSpecs
     {
         // The first system: the charge is declined, the undo is refused once (the repeat is journaled as the fourth
         // event), and the second undo hangs.
-        using var rig = new SqlCheckoutRig { EffectTimeout = TimeSpan.FromSeconds(30) };
+        using var rig = new SqlCheckoutRig { WorkTimeout = TimeSpan.FromSeconds(30) };
         var undone = 0;
         var first = new CheckoutServices
         {

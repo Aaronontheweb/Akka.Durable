@@ -168,13 +168,17 @@ public abstract class StateSubscriptionGatedRunSpecs(ITestOutputHelper output) :
         {
             Decide = (state, command, ctx) => command.Value is Increment { By: Slow } slow
                 ? ctx.Persist(new Incremented(slow.By))
-                    .Run<Gate>((gate, ct) => gate.WaitAsync(ct))
-                    .Reply(slow, new Accepted())
+                    .Then(Work<CounterState, CounterCommand, CounterEvent>.Call((Gate gate) => gate.WaitAsync(Durable.Token),
+                        Retry.Default, with: slow, then: OnOpen))
                 : Counter.Decide(state, command, ctx),
         };
 
+    private static Decision<CounterCommand, CounterEvent> OnOpen(CounterState state, Increment request,
+        DecisionContext<CounterState, CounterCommand, CounterEvent> ctx) =>
+        ctx.None().Reply(request, new Accepted());
+
     [Fact]
-    public async Task A_write_whose_Run_effect_waits_on_a_gate_gives_no_snapshot_until_the_gate_opens()
+    public async Task A_committed_snapshot_is_visible_while_work_is_pending_and_its_reply_waits()
     {
         var counter = DurableCounterRef("a");
         await using var reader = Watching(counter);
@@ -183,14 +187,13 @@ public abstract class StateSubscriptionGatedRunSpecs(ITestOutputHelper output) :
         counter.Tell(new Increment(Slow), TestActor);
 
         // The event is journaled, and the Run effect has not finished.
-        await reader.ExpectNothingAsync(TimeSpan.FromSeconds(1));
+        Assert.Equal(Snap(Slow, 2), await reader.NextAsync());
         await ExpectNoMsgAsync(Short, TestCancellation);
 
         Gate.Open();
 
-        Assert.Equal(Snap(Slow, 1), await reader.NextAsync());
         await ExpectMsgAsync<Accepted>(cancellationToken: TestCancellation);
-        Assert.Equal(Snap(Slow, 1), await counter.GetStateAsync(AskCancellation()));
+        Assert.Equal(Snap(Slow, 3), await counter.GetStateAsync(AskCancellation()));
     }
 }
 

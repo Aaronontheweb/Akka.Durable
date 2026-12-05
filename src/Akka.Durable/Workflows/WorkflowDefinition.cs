@@ -21,7 +21,7 @@ public enum GaveUpReason
 
     /// <summary>
     /// The handler, or the entity a command was sent to, did not answer within
-    /// <see cref="EntityOptions.EffectTimeout"/>.
+    /// <see cref="EntityOptions.WorkTimeout"/>.
     /// </summary>
     TimedOut = 1,
 
@@ -75,7 +75,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// once with an outcome.
 /// </summary>
 /// <param name="TypeName">The workflow type's name.</param>
-/// <param name="Start">The state a new workflow begins in.</param>
+/// <param name="InitialState">The state a new workflow begins in.</param>
 /// <param name="Work">
 /// The work a state needs. A pure function of the state: it is called again whenever the library needs to
 /// know what a state's work is, so it must give the same answer every time.
@@ -87,7 +87,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// <param name="GaveUp">The fact that says a piece of work got no answer.</param>
 /// <param name="Options">
 /// The settings of the entity type that hosts the workflow: shards, idle passivation, persistence id and plugins.
-/// <see cref="EntityOptions.EffectTimeout"/> is the time one attempt at a piece of work may take. After that its
+/// <see cref="EntityOptions.WorkTimeout"/> is the time one attempt at a piece of work may take. After that its
 /// result counts as unknown and the workflow receives the give-up fact.
 /// </param>
 /// <typeparam name="TInput">The record the workflow starts with. Available in every state.</typeparam>
@@ -98,7 +98,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// <para>Work is issued once. When a piece of work gets no answer, because its handler failed, ran out of
 /// time, or the workflow restarted in the middle, the library does not issue it again. It sends the fact
 /// that <paramref name="GaveUp"/> names and the table decides.</para>
-/// <para>Work whose handler was registered with a retry policy (<c>AddEffectHandler&lt;…&gt;(Retry.Backoff(…))</c>) is
+/// <para>Work whose handler was registered with a retry policy (<c>AddWorkflowEffectHandler&lt;…&gt;(Retry.Backoff(…))</c>) is
 /// attempted again after a failure, a time-out or a restart, on the policy's schedule. Each attempt after the first is
 /// journaled before it runs, and the wait is a date in the workflow's reminder. Between two attempts nothing is in
 /// flight. A move to another state ends the retries. When a limited policy runs out, the workflow receives the give-up
@@ -118,7 +118,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// </remarks>
 public sealed record WorkflowDefinition<TInput, TState, TFact, TOutcome>(
     WorkflowTypeName TypeName,
-    Func<TInput, TState> Start,
+    Func<TInput, TState> InitialState,
     Func<TState, WorkContext<TInput, TFact>, WorkList<TFact>> Work,
     Func<TState, TFact, DecideContext<TInput, TState, TOutcome>, Transition<TState, TOutcome>> Decide,
     Func<CancelRequest, TFact> Cancel,
@@ -129,6 +129,16 @@ public sealed record WorkflowDefinition<TInput, TState, TFact, TOutcome>(
     where TFact : notnull
     where TOutcome : notnull
 {
+    /// <summary>Builds work that starts this workflow at the given id.</summary>
+    public WorkItem Start(WorkflowId id, TInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return new TargetWork(new StartRequest(TypeName, id, input, typeof(TInput)), Retry.Default);
+    }
+
+    /// <summary>Addresses a workflow of this type for a durable signal.</summary>
+    public WorkflowTarget<TFact> Of(WorkflowId id) => new(TypeName, id);
+
     internal ImmutableDictionary<Type, Func<object, TFact>> Accepted { get; init; } =
         ImmutableDictionary<Type, Func<object, TFact>>.Empty;
 
@@ -150,7 +160,7 @@ public sealed record WorkflowDefinition<TInput, TState, TFact, TOutcome>(
 /// </summary>
 /// <remarks>
 /// <para>Work and a wait are different. Work is a call to a service. It holds facts from outside while it has
-/// no answer, and it gives up after <see cref="EntityOptions.EffectTimeout"/>.</para>
+/// no answer, and it gives up after <see cref="EntityOptions.WorkTimeout"/>.</para>
 /// <para>A wait holds nothing: a fact from outside is decided at once. It can last months and it never gives
 /// up. A timer is decided when it is due and the workflow is at rest. One that comes due while work is in flight
 /// is decided when the work settles, if the workflow is still in that state. A timer belongs to its state: once
@@ -407,6 +417,23 @@ public readonly union Transition<TState, TOutcome>(
     StayTransition,
     AgainTransition,
     UnexpectedTransition);
+
+/// <summary>
+/// No effect handler is registered for an effect. A deployment mistake, not a failure of the handler, so the logging
+/// site tells it apart by type and says it loudly.
+/// </summary>
+/// <param name="effectType">The effect's type.</param>
+/// <param name="outcomeType">The answer the caller expects: the entity's command type, or the workflow's fact type.</param>
+internal sealed class MissingEffectHandlerException(Type effectType, Type outcomeType) : InvalidOperationException(
+    $"No effect handler is registered for {effectType.Name}. Register one at startup with " +
+    $"services.{Registration(effectType, outcomeType)}.")
+{
+    internal string EffectType { get; } = effectType.Name;
+    internal string HandlerInterface { get; } = Registration(effectType, outcomeType);
+
+    private static string Registration(Type effect, Type outcome) =>
+        $"AddWorkflowEffectHandler<{effect.Name}, {outcome.Name}, YourHandler>()";
+}
 
 internal static class WorkHandlers
 {

@@ -166,7 +166,7 @@ public sealed class WorkflowRetryExhaustionSpecs(ITestOutputHelper output) : Wor
 {
     protected override RetryPolicy? ChargePolicy => Retry.Backoff(Minute, 5 * Minute, 3);
 
-    protected override TimeSpan EffectTimeout => TimeSpan.FromSeconds(30);
+    protected override TimeSpan WorkTimeout => TimeSpan.FromSeconds(30);
 
     [Fact]
     public async Task A_policy_that_runs_out_gives_up_once_as_retries_exhausted_with_the_attempts_and_the_last_error()
@@ -222,7 +222,7 @@ public sealed class WorkflowRetryExhaustionSpecs(ITestOutputHelper output) : Wor
         Assert.True(secondStart <= await StartOf(2), "Attempt 2 was journaled as started after its handler ran.");
         await RestartWorkflow("x2");
 
-        var after = secondStart + EffectTimeout + 2 * Minute;
+        var after = secondStart + WorkTimeout + 2 * Minute;
         var waiting = await AwaitRunning("x2", r => Assert.NotNull(WorkAttempts.Find(r.Attempts, 0)?.NextAt));
         Assert.Equal(new WfAttempt(0, 2, secondStart, after), WorkAttempts.Find(waiting.Attempts, 0));
         await AwaitWakeFor("x2", after);
@@ -245,7 +245,7 @@ public sealed class WorkflowRetryExhaustionSpecs(ITestOutputHelper output) : Wor
 /// <summary>Work with a policy across restarts of the workflow, in both hosting modes. The effect time-out is 30 s.</summary>
 public abstract class WorkflowRetryRestartSpecs(ITestOutputHelper output) : WorkflowRetryKit(output)
 {
-    protected override TimeSpan EffectTimeout => TimeSpan.FromSeconds(30);
+    protected override TimeSpan WorkTimeout => TimeSpan.FromSeconds(30);
 
     [Fact]
     public async Task The_attempt_count_and_the_next_attempt_date_survive_restarts()
@@ -294,7 +294,7 @@ public abstract class WorkflowRetryRestartSpecs(ITestOutputHelper output) : Work
 
         // Not issued at once: attempt 1 may have run up to its time limit (30 s), and the policy's minute follows,
         // counted from the attempt's journaled start.
-        var due = started + EffectTimeout + Minute;
+        var due = started + WorkTimeout + Minute;
         var waiting = await AwaitRunning("r2", r => Assert.NotNull(WorkAttempts.Find(r.Attempts, 0)?.NextAt));
         Assert.Equal(new WfAttempt(0, 1, started, due), WorkAttempts.Find(waiting.Attempts, 0));
         await AwaitWakeFor("r2", due);

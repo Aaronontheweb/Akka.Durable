@@ -13,6 +13,8 @@ using Xunit;
 // Its own namespace: two small entity types, orders and shipments, each with its own protocol and serializer.
 namespace Akka.Durable.Tests.Hosting.Ownership;
 
+using OrderWork = Work<OrderState, OrderCommand, OrderEvent>;
+using ShipmentWork = Work<ShipmentState, ShipmentCommand, ShipmentEvent>;
 using OrderContext = DecisionContext<OrderState, OrderCommand, OrderEvent>;
 using ShipmentContext = DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent>;
 
@@ -194,63 +196,68 @@ public sealed class HandlerCalls
     public bool WasCalled(string name) => _calls.TryGetValue(name, out var call) && call.Task.IsCompleted;
 }
 
-public sealed class StockReservationHandler(HandlerCalls calls) : IEffectHandler<StockReservation, OrderCommand>
+public interface IStockService
 {
-    public Task<OrderCommand> HandleAsync(StockReservation effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    Task<OrderCommand> Send(StockReservation request, CancellationToken cancellationToken);
+}
+
+public sealed class StockReservationService(HandlerCalls calls) : IStockService
+{
+    public Task<OrderCommand> Send(StockReservation request, CancellationToken cancellationToken)
     {
         calls.Called(nameof(StockReservation));
         return Task.FromResult<OrderCommand>(new StockReserved());
     }
 }
 
-public sealed class BuyerNoticeHandler(HandlerCalls calls) : IEffectHandler<BuyerNotice>
+public sealed class BuyerNoticeService(HandlerCalls calls)
 {
-    public Task HandleAsync(BuyerNotice effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public Task Send(BuyerNotice request, CancellationToken cancellationToken)
     {
         calls.Called(nameof(BuyerNotice));
         return Task.CompletedTask;
     }
 }
 
-public sealed class PlainBuyerNoticeHandler(HandlerCalls calls) : IEffectHandler<PlainBuyerNotice>
+public sealed class PlainBuyerNoticeService(HandlerCalls calls)
 {
-    public Task HandleAsync(PlainBuyerNotice effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public Task Send(PlainBuyerNotice request, CancellationToken cancellationToken)
     {
         calls.Called(nameof(PlainBuyerNotice));
         return Task.CompletedTask;
     }
 }
 
-public sealed class CarrierBookingHandler(HandlerCalls calls) : IEffectHandler<CarrierBooking, ShipmentCommand>
+public sealed class CarrierBookingService(HandlerCalls calls)
 {
-    public Task<ShipmentCommand> HandleAsync(CarrierBooking effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public Task<ShipmentCommand> Send(CarrierBooking request, CancellationToken cancellationToken)
     {
         calls.Called(nameof(CarrierBooking));
         return Task.FromResult<ShipmentCommand>(new CarrierBooked());
     }
 }
 
-public sealed class PlainCarrierBookingHandler(HandlerCalls calls) : IEffectHandler<PlainCarrierBooking, ShipmentCommand>
+public sealed class PlainCarrierBookingService(HandlerCalls calls)
 {
-    public Task<ShipmentCommand> HandleAsync(PlainCarrierBooking effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public Task<ShipmentCommand> Send(PlainCarrierBooking request, CancellationToken cancellationToken)
     {
         calls.Called(nameof(PlainCarrierBooking));
         return Task.FromResult<ShipmentCommand>(new CarrierBooked());
     }
 }
 
-public sealed class DispatchNoticeHandler(HandlerCalls calls) : IEffectHandler<DispatchNotice>
+public sealed class DispatchNoticeService(HandlerCalls calls)
 {
-    public Task HandleAsync(DispatchNotice effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public Task Send(DispatchNotice request, CancellationToken cancellationToken)
     {
         calls.Called(nameof(DispatchNotice));
         return Task.CompletedTask;
     }
 }
 
-public sealed class PlainDispatchNoticeHandler(HandlerCalls calls) : IEffectHandler<PlainDispatchNotice>
+public sealed class PlainDispatchNoticeService(HandlerCalls calls)
 {
-    public Task HandleAsync(PlainDispatchNotice effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public Task Send(PlainDispatchNotice request, CancellationToken cancellationToken)
     {
         calls.Called(nameof(PlainDispatchNotice));
         return Task.CompletedTask;
@@ -263,19 +270,22 @@ public static class Orders
         new EntityTypeName("orders"),
         _ => new OrderState(false, 0, 0),
         Decide,
-        Evolve,
-        GaveUp: g => new OrderEffectGaveUp($"{g.Work.GetType().Name}:{g.Reason}"));
+        Evolve);
 
     private static Decision<OrderCommand, OrderEvent> Decide(OrderState state, OrderCommand command, OrderContext ctx) =>
         command switch
         {
             OpenOrder c => ctx.Persist(new OrderOpened()).Reply(c, new OrderAck()),
-            ReserveStock => ctx.Persist(new StockRequested()).Execute(new StockReservation(ctx.EntityId.Value)),
+            ReserveStock => ctx.Persist(new StockRequested()).Then(OrderWork.Call((IStockService service) => service.Send(new StockReservation(ctx.EntityId.Value), Durable.Token), then: Reserved)),
             StockReserved => ctx.Persist(new StockConfirmed()),
-            NotifyBuyer => ctx.Persist(new BuyerNotified()).Execute(new BuyerNotice(ctx.EntityId.Value)),
-            NotifyBuyerPlainly => ctx.Persist(new BuyerNotified()).Execute(new PlainBuyerNotice(ctx.EntityId.Value)),
+            NotifyBuyer => ctx.Persist(new BuyerNotified()).Then(OrderWork.Call((BuyerNoticeService service) => service.Send(new BuyerNotice(ctx.EntityId.Value), Durable.Token))),
+            NotifyBuyerPlainly => ctx.Persist(new BuyerNotified()).Then(OrderWork.Call((PlainBuyerNoticeService service) => service.Send(new PlainBuyerNotice(ctx.EntityId.Value), Durable.Token))),
             OrderEffectGaveUp => ctx.Ignore(),
         };
+
+    private static Decision<OrderCommand, OrderEvent> Reserved(OrderState state,
+        OrderCommand reply, DecisionContext<OrderState, OrderCommand, OrderEvent> context) =>
+        context.Persist(new StockConfirmed());
 
     private static OrderState Evolve(OrderState state, OrderEvent @event) =>
         @event switch
@@ -293,22 +303,25 @@ public static class Shipments
         new EntityTypeName("shipments"),
         _ => new ShipmentState(false, 0, 0),
         Decide,
-        Evolve,
-        GaveUp: g => new ShipmentEffectGaveUp($"{g.Work.GetType().Name}:{g.Reason}"));
+        Evolve);
 
     private static Decision<ShipmentCommand, ShipmentEvent> Decide(
         ShipmentState state, ShipmentCommand command, ShipmentContext ctx) =>
         command switch
         {
             CreateShipment c => ctx.Persist(new ShipmentCreated()).Reply(c, new ShipmentAck()),
-            BookCarrier => ctx.Persist(new CarrierRequested()).Execute(new CarrierBooking(ctx.EntityId.Value)),
-            BookCarrierPlainly => ctx.Persist(new CarrierRequested()).Execute(new PlainCarrierBooking(ctx.EntityId.Value)),
+            BookCarrier => ctx.Persist(new CarrierRequested()).Then(ShipmentWork.Call((CarrierBookingService service) => service.Send(new CarrierBooking(ctx.EntityId.Value), Durable.Token), then: Booked)),
+            BookCarrierPlainly => ctx.Persist(new CarrierRequested()).Then(ShipmentWork.Call((PlainCarrierBookingService service) => service.Send(new PlainCarrierBooking(ctx.EntityId.Value), Durable.Token), then: Booked)),
             CarrierBooked => ctx.Persist(new CarrierConfirmed()),
-            AnnounceDispatch => ctx.Persist(new DispatchAnnounced()).Execute(new DispatchNotice(ctx.EntityId.Value)),
+            AnnounceDispatch => ctx.Persist(new DispatchAnnounced()).Then(ShipmentWork.Call((DispatchNoticeService service) => service.Send(new DispatchNotice(ctx.EntityId.Value), Durable.Token))),
             AnnounceDispatchPlainly =>
-                ctx.Persist(new DispatchAnnounced()).Execute(new PlainDispatchNotice(ctx.EntityId.Value)),
+                ctx.Persist(new DispatchAnnounced()).Then(ShipmentWork.Call((PlainDispatchNoticeService service) => service.Send(new PlainDispatchNotice(ctx.EntityId.Value), Durable.Token))),
             ShipmentEffectGaveUp => ctx.Ignore(),
         };
+
+    private static Decision<ShipmentCommand, ShipmentEvent> Booked(ShipmentState state,
+        ShipmentCommand reply, DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent> context) =>
+        context.Persist(new CarrierConfirmed());
 
     private static ShipmentState Evolve(ShipmentState state, ShipmentEvent @event) =>
         @event switch
@@ -344,12 +357,12 @@ public sealed class EffectRouteOwnershipSpecs
     }
 
     private static IServiceCollection OrderHandlers(IServiceCollection services) => services
-        .AddEffectHandler<StockReservation, OrderCommand, StockReservationHandler>()
-        .AddEffectHandler<BuyerNotice, BuyerNoticeHandler>();
+        .AddScoped<IStockService, StockReservationService>()
+        .AddScoped<BuyerNoticeService>();
 
     private static IServiceCollection ShipmentHandlers(IServiceCollection services) => services
-        .AddEffectHandler<CarrierBooking, ShipmentCommand, CarrierBookingHandler>()
-        .AddEffectHandler<DispatchNotice, DispatchNoticeHandler>();
+        .AddScoped<CarrierBookingService>()
+        .AddScoped<DispatchNoticeService>();
 
     private static AkkaConfigurationBuilder HostOrders(AkkaConfigurationBuilder builder) =>
         builder.WithCustomSerializer(OrderSerializer.CreateSerializerDetails).WithDurableEntity(Orders.Definition);
@@ -543,32 +556,23 @@ public sealed class EffectRouteOwnershipSpecs
     }
 
     [Fact]
-    public async Task A_shipment_effect_with_an_answer_and_no_serializer_refuses_the_start_and_names_shipments_and_the_effect()
+    public async Task A_shipment_call_with_an_answer_and_no_argument_serializer_is_refused_before_the_write()
     {
-        using var host = BuildHost(
-            services => services
-                .AddEffectHandler<PlainCarrierBooking, ShipmentCommand, PlainCarrierBookingHandler>()
-                .AddEffectHandler<DispatchNotice, DispatchNoticeHandler>(),
-            builder => HostShipments(builder));
+        var refusal = await RefusedBeforeAnyWrite(
+            services => services.AddScoped<PlainCarrierBookingService>(),
+            builder => HostShipments(builder),
+            nameof(PlainCarrierBooking),
+            first: async host =>
+            {
+                await ShipmentRef(host, "s-4").Ask(new CreateShipment(), AskCancellation());
+                return (await ShipmentRef(host, "s-4").GetStateAsync(AskCancellation())).SequenceNr;
+            },
+            issue: host => ShipmentRef(host, "s-4").Tell(new BookCarrierPlainly()),
+            sequenceNr: async host => (await ShipmentRef(host, "s-4").GetStateAsync(AskCancellation())).SequenceNr);
 
-        Exception? failure = null;
-        try
-        {
-            await host.StartAsync(Ct);
-        }
-        catch (Exception refused)
-        {
-            failure = refused;
-        }
-        finally
-        {
-            await host.StopAsync(Ct);
-        }
-
-        Assert.NotNull(failure);
-        Assert.Contains(StartupProbe.Messages(failure), message => message.StartsWith(
-            "Durable entity [shipments] cannot start: the effect PlainCarrierBooking, handled by PlainCarrierBookingHandler",
-            StringComparison.Ordinal));
+        Assert.False(refusal.AtStart);
+        Assert.Contains("shipments", refusal.Text);
+        Assert.Contains(nameof(PlainCarrierBooking), refusal.Text);
     }
 
     [Fact]
@@ -576,8 +580,8 @@ public sealed class EffectRouteOwnershipSpecs
     {
         var refusal = await RefusedBeforeAnyWrite(
             services => services
-                .AddEffectHandler<CarrierBooking, ShipmentCommand, CarrierBookingHandler>()
-                .AddEffectHandler<PlainDispatchNotice, PlainDispatchNoticeHandler>(),
+                .AddScoped<CarrierBookingService>()
+                .AddScoped<PlainDispatchNoticeService>(),
             builder => HostShipments(builder),
             nameof(PlainDispatchNotice),
             first: async host =>
@@ -588,7 +592,7 @@ public sealed class EffectRouteOwnershipSpecs
             issue: host => ShipmentRef(host, "s-4").Tell(new AnnounceDispatchPlainly()),
             sequenceNr: async host => (await ShipmentRef(host, "s-4").GetStateAsync(AskCancellation())).SequenceNr);
 
-        Assert.Contains("[shipments]", refusal.Text);
+        Assert.Contains("shipments", refusal.Text);
         Assert.Contains(nameof(PlainDispatchNotice), refusal.Text);
     }
 
@@ -602,8 +606,8 @@ public sealed class EffectRouteOwnershipSpecs
             {
                 ShipmentHandlers(services);
                 services
-                    .AddEffectHandler<StockReservation, OrderCommand, StockReservationHandler>()
-                    .AddEffectHandler<PlainBuyerNotice, PlainBuyerNoticeHandler>();
+                    .AddScoped<IStockService, StockReservationService>()
+                    .AddScoped<PlainBuyerNoticeService>();
             },
             builder => HostOrders(builder),
             nameof(PlainBuyerNotice),
@@ -615,7 +619,7 @@ public sealed class EffectRouteOwnershipSpecs
             issue: host => OrderRef(host, "o-5").Tell(new NotifyBuyerPlainly()),
             sequenceNr: async host => (await OrderRef(host, "o-5").GetStateAsync(AskCancellation())).SequenceNr);
 
-        Assert.Contains("[orders]", refusal.Text);
+        Assert.Contains("orders", refusal.Text);
         Assert.Contains(nameof(PlainBuyerNotice), refusal.Text);
         Assert.DoesNotContain("[shipments]", refusal.Text);
         Assert.DoesNotContain("the effect " + nameof(DispatchNotice), refusal.Text);

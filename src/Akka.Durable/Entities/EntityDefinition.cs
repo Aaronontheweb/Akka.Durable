@@ -23,7 +23,7 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     DateTimeOffset UtcNow)
 {
     /// <summary>
-    /// The effect handlers registered with <c>AddEffectHandler</c>, with their retry policies. Set by the host. The
+    /// The effect handlers registered with <c>AddWorkflowEffectHandler</c>, with their retry policies. Set by the host. The
     /// workflow host reads a piece of work's policy here. Null outside a host: no work has a policy.
     /// </summary>
     internal EffectRoutes? Routes { get; init; }
@@ -37,6 +37,9 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     public Ignored Ignore() => Decisions.Ignore();
     public NotHandled Unhandled() => Decisions.Unhandled();
     public Stashed Stash() => Decisions.Stash();
+
+    /// <summary>Asks for another attempt of the same work from its answer continuation.</summary>
+    public Handled<TCommand, TEvent> RetryLater() => None() with { RetryRequested = true };
 }
 
 /// <summary>An entity type: its name, its first state, and the two functions that are its behavior.</summary>
@@ -45,32 +48,16 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
 /// <param name="Decide">What a command means in a state: the events to persist and the effects to run.</param>
 /// <param name="Evolve">The state after an event.</param>
 /// <param name="Options">Settings of the entity type: shards, passivation, snapshots, the time limit of an effect.</param>
-/// <param name="GaveUp">
-/// The command <c>Decide</c> gets when an effect issued with <c>Execute</c> gets no answer. One function for all the
-/// effects of the entity. <see cref="WorkGaveUp.Work"/> is the effect that was issued, so the function, or
-/// <c>Decide</c>, can tell the effects apart. <see cref="WorkGaveUp.Reason"/> is <see cref="GaveUpReason.Failed"/>,
-/// <see cref="GaveUpReason.TimedOut"/>, <see cref="GaveUpReason.Interrupted"/> after a restart, or
-/// <see cref="GaveUpReason.RetriesExhausted"/>.
-/// </param>
-/// <remarks>
-/// <para>An entity that issues an effect with <c>Execute</c> needs <paramref name="GaveUp"/>. When the host starts,
-/// an entity type that has an effect handler registered for its command type and no <paramref name="GaveUp"/> fails
-/// the start. An <c>Execute</c> by an entity type with no <paramref name="GaveUp"/> is refused before anything is
-/// written.</para>
-/// <para>The function is on the definition, not on the effect and not on the call, so it still works after a
-/// restart, when the library has only the journaled effect. A workflow's definition has the same function, with the
-/// same name.</para>
-/// <para>The give-up of a <c>Notify</c> or a <c>Cancel</c> of a workflow goes to the <c>gaveUp</c> function of its
-/// <c>Uses</c> declaration, not to this one.</para>
-/// </remarks>
 public sealed record EntityDefinition<TState, TCommand, TEvent>(
     EntityTypeName TypeName,
     Func<EntityId, TState> InitialState,
     Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
     Func<TState, TEvent, TState> Evolve,
-    EntityOptions? Options = null,
-    Func<WorkGaveUp, TCommand>? GaveUp = null)
+    EntityOptions? Options = null)
 {
+    /// <summary>Addresses an entity of this type for durable work.</summary>
+    public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
+
     /// <summary>
     /// The library's own work after recovery, for the workflow host: the give-ups of work that was interrupted.
     /// </summary>
@@ -79,88 +66,13 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
     internal ImmutableDictionary<Type, Func<object, TCommand>> Accepted { get; init; } =
         ImmutableDictionary<Type, Func<object, TCommand>>.Empty;
 
-    /// <summary>
-    /// Declares how a message of another type becomes one of this entity's commands. Needed for the replies
-    /// of entities this one talks to with <c>Send</c>: they arrive as the other entity's reply type.
-    /// </summary>
-    /// <remarks>
-    /// The table lives on the definition rather than on each send so that it survives a restart. The reply
-    /// to a command sent before a restart is wrapped the same way.
-    /// </remarks>
+    /// <summary>Declares how an incoming message of another type becomes one of this entity's commands.</summary>
     public EntityDefinition<TState, TCommand, TEvent> Accepts<TMessage>(Func<TMessage, TCommand> wrap)
         where TMessage : notnull
     {
         ArgumentNullException.ThrowIfNull(wrap);
         return this with { Accepted = Accepted.SetItem(typeof(TMessage), message => wrap((TMessage)message)) };
     }
-
-    internal ImmutableDictionary<WorkflowTypeName, WorkflowUse> Used { get; init; } =
-        ImmutableDictionary<WorkflowTypeName, WorkflowUse>.Empty;
-
-    /// <summary>
-    /// Declares a workflow type this entity may start from a decision.
-    /// </summary>
-    /// <remarks>
-    /// <para>When the host starts, every workflow type an entity uses must be hosted in the same actor system with
-    /// <c>WithDurableWorkflow</c>. If one is not, the host fails to start with an error that names both types. The
-    /// order of the registrations does not matter.</para>
-    /// <para>A decision that calls a workflow type not declared here does not reach it: the call is not journaled and
-    /// the entity logs an error. <c>DeciderScenario</c> fails the test.</para>
-    /// <para>To also notify or cancel the workflow, use the overload with <c>told</c> and <c>gaveUp</c>.</para>
-    /// </remarks>
-    public EntityDefinition<TState, TCommand, TEvent> Uses<TInput, TWorkflowState, TFact, TOutcome>(
-        WorkflowDefinition<TInput, TWorkflowState, TFact, TOutcome> workflow)
-        where TInput : notnull
-        where TWorkflowState : notnull
-        where TFact : notnull
-        where TOutcome : notnull
-    {
-        ArgumentNullException.ThrowIfNull(workflow);
-        return this with
-        {
-            Used = Used.SetItem(workflow.TypeName, WorkflowUse.Of<TCommand, TInput, TWorkflowState, TFact, TOutcome>(workflow, null, null)),
-        };
-    }
-
-    /// <summary>
-    /// Declares a workflow type this entity may start, notify and cancel from a decision, and how the answer of a
-    /// <c>Notify</c> or <c>Cancel</c>, or its give-up, becomes one of this entity's commands.
-    /// </summary>
-    /// <param name="workflow">The workflow type's definition.</param>
-    /// <param name="told">
-    /// Turns the workflow's answer to a <c>Notify</c> or a <c>Cancel</c> into one of this entity's commands:
-    /// <see cref="Delivered"/>, <see cref="Held"/>, <see cref="WorkflowNotStarted"/> or <see cref="AlreadyFinished{TOutcome}"/>.
-    /// </param>
-    /// <param name="gaveUp">
-    /// Turns a <c>Notify</c> or <c>Cancel</c> that got no answer into one of this entity's commands. Its
-    /// <see cref="WorkGaveUp.Work"/> is the <see cref="NotifyWorkflow"/> or <see cref="CancelWorkflow"/>. The reason is
-    /// <see cref="GaveUpReason.Failed"/>, <see cref="GaveUpReason.TimedOut"/> or, after a restart,
-    /// <see cref="GaveUpReason.Interrupted"/>. The fact may have been journaled.
-    /// </param>
-    /// <remarks>
-    /// The functions live on the definition, not on the call, so they still work after a restart, when the library
-    /// has only the journaled call.
-    /// </remarks>
-    public EntityDefinition<TState, TCommand, TEvent> Uses<TInput, TWorkflowState, TFact, TOutcome>(
-        WorkflowDefinition<TInput, TWorkflowState, TFact, TOutcome> workflow,
-        Func<DeliveryResult<TOutcome>, TCommand> told,
-        Func<WorkGaveUp, TCommand> gaveUp)
-        where TInput : notnull
-        where TWorkflowState : notnull
-        where TFact : notnull
-        where TOutcome : notnull
-    {
-        ArgumentNullException.ThrowIfNull(workflow);
-        ArgumentNullException.ThrowIfNull(told);
-        ArgumentNullException.ThrowIfNull(gaveUp);
-        return this with
-        {
-            Used = Used.SetItem(workflow.TypeName, WorkflowUse.Of(workflow, told, gaveUp)),
-        };
-    }
-
-    /// <summary>True when the definition declares the workflow type <paramref name="call"/> addresses.</summary>
-    internal bool Declares(IWorkflowCall call) => Used.TryGetValue(call.Workflow, out var use) && use.Matches(call);
 
     internal bool TryAccept(object message, [MaybeNullWhen(false)] out TCommand command)
     {
@@ -206,13 +118,14 @@ public sealed record EntityOptions
     /// </remarks>
     public int NumberOfShards { get; init; } = 100;
 
-    /// <summary>
-    /// Time budget for one <c>Execute</c> handler call, and the default for <c>Run</c> effects.
-    /// Must be positive: registering an entity or workflow with zero or a negative value throws
-    /// <see cref="ArgumentOutOfRangeException"/>.
-    /// </summary>
-    public TimeSpan EffectTimeout { get; init; } =
-        TimeSpan.FromSeconds(30);
+    /// <summary>The positive time budget for one work attempt.</summary>
+    public TimeSpan WorkTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Age of failing work at its first alert.</summary>
+    public TimeSpan FirstWorkAlertAfter { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Time between alerts while a work request keeps failing.</summary>
+    public TimeSpan WorkAlertInterval { get; init; } = TimeSpan.FromHours(1);
 
     /// <summary>
     /// How long an entity may go without receiving a message before its host passivates it

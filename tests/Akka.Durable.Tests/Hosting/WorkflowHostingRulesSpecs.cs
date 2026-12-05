@@ -77,7 +77,7 @@ public class WorkflowHostingRulesSpecs
 
     private static readonly WorkflowDefinition<PlainInput, PlainState, PlainFact, PlainOutcome> PlainDefinition = new(
         new WorkflowTypeName("plain"),
-        Start: _ => new PlainState(),
+        InitialState: _ => new PlainState(),
         Work: (_, ctx) => ctx.Execute(new PlainWork()),
         Decide: (_, _, ctx) => ctx.Finish(new PlainOutcome()),
         Cancel: _ => new PlainFact(),

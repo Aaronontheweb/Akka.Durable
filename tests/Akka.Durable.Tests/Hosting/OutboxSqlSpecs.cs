@@ -25,7 +25,7 @@ public sealed class OutboxSqlSpecs : IDisposable
 
     // Attempts that fail leave 1.5 s before the next; an attempt that hangs is cut off after 1 s. So a host that stops
     // soon after attempt 2 starts has journaled nothing more.
-    private static readonly EntityOptions Options = EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(1) };
+    private static readonly EntityOptions Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(1) };
 
     private async Task<IHost> StartHost(ProbeWorld world)
     {
@@ -33,11 +33,9 @@ public sealed class OutboxSqlSpecs : IDisposable
             .ConfigureServices(services =>
             {
                 services.AddDurableEntities();
-                services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterHandlers();
-                services.AddSingleton(world)
-                    .AddEffectHandler<Probe, CounterCommand, ProbeHandler>(
-                        Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(1500), TimeSpan.FromMilliseconds(1500)))
-                    .AddEffectHandler<Note, NoteHandler>();
+                services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterServices();
+                world.ProbePolicy = _ => Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(1500), TimeSpan.FromMilliseconds(1500));
+                services.AddProbe(world);
                 services.AddAkka("outbox-sql", builder => builder
                     .WithSqlPersistence(connectionString: $"Data Source={_databasePath}", providerName: ProviderName.SQLiteMS)
                     .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
@@ -82,7 +80,7 @@ public sealed class OutboxSqlSpecs : IDisposable
         }
 
         // The second system reads the policy, the attempt count and the id back from the journal and attempts again.
-        var second = new ProbeWorld();
+        var second = new ProbeWorld { Id = first.Id };
         using (var two = await StartHost(second))
         {
             await StateOf(two); // starts the entity: nothing else wakes it, reminders are not stored in SQLite
@@ -96,7 +94,7 @@ public sealed class OutboxSqlSpecs : IDisposable
         }
 
         // The third system finds the effect settled: nothing runs and nothing is decided.
-        var third = new ProbeWorld();
+        var third = new ProbeWorld { Id = first.Id };
         using var last = await StartHost(third);
         Assert.Equal(new CounterState(101, false), await StateOf(last));
         await Task.Delay(TimeSpan.FromSeconds(3), Ct);

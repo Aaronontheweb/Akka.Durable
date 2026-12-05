@@ -1,0 +1,272 @@
+using System.Threading.Channels;
+using Akka.Durable.Tests.Fixtures;
+using Akka.Durable.TestKit;
+using Akka.Hosting;
+using Akka.Persistence.Journal;
+using Akka.Persistence.Hosting;
+using Akka.Persistence.Sql.Hosting;
+using Akka.Reminders;
+using LinqToDB;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Xunit;
+using CounterContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
+using CounterDecision = Akka.Durable.Decision<Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
+using CounterWork = Akka.Durable.Work<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
+
+namespace Akka.Durable.Tests.Hosting;
+
+public sealed class TypedWorkSpecs : IDisposable
+{
+    private readonly string _journal = Path.Combine(Path.GetTempPath(), $"durable-work-{Guid.NewGuid():N}.db");
+    private static readonly TimeSpan Wait = TimeSpan.FromMilliseconds(100);
+    private static readonly BoundedRetry Policy = Retry.Backoff(Wait, Wait, 3);
+    private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =
+        Counter.Definition with
+        {
+            Decide = Decide,
+            Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(2), SnapshotEvery = 0 },
+        };
+
+    [Fact]
+    public async Task Result_and_retry_later_reach_the_named_continuation_with_the_original_request()
+    {
+        using var timeout = Timeout();
+        var calls = new Calls();
+        using var host = await StartHost(calls);
+        var entity = CounterRef(host);
+
+        await entity.Ask(new IncrementViaService(4, false), timeout.Token);
+        var first = await calls.Next(timeout.Token);
+        Assert.Equal(1, first.Delivery.Attempt);
+        Assert.Equal("increment.compute", Assert.Single(await entity.GetPendingWorkAsync(timeout.Token)).Operation);
+        Assert.Equal("increment.done", Assert.Single(await entity.GetPendingWorkAsync(timeout.Token)).Then);
+
+        first.Answer.SetResult(0);
+        var second = await calls.Next(timeout.Token);
+        Assert.Equal(first.Delivery.Id, second.Delivery.Id);
+        Assert.Equal(2, second.Delivery.Attempt);
+        Assert.NotEqual(first.Scope, second.Scope);
+        Assert.Equal(first.Request, second.Request);
+        second.Answer.SetResult(8);
+
+        await entity.WaitForStateAsync(state => state.Count == 12, timeout.Token);
+        Assert.Empty(await entity.GetPendingWorkAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task Guard_reads_the_current_state_before_retry_and_runs_give_up_once()
+    {
+        using var timeout = Timeout();
+        var calls = new Calls();
+        using var host = await StartHost(calls);
+        var entity = CounterRef(host);
+
+        await entity.Ask(new IncrementViaService(7, false), timeout.Token);
+        var first = await calls.Next(timeout.Token);
+        await entity.Ask(new LockCounter(), timeout.Token);
+        first.Answer.SetException(new InvalidOperationException("no answer"));
+
+        var after = await entity.WaitForStateAsync(state => state.LastGaveUp is not null, timeout.Token);
+        Assert.Equal("gave up 7", after.State.LastGaveUp);
+        Assert.False(calls.HasMore);
+        Assert.Empty(await entity.GetPendingWorkAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task Expired_work_gives_up_without_entering_the_service()
+    {
+        using var timeout = Timeout();
+        var calls = new Calls();
+        using var host = await StartHost(calls);
+        var entity = CounterRef(host);
+        await entity.Ask(new IncrementViaService(11, true), timeout.Token);
+
+        var state = await entity.WaitForStateAsync(value => value.LastGaveUp is not null, timeout.Token);
+        Assert.Equal("gave up 11", state.State.LastGaveUp);
+        Assert.False(calls.HasMore);
+        Assert.Empty(await entity.GetPendingWorkAsync(timeout.Token));
+    }
+
+    [Fact]
+    public void Anonymous_continuation_fails_with_the_parameter_to_fix()
+    {
+        var request = new IncrementViaService(1, false);
+        var error = Assert.Throws<ArgumentException>(() => CounterWork.Call(
+            (ICalculator calculator) => calculator.Double(request.By, request, Durable.Delivery, Durable.Token),
+            Policy, with: request, then: static (_, _, _, ctx) => ctx.Ignore(), gaveUp: OnFailure));
+        Assert.Equal("then", error.ParamName);
+        Assert.Contains("named static method", error.Message);
+    }
+
+    [Fact]
+    public async Task Pending_work_recovers_after_a_restart_with_the_same_id_and_serialized_arguments()
+    {
+        using var timeout = Timeout();
+        var first = new Calls();
+        Attempt interrupted;
+        using (var writer = await StartHost(first))
+        {
+            await CounterRef(writer).Ask(new IncrementViaService(9, false), timeout.Token);
+            interrupted = await first.Next(timeout.Token);
+            await writer.StopAsync(timeout.Token);
+        }
+
+        var second = new Calls();
+        using var reader = await StartHost(second);
+        var entity = CounterRef(reader);
+        Assert.Single(await entity.GetPendingWorkAsync(timeout.Token));
+        var next = await second.Next(timeout.Token);
+        Assert.Equal(interrupted.Delivery.Id, next.Delivery.Id);
+        Assert.Equal(2, next.Delivery.Attempt);
+        Assert.Equal(interrupted.Request, next.Request);
+        next.Answer.SetResult(2);
+        await entity.WaitForStateAsync(state => state.Count == 11, timeout.Token);
+        Assert.Empty(await entity.GetPendingWorkAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task Journal_fixture_replays_pending_work_through_a_read_adapter()
+    {
+        using var timeout = Timeout();
+        var writerCalls = new Calls();
+        await JournalFixture.CaptureAsync(_journal, async (database, ct) =>
+        {
+            using var writer = await StartHost(writerCalls, journal: database);
+            var entity = CounterRef(writer);
+            await entity.Ask(new IncrementViaService(5, false), ct);
+            await writerCalls.Next(ct);
+            Assert.Single(await entity.GetPendingWorkAsync(ct));
+            await writer.StopAsync(ct);
+        }, timeout.Token);
+
+        await JournalFixture.RecoverAsync(_journal, async (database, ct) =>
+        {
+            var readerCalls = new Calls();
+            using var reader = await StartHost(readerCalls, journal: database, adapters: journal =>
+                journal.AddReadEventAdapter<RewriteWork>("rewrite-work", [typeof(StoredCall)]));
+            var entity = CounterRef(reader);
+            var pending = Assert.Single(await entity.GetPendingWorkAsync(ct));
+            Assert.Equal("increment.updated", pending.Then);
+            var attempt = await readerCalls.Next(ct);
+            attempt.Answer.SetResult(10);
+            var snapshot = await entity.WaitForStateAsync(state => state.Count > 0, ct);
+            Assert.Equal(110, snapshot.State.Count);
+            await reader.StopAsync(ct);
+        }, timeout.Token);
+    }
+
+    [Fact]
+    public async Task Missing_service_refuses_the_decision_before_the_journal_write_and_reply()
+    {
+        using var timeout = Timeout();
+        using var host = await StartHost(new Calls(), registerService: false);
+        var entity = CounterRef(host);
+        var before = await entity.GetStateAsync(timeout.Token);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            entity.Ask(new IncrementViaService(1, false), timeout.Token));
+        Assert.Contains(nameof(ICalculator), error.Message);
+        Assert.Equal(before, await entity.GetStateAsync(timeout.Token));
+        Assert.Empty(await entity.GetPendingWorkAsync(timeout.Token));
+    }
+
+    private static CounterDecision Decide(CounterState state, CounterCommand command, CounterContext ctx)
+    {
+        if (command is not IncrementViaService request)
+            return Counter.Decide(state, command, ctx);
+        var work = CounterWork.Call((ICalculator calculator) => calculator.Double(request.By, request, Durable.Delivery, Durable.Token),
+            Policy, with: request, @while: Unlocked, notAfter: request.Wait ? ctx.UtcNow : null, then: OnDoubled, gaveUp: OnFailure);
+        return ctx.None().Then(work).Reply(request, new Accepted());
+    }
+
+    private static bool Unlocked(CounterState state, IncrementViaService request) => !state.Locked;
+
+    [DurableContinuation("increment.done")]
+    private static CounterDecision OnDoubled(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
+        doubled == 0 ? ctx.RetryLater() : ctx.Persist(new Incremented(request.By + doubled));
+
+    private static CounterDecision OnFailure(CounterState state, IncrementViaService request, CounterContext ctx) =>
+        ctx.Persist(new GaveUpNoted($"gave up {request.By}", EndsServiceIncrement: false));
+
+    [DurableContinuation("increment.updated")]
+    private static CounterDecision OnDoubledAfterUpgrade(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
+        ctx.Persist(new Incremented(100 + doubled));
+
+    public sealed class RewriteWork : IReadEventAdapter
+    {
+        public IEventSequence FromJournal(object evt, string manifest) =>
+            evt is StoredCall { Options.Then: { } then } call
+                ? EventSequence.Single(call with { Options = call.Options with { Then = then with { Name = "increment.updated" } } })
+                : EventSequence.Single(evt);
+    }
+
+    public interface ICalculator
+    {
+        [DurableOperation("increment.compute")]
+        Task<int> Double(int amount, IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken);
+    }
+
+    private sealed class Calculator(Calls calls) : ICalculator
+    {
+        private readonly Guid _scope = Guid.NewGuid();
+        public Task<int> Double(int amount, IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken)
+        {
+            Assert.Equal(request.By, amount);
+            return calls.Run(new Attempt(request, delivery, _scope,
+                new(TaskCreationOptions.RunContinuationsAsynchronously)), cancellationToken);
+        }
+    }
+
+    private sealed record Attempt(IncrementViaService Request, WorkDelivery Delivery, Guid Scope, TaskCompletionSource<int> Answer);
+
+    private sealed class Calls
+    {
+        private readonly Channel<Attempt> _attempts = Channel.CreateUnbounded<Attempt>();
+        public bool HasMore => _attempts.Reader.TryPeek(out _);
+        public ValueTask<Attempt> Next(CancellationToken cancellationToken) => _attempts.Reader.ReadAsync(cancellationToken);
+
+        public async Task<int> Run(Attempt attempt, CancellationToken cancellationToken)
+        {
+            await _attempts.Writer.WriteAsync(attempt, cancellationToken);
+            return await attempt.Answer.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    private async Task<IHost> StartHost(Calls calls, bool registerService = true, string? journal = null,
+        Action<AkkaPersistenceJournalBuilder>? adapters = null)
+    {
+        var host = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddDurableEntities();
+                services.AddSingleton(calls);
+                if (registerService)
+                    services.AddScoped<ICalculator, Calculator>();
+                services.AddAkka("typed-work", builder => builder
+                    .WithSqlPersistence(connectionString: $"Data Source={journal ?? _journal}", providerName: ProviderName.SQLiteMS,
+                        journalBuilder: adapters)
+                    .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
+                    .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
+                    .WithDurableEntity(Definition));
+            })
+            .Build();
+        await host.StartAsync(TestContext.Current.CancellationToken);
+        return host;
+    }
+
+    private static IDurableEntityRef<CounterCommand, CounterState, CounterEvent> CounterRef(IHost host) =>
+        host.Services.GetRequiredService<IDurableEntityRefs<CounterCommand, CounterState, CounterEvent>>().Get(new EntityId("work"));
+
+    private static CancellationTokenSource Timeout()
+    {
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        return timeout;
+    }
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        File.Delete(_journal);
+    }
+}

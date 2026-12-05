@@ -88,7 +88,7 @@ public class ShardedHostingSpecs(ITestOutputHelper output) : CounterHostingSpec(
         var counter = DurableCounterRef("a");
         await FirstAsk(ct => counter.Ask(new GetCount(), ct));
 
-        await AssertGetStateWaitsForInFlightEffects(counter);
+        await AssertGetStateDoesNotWaitForPendingWork(counter);
     }
 
     [Fact]

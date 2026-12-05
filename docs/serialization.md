@@ -2,25 +2,26 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Events, effects and snapshots go to the journal, scheduled commands go to the reminder store, and in a cluster commands, replies and state reads cross the network. All of them are serialized with [Akka.Serialization.V2](https://getakka.net/articles/serialization/source-generated-serialization.html):
+The journal stores events and work records. A snapshot store holds snapshots and a reminder store holds scheduled commands. In a cluster, commands, replies and state reads cross the network. All of them are serialized with [Akka.Serialization.V2](https://getakka.net/articles/serialization/source-generated-serialization.html):
 
 - **Give the union itself a manifest, as well as each case.** With `[AkkaSerializable(Manifest = "...")]` on the union, a union value round-trips as the union. That's what the entity's handlers match on.
 - **Register the serializer** next to the entity: `akka.WithCustomSerializer(InvoiceSerializer.CreateSerializerDetails)`.
 - **`WithDurableEntity` checks this at startup.** If `TState`, `TCommand` or `TEvent` would fall back to the default JSON serializer, the host fails to start and the error names the types. Akka.Durable registers its own serializer (id 22560) for the framework's messages.
 - **Recovery fails on an entry it can't read** rather than continuing with missing state. `EntityOptions.SkipUnrecognizedJournalEntries` lets an entity skip such entries, logging an error for each. An `IReadEventAdapter` on the journal can repair or drop them instead.
-- **Effects are journaled.** An effect an entity issues with `Execute` is written in the same write as the decision's events, inside a record of Akka.Durable's own (serializer 22560). The effect itself is written by the serializer bound to its type, so it needs one: mark it `[AkkaSerializable(Manifest = "...")]` under the serializer that holds the entity's commands. `WithDurableEntity` checks every effect type whose handler, registered with `AddEffectHandler`, answers with the entity's command type or has no answer; if one would fall back to the default serializer, the host fails to start and the error names the effect and its handler. Evolve effect types like events: they are a long-lived contract too.
-- **The journal holds Akka.Durable's records between your events.** An entity's journal now has a record for each effect issued, attempted again, answered or given up, with the retry policy it was issued with, so `StateSnapshot.SequenceNr` counts them too. A snapshot is stored as Akka.Durable's own record, which holds your state and the effects pending at that time. The record of an effect also holds the headers of the decision that issued it; see [Headers beside a command](headers-beside-a-command.md). A snapshot that is a bare state, written by an earlier version, is still read.
-- **Other effects are not journaled.** `Run` and `Tell` stay in the process. The command a `Send` carries is delivered to the target through its shard region, so it and the reply are serialized like any other command to that entity. A workflow's work is not journaled as an effect: the workflow's state says what its work is. The attempts of work with a retry policy are journaled as the workflow's own events, so its effect types need no serializer. Outcome commands and events are part of the issuing entity's protocol and are serialized like the rest of it.
+- **Work is journaled.** An entity writes a request in the same batch as the decision's events. Bind serializers for its arguments, carried context, target command, signal or start input. The entity checks these values before writing the decision. The library stores the headers and retry policy with the request.
+- **Work records count toward the sequence number.** The journal records work requests, later attempts and settlement. A snapshot holds the state and pending work. Use [Entity versioning](entity-versioning.md) when changing a stored request or continuation.
+- **Timers live in the reminder store.** A timer's command needs a serializer. The journal contains no timer records.
+- **Workflows keep their work in their state.** The workflow engine derives its work from that state. It records attempts as workflow events when work has a retry policy.
 
 ## Reading the journal
 
-A projection or a migration tool that reads the journal sees Akka.Durable's own records between your events: the records of an entity's `Execute`, a workflow's events, and the envelope of a snapshot. Each of them implements the public marker `IDurableJournalRecord`, and your events never do. Skip them, or select them, with one type test:
+A projection or a migration tool that reads the journal sees Akka.Durable's own records between your events: an entity's work records, a workflow's events, and the envelope of a snapshot. Each of them implements the public marker `IDurableJournalRecord`, and your events never do. Skip them, or select them, with one type test:
 
 ```csharp
 if (entry is IDurableJournalRecord) continue; // the library's own record
 ```
 
-The types behind the marker are internal and can change between versions. Do not read their contents.
+Read event adapters can update the public stored work records during recovery. See [Entity versioning](entity-versioning.md).
 
 ## Changing stored types
 

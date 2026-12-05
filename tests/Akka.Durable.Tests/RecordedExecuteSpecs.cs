@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Akka.Reminders.Storage;
 using Akka.Reminders;
 using Akka.Hosting;
@@ -34,10 +35,17 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
+            .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
+            .WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
-            .WithResolver(system => new DirectEntityReminderResolver(system)));
+            .WithResolver(_ => new SpawnedEntityResolver(_spawned)));
     }
+
+    private readonly ConcurrentDictionary<string, IActorRef> _spawned = new();
+
+    private StoredCall Stored(string name, RetryPolicy? policy = null) =>
+        (StoredCall)WorkRuntime.Store(ProbeEntity.CallProbe(_world, name, policy), DateTimeOffset.UnixEpoch, headers: null);
 
     #region Helpers
 
@@ -47,7 +55,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var definition = ProbeEntity.Definition(_world, options);
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return Sys.ActorOf(Props.Create(() =>
+        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
             new EntityActor<CounterState, CounterCommand, CounterEvent>(entityId, definition, services, time)));
     }
 
@@ -62,10 +70,10 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         return (CounterState)(await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State;
     }
 
-    private async Task<object[]> PendingOf(IActorRef entity)
+    private async Task<PendingWorkGroup[]> PendingOf(IActorRef entity)
     {
-        entity.Tell(GetPendingEffects.Instance, TestActor);
-        return [.. (await ExpectMsgAsync<PendingEffectsReply>(cancellationToken: Ct)).Effects];
+        entity.Tell(GetPendingWork.Instance, TestActor);
+        return [.. (await ExpectMsgAsync<PendingWorkReply>(cancellationToken: Ct)).Groups];
     }
 
     private Task AwaitState(IActorRef entity, Func<CounterState, bool> done) =>
@@ -91,7 +99,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     /// <summary>The state of a new incarnation, read once its recovery is done.</summary>
     private async Task<CounterState> Recover(string id, EntityOptions? options = null) => await StateOf(Spawn(id, options));
 
-    private static EntityOptions WithTimeout() => EntityOptions.Default with { EffectTimeout = ShortTimeout };
+    private static EntityOptions WithTimeout() => EntityOptions.Default with { WorkTimeout = ShortTimeout };
 
     private static string[] GaveUpDecisions(IEnumerable<string> decided) =>
         [.. decided.Where(d => d.StartsWith("gaveup:", StringComparison.Ordinal))];
@@ -117,15 +125,15 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     {
         // The process stopped after the write and before the handler ran.
         await WriteJournal("counter-never-started",
-            Event(new Incremented(1)), new EffectIssued(new Probe("a"), DateTimeOffset.UnixEpoch));
+            Event(new Incremented(1)), Stored("a", Retry.Once));
 
         var first = Spawn("never-started");
         var state = await StateOf(first);
-        Assert.Equal("a:Interrupted:1:True", state.LastGaveUp);
+        Assert.Equal("a:gave up", state.LastGaveUp);
         Assert.Equal(1, state.Count);
 
         await Kill(first);
-        Assert.Equal("a:Interrupted:1:True", (await Recover("never-started")).LastGaveUp);
+        Assert.Equal("a:gave up", (await Recover("never-started")).LastGaveUp);
 
         // Decided once in all, and the handler never ran.
         Assert.Single(GaveUpDecisions(_world.Decided));
@@ -136,14 +144,14 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     public async Task Commands_that_arrive_during_recovery_are_decided_after_the_give_up_of_the_interrupted_effect()
     {
         await WriteJournal("counter-ordering",
-            Event(new Incremented(1)), new EffectIssued(new Probe("a"), DateTimeOffset.UnixEpoch));
+            Event(new Incremented(1)), Stored("a", Retry.Once));
 
         var entity = Spawn("ordering");
         Say(entity, "ping");
         Say(entity, "ping");
         await StateOf(entity);
 
-        Assert.Equal(["gaveup:a:Interrupted:1:True", "ping", "ping"], _world.DecidedNow);
+        Assert.Equal(["gaveup:a:gave up", "ping", "ping"], _world.DecidedNow);
     }
 
     [Fact]
@@ -159,8 +167,8 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var state = await Recover("several");
 
         Assert.Equal(
-            ["issue2:b,a", "gaveup:b:Interrupted:1:True", "gaveup:a:Interrupted:1:True"], _world.DecidedNow);
-        Assert.Equal("a:Interrupted:1:True", state.LastGaveUp); // the last decision saw the state the first one left
+            ["issue2:b,a", "gaveup:b:gave up", "gaveup:a:gave up"], _world.DecidedNow);
+        Assert.Equal("a:gave up", state.LastGaveUp); // the last decision saw the state the first one left
         Assert.Equal(2, _world.ProbeCalls.Count);
     }
 
@@ -169,8 +177,8 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     {
         _world.OnGaveUp = (what, ctx) =>
         {
-            if (!what.StartsWith("a:Interrupted", StringComparison.Ordinal)) return null;
-            Decision<CounterCommand, CounterEvent> again = ctx.None().Execute(new Probe("again"));
+            if (!what.StartsWith("a:gave up", StringComparison.Ordinal)) return null;
+            Decision<CounterCommand, CounterEvent> again = ctx.None().Then(ProbeEntity.CallProbe(_world, "again"));
             return again;
         };
         _world.Hold("a");
@@ -208,7 +216,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
 
         var state = await StateOf(recovered);
         Assert.Equal(100, state.Count);
-        Assert.Equal("a:Interrupted:1:True", state.LastGaveUp);
+        Assert.Equal("a:gave up", state.LastGaveUp);
         Assert.DoesNotContain("answer:a", _world.Decided);
     }
 
@@ -225,7 +233,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         // stores entry by entry, so the write is refused at its first entry: the answer's event, or the
         // acknowledgement alone.
         Func<object, bool> refuse = noAnswer
-            ? p => p is EffectAcknowledged
+            ? p => p is WorkSettled
             : p => p is CounterEvent e && e.Value is Incremented { By: 1 };
         await WithJournalWrite(write => write.SetInterceptorAsync(new FailWhen(refuse)), async () =>
         {
@@ -235,7 +243,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
 
         var state = await Recover("ack-lost");
 
-        Assert.Equal("a:Interrupted:1:True", state.LastGaveUp);
+        Assert.Equal("a:gave up", state.LastGaveUp);
         Assert.Equal(noAnswer ? 0 : 100, state.Count); // the answer's event was not stored either
         Assert.Equal(1, HandlerCalls);
         Assert.Single(GaveUpDecisions(_world.Decided));
@@ -256,7 +264,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         await StateOf(entity);
 
         await WithJournalWrite(
-            write => write.SetInterceptorAsync(new FailWhen(p => p is CounterEvent || p is EffectIssued)), async () =>
+            write => write.SetInterceptorAsync(new FailWhen(p => p is CounterEvent || p is StoredCall)), async () =>
             {
                 Say(entity, command);
                 await AwaitStopped(entity);
@@ -303,11 +311,11 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         Assert.Equal([1L, 2L, 3L], rows.Select(r => r.SequenceNr));
         Assert.Equal(Event(new Incremented(1)), rows[0].Payload);
         Assert.Equal(Event(new Incremented(100)), rows[1].Payload);
-        var issued = Assert.IsType<EffectIssued>(rows[2].Payload);
-        Assert.Equal(new Probe("a"), issued.Effect);
+        var issued = Assert.IsType<StoredCall>(rows[2].Payload);
+        Assert.Equal(new Probe("a"), issued.Arguments[0].Value);
 
         // The id of the effect is the sequence number of its row.
-        Assert.Equal(new EffectDelivery(new EffectId("counter/same-write/3", 3), 1), _world.ProbeCalls.Single().Delivery);
+        Assert.Equal(new WorkDelivery("counter/same-write/3", 1), _world.ProbeCalls.Single().Delivery);
     }
 
     private async Task<(long SequenceNr, object Payload)[]> ReadRows(string persistenceId)
@@ -323,12 +331,9 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var entity = Spawn("unrouted");
         await StateOf(entity);
 
-        await EventFilter.Exception<InvalidOperationException>(contains: "AddEffectHandler<Unrouted")
-            .ExpectOneAsync(() =>
-            {
-                Say(entity, "unrouted"); // persists an event and issues the effect
-                return Task.CompletedTask;
-            }, Ct);
+        Say(entity, "unrouted");
+        var failure = await ExpectMsgAsync<Status.Failure>(cancellationToken: Ct);
+        Assert.Contains(nameof(IUnregisteredService), failure.Cause.Message);
 
         // The event of the refused decision was not stored either, and the entity answers again.
         Assert.Equal(new CounterState(0, false), await StateOf(entity));
@@ -342,13 +347,13 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
 
     // The way a handler misbehaves, and the give-up it must become.
     [Theory]
-    [InlineData("issue:a", "throw", "a:Failed:1:True")]
-    [InlineData("issue:a", "hang", "a:TimedOut:1:True")]
-    [InlineData("issue:a", "cancel", "a:Failed:1:True")] // cancelled by its own doing, not by the clock
-    [InlineData("issue:a", "nothing", "a:Failed:1:True")] // an answer that is the empty union is no answer
-    [InlineData("note:a", "throw", "a:Failed:1:True")]
-    [InlineData("note:a", "hang", "a:TimedOut:1:True")]
-    [InlineData("note:a", "cancel", "a:Failed:1:True")]
+    [InlineData("issue:a", "throw", "a:gave up")]
+    [InlineData("issue:a", "hang", "a:gave up")]
+    [InlineData("issue:a", "cancel", "a:gave up")] // cancelled by its own doing, not by the clock
+    [InlineData("issue:a", "nothing", "a:gave up")] // an answer that is the empty union is no answer
+    [InlineData("note:a", "throw", "a:gave up")]
+    [InlineData("note:a", "hang", "a:gave up")]
+    [InlineData("note:a", "cancel", "a:gave up")]
     public async Task A_handler_that_does_not_answer_gives_up_once_with_the_right_reason(
         string command, string how, string expectedGaveUp)
     {
@@ -395,7 +400,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var entity = Spawn("late-answer", WithTimeout());
 
         Say(entity, "issue:a");
-        await AwaitState(entity, s => s.LastGaveUp == "a:TimedOut:1:True");
+        await AwaitState(entity, s => s.LastGaveUp == "a:gave up");
         late.SetResult();
         await ExpectNoMsgAsync(NoMsgWindow, Ct);
 
@@ -444,13 +449,15 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         Say(entity, $"many:{count}");
         await AwaitProbeCalls(count);
 
-        Assert.Equal(names.Select(name => new Probe(name)), (await PendingOf(entity)).Cast<Probe>());
+        Assert.Equal(count, Assert.Single(await PendingOf(entity)).Count);
+        Assert.Equal(names, (await ReadRows("counter-many")).Select(row => row.Payload).OfType<StoredCall>()
+            .Select(call => Assert.IsType<Probe>(call.Arguments[0].Value).Name));
         Assert.Equal(count, _world.ProbeCalls.Select(c => c.Delivery.Id).Distinct().Count());
         await Kill(entity);
 
         await Recover("many");
 
-        Assert.Equal(names.Select(name => $"gaveup:{name}:Interrupted:1:True"), GaveUpDecisions(_world.Decided));
+        Assert.Equal(names.Select(name => $"gaveup:{name}:gave up"), GaveUpDecisions(_world.Decided));
     }
 
     [Fact]
@@ -462,7 +469,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         Say(entity, "issue2:a,a");
         await AwaitProbeCalls(2);
 
-        Assert.Equal([new Probe("a"), new Probe("a")], await PendingOf(entity));
+        Assert.Equal(2, Assert.Single(await PendingOf(entity)).Count);
         Assert.Equal(2, _world.ProbeCalls.Select(c => c.Delivery.Id).Distinct().Count());
 
         _world.Release("a");
@@ -481,7 +488,8 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         await AwaitProbeCalls(2);
 
         // The answer of "a" and the issue of "follow" were one write: only "follow" is pending.
-        Assert.Equal([new Probe("follow")], await PendingOf(entity));
+        Assert.Equal(1, Assert.Single(await PendingOf(entity)).Count);
+        Assert.Equal("follow", _world.ProbeCalls.Last().Effect.Name);
 
         _world.Release("follow");
         await AwaitState(entity, s => s.Count == 201);
@@ -570,7 +578,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var state = await Recover("stashed-crash");
 
         // Exactly one of answer and give-up: the answer was never decided, so the effect gives up.
-        Assert.Equal("a:Interrupted:1:True", state.LastGaveUp);
+        Assert.Equal("a:gave up", state.LastGaveUp);
         Assert.Equal(100, state.Count);
         Assert.Single(_world.ProbeCalls);
     }
@@ -599,13 +607,13 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         stashing = false;
         Send(recovered, new UnlockCounter());
         await ExpectMsgAsync<Accepted>(cancellationToken: Ct);
-        await AwaitState(recovered, s => s.LastGaveUp == "a:Interrupted:1:True");
+        await AwaitState(recovered, s => s.LastGaveUp == "a:gave up");
         await AwaitAssertAsync(async () => Assert.Empty(await PendingOf(recovered)), cancellationToken: Ct);
         await Kill(recovered);
 
         // Decided once for good: the next incarnation has nothing left to give up.
         var decidedBefore = GaveUpDecisions(_world.Decided).Length;
-        Assert.Equal("a:Interrupted:1:True", (await Recover("stashed-give-up")).LastGaveUp);
+        Assert.Equal("a:gave up", (await Recover("stashed-give-up")).LastGaveUp);
         Assert.Equal(decidedBefore, GaveUpDecisions(_world.Decided).Length);
         Assert.Single(_world.ProbeCalls);
     }
@@ -617,13 +625,13 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var entity = Spawn("explodes");
 
         // Decide throws on the answer: the entity restarts. The answer was not journaled, so it is not acknowledged.
-        await EventFilter.Exception<InvalidOperationException>(contains: "Decide cannot decide this.").ExpectOneAsync(() =>
+        await EventFilter.Exception<InvalidOperationException>(contains: "The continuation rejected this result.").ExpectOneAsync(() =>
         {
             Say(entity, "issue:a");
             return Task.CompletedTask;
         }, Ct);
 
-        await AwaitState(entity, s => s.LastGaveUp == "a:Interrupted:1:True");
+        await AwaitState(entity, s => s.LastGaveUp == "a:gave up");
         Assert.Single(_world.ProbeCalls);
         Assert.Single(GaveUpDecisions(_world.Decided));
         Assert.Empty(await PendingOf(entity));
@@ -656,9 +664,9 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var state = await Recover("snap", options);
 
         Assert.Equal(2, state.Count);
-        Assert.Equal("b:Interrupted:1:True", state.LastGaveUp);
+        Assert.Equal("b:gave up", state.LastGaveUp);
         Assert.Equal(
-            ["increment:1", "issue2:a,b", "answer:a", "gaveup:b:Interrupted:1:True"], _world.DecidedNow);
+            ["increment:1", "issue2:a,b", "answer:a", "gaveup:b:gave up"], _world.DecidedNow);
         // Both handlers start in issue order, but run at the same time, so the order of their calls is not fixed.
         Assert.Equal(["a", "b"], _world.ProbeCalls.Select(c => c.Effect.Name).Order());
     }
@@ -680,9 +688,9 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     }
 
     [Fact]
-    public async Task A_snapshot_that_is_a_bare_state_is_read_as_nothing_pending_and_the_next_snapshot_carries_effects()
+    public async Task A_bare_state_snapshot_recovers_and_the_next_snapshot_carries_pending_work()
     {
-        // Written by code that did not record effects: the state alone, with events behind it and one after it.
+        // The snapshot has no pending work, with events before and after it.
         var script = Sys.ActorOf(Props.Create(() => new JournalScript("counter-bare")));
         script.Tell(new JournalScript.Append([Event(new Incremented(1)), Event(new Incremented(2))]), TestActor);
         await ExpectMsgAsync<JournalScript.Done>(cancellationToken: Ct);
@@ -706,7 +714,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var state = await Recover("bare", options);
 
         Assert.Equal(151, state.Count);
-        Assert.Equal("a:Interrupted:1:True", state.LastGaveUp);
+        Assert.Equal("a:gave up", state.LastGaveUp);
     }
 
     #endregion
@@ -770,26 +778,17 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     #endregion
 }
 
-/// <summary>The decider side: what <c>WhenGaveUp</c> hands to Decide.</summary>
-public sealed class WhenGaveUpSpecs
+public sealed class WhenWorkGaveUpSpecs
 {
-    private static DeciderScenario<CounterState, CounterCommand, CounterEvent> Scenario() =>
-        DeciderScenario.For(Counter.Definition with { GaveUp = ProbeEntity.GaveUp });
-
     [Theory]
-    [InlineData(GaveUpReason.Failed, 1, "a:Failed:1:True")]
-    [InlineData(GaveUpReason.TimedOut, 1, "a:TimedOut:1:True")]
-    [InlineData(GaveUpReason.Interrupted, 1, "a:Interrupted:1:True")]
-    [InlineData(GaveUpReason.Failed, 4, "a:Failed:4:True")]
-    public void The_command_is_the_one_the_definition_makes_of_the_effect_its_reason_and_attempts(
-        GaveUpReason reason, int attempts, string expected)
+    [InlineData("a")]
+    [InlineData("b")]
+    public void The_named_continuation_gets_the_context_of_its_request(string name)
     {
-        var scenario = Scenario();
-
-        var outcome = attempts == 1
-            ? scenario.WhenGaveUp(new Probe("a"), reason)
-            : scenario.WhenGaveUp(new Probe("a"), reason, attempts);
-
-        outcome.ThenPersisted(new GaveUpNoted(expected, EndsServiceIncrement: false));
+        var world = new ProbeWorld();
+        world.Register();
+        DeciderScenario.For(Counter.Definition)
+            .WhenWorkGaveUp(ProbeEntity.CallProbe(world, name))
+            .ThenPersisted(new GaveUpNoted($"{name}:gave up", EndsServiceIncrement: false));
     }
 }

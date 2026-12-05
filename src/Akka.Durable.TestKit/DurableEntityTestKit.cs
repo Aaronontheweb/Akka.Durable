@@ -108,22 +108,13 @@ public abstract class DurableEntityTestKit(
         where TState : notnull =>
         Host.Services.GetRequiredService<IWorkflowRefs<TInput, TState, TFact, TOutcome>>().Get(new WorkflowId(workflowId));
 
-    /// <summary>
-    /// The effects the entity <paramref name="entityId"/> has issued with <c>Execute</c> and that have no answer or
-    /// give-up yet, in the order they were issued. For tests only.
-    /// </summary>
-    /// <remarks>
-    /// The query starts the entity if it is not running. A started entity first gives every effect that was pending in
-    /// its journal up as <see cref="GaveUpReason.Interrupted"/>, so the list holds only effects issued by the running
-    /// incarnation.
-    /// </remarks>
-    /// <typeparam name="TCommand">The entity type's command type.</typeparam>
-    protected async Task<IReadOnlyList<object>> PendingEffects<TCommand>(string entityId)
+    /// <summary>Reads pending work grouped by operation and continuation.</summary>
+    protected async Task<IReadOnlyList<PendingWorkGroup>> PendingWork<TCommand>(string entityId)
     {
         var region = ActorRegistry.For(Sys).Get<EntityRegion<TCommand>>();
-        var reply = await region.Ask<PendingEffectsReply>(
-            new ShardingEnvelope(entityId, GetPendingEffects.Instance), AskCancellation());
-        return reply.Effects.IsDefault ? [] : reply.Effects;
+        var reply = await region.Ask<PendingWorkReply>(
+            new ShardingEnvelope(entityId, GetPendingWork.Instance), AskCancellation());
+        return reply.Groups.IsDefault ? [] : reply.Groups;
     }
 
     /// <summary>The current test's cancellation token, for awaited calls.</summary>

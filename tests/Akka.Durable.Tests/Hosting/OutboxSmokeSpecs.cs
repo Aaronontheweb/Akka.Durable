@@ -54,20 +54,20 @@ public sealed class RetryPolicySpecs
 /// <summary>Records each attempt of <see cref="Compute"/> and fails the first ones.</summary>
 public sealed class FlakyCompute
 {
-    public ConcurrentQueue<EffectDelivery> Deliveries { get; } = new();
+    public ConcurrentQueue<WorkDelivery> Deliveries { get; } = new();
 
     /// <summary>How many attempts fail before one succeeds.</summary>
     public int Failures { get; set; }
 }
 
-public sealed class FlakyComputeHandler(FlakyCompute flaky) : IEffectHandler<Compute, CounterCommand>
+public sealed class FlakyComputeService(FlakyCompute flaky) : IComputeService
 {
-    public Task<CounterCommand> HandleAsync(Compute effect, EffectDelivery delivery, CancellationToken cancellationToken)
+    public Task<int> Compute(IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken)
     {
         flaky.Deliveries.Enqueue(delivery);
         return flaky.Deliveries.Count <= flaky.Failures
             ? throw new InvalidOperationException($"attempt {delivery.Attempt} failed")
-            : Task.FromResult<CounterCommand>(new Computed(effect.Request, effect.Request.By * 2));
+            : Task.FromResult(request.By * 2);
     }
 }
 
@@ -83,7 +83,17 @@ public sealed class OutboxSmokeSpecs(ITestOutputHelper output) : CounterHostingS
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
             .AddSingleton<FlakyCompute>()
-            .AddEffectHandler<Compute, CounterCommand, FlakyComputeHandler>(Retry.Every(TimeSpan.FromMilliseconds(100), attempts: 3));
+            .AddScoped<IComputeService, FlakyComputeService>();
+
+    private static readonly BoundedRetry Policy = Retry.Every(TimeSpan.FromMilliseconds(100), 3);
+
+    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
+        Counter.Definition with
+        {
+            Decide = (state, command, ctx) => command is IncrementViaService request
+                ? ctx.Persist(new ServiceIncrementStarted(request)).Then(Counter.Compute(request, Policy))
+                : Counter.Decide(state, command, ctx),
+        };
 
     private FlakyCompute Flaky => Host.Services.GetRequiredService<FlakyCompute>();
 
@@ -109,8 +119,8 @@ public sealed class OutboxSmokeSpecs(ITestOutputHelper output) : CounterHostingS
         var deliveries = Flaky.Deliveries.ToList();
         Assert.Equal([1, 2, 3], deliveries.Select(d => d.Attempt));
         Assert.Single(deliveries.Select(d => d.Id).Distinct());
-        Assert.StartsWith("counter/r1/", deliveries[0].Id.Value);
-        Assert.Empty(await PendingEffects<CounterCommand>("r1"));
+        Assert.StartsWith("counter/r1/", deliveries[0].Id);
+        Assert.Empty(await PendingWork<CounterCommand>("r1"));
     }
 
     [Fact]
@@ -121,7 +131,7 @@ public sealed class OutboxSmokeSpecs(ITestOutputHelper output) : CounterHostingS
         await CounterRef("r2").Ask(new IncrementViaService(5, Wait: false), AskCancellation());
 
         var state = await SettledState("r2");
-        Assert.Equal("compute:RetriesExhausted", state.LastGaveUp);
+        Assert.Equal("compute:gave up", state.LastGaveUp);
         Assert.Equal(0, state.Count);
         Assert.Equal(3, Flaky.Deliveries.Count);
     }

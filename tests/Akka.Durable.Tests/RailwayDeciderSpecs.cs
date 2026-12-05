@@ -18,7 +18,7 @@ public sealed class RailwayDeciderSpecs
         DeciderScenario.For(Railway.Definition)
             .When(command)
             .ThenNothingPersisted()
-            .ThenExecuted(new Calculate(command, 3));
+            .Call<ScopedCalculator>(service => service.TryCalculateAsync(command.By, Durable.Token));
     }
 
     [Fact]
@@ -27,7 +27,7 @@ public sealed class RailwayDeciderSpecs
         var command = new Adjust(3);
 
         DeciderScenario.For(Railway.Definition)
-            .When(new Calculated(command, 6))
+            .WhenAnswered(Railway.Calculate(command), (Calculation)new Calculated(6))
             .ThenPersisted(new Added(6))
             .ThenReplied(command, new Adjusted(6))
             .ThenState(state => Assert.Equal(6, state.Count));
@@ -39,7 +39,7 @@ public sealed class RailwayDeciderSpecs
         var command = new Adjust(3);
 
         DeciderScenario.For(Railway.Definition)
-            .When(new Calculated(command, -1))
+            .WhenAnswered(Railway.Calculate(command), (Calculation)new Calculated(-1))
             .ThenNothingPersisted()
             .ThenReplied(command, new AdjustmentRejected("negative result"));
     }
@@ -50,7 +50,7 @@ public sealed class RailwayDeciderSpecs
         var command = new Adjust(3);
 
         DeciderScenario.For(Railway.Definition)
-            .When(new CalculationFailed(command, "failed"))
+            .WhenAnswered(Railway.Calculate(command), (Calculation)new CalculationFailed("failed"))
             .ThenNothingPersisted()
             .ThenReplied(command, new AdjustmentRejected("failed"));
     }
@@ -61,11 +61,11 @@ public sealed class RailwayDeciderSpecs
         DeciderScenario.For(Railway.Definition)
             .When(new BeginAdjust(10, 3))
             .ThenPersisted(new Added(10))
-            .ThenExecuted(new Calculate(new Adjust(3), 3));
+            .Call<ScopedCalculator>(service => service.TryCalculateAsync(3, Durable.Token));
 
         DeciderScenario.For(Railway.Definition)
             .Given(new Added(10))
-            .When(new Calculated(new Adjust(3), 3))
+            .WhenAnswered(Railway.Calculate(new Adjust(3)), (Calculation)new Calculated(3))
             .ThenPersisted(new Added(3))
             .ThenReplied(new Adjust(3), new Adjusted(13))
             .ThenState(state => Assert.Equal(13, state.Count));
@@ -75,19 +75,17 @@ public sealed class RailwayDeciderSpecs
     public void Outcome_decisions_see_the_decision_time_not_the_request_time()
     {
         var finished = DateTimeOffset.UnixEpoch.AddHours(1);
-        var definition = Railway.Definition with
-        {
-            Decide = (_, command, ctx) => command switch
-            {
-                Calculated r => ctx.None().Reply(r.Request, new AdjustmentRejected(ctx.UtcNow.ToString("O"))),
-                _ => ctx.Ignore(),
-            }
-        };
         var command = new Adjust(3);
+        var issued = DeciderScenario.For(Railway.Definition).At(DateTimeOffset.UnixEpoch);
+        var pending = Railway.Calculate(command, OnClockRead);
 
-        DeciderScenario.For(definition)
-            .At(finished)
-            .When(new Calculated(command, 3))
+        issued.At(finished)
+            .WhenAnswered(pending, (Calculation)new Calculated(3))
             .ThenReplied(command, new AdjustmentRejected(finished.ToString("O")));
     }
+
+    private static Decision<RailwayCommand, RailwayEvent> OnClockRead(
+        RailwayState state, Calculation result, Adjust request,
+        DecisionContext<RailwayState, RailwayCommand, RailwayEvent> ctx) =>
+        ctx.None().Reply(request, new AdjustmentRejected(ctx.UtcNow.ToString("O")));
 }

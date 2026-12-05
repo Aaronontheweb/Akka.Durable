@@ -28,7 +28,7 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(RailwaySerializer.CreateSerializerDetails).WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
             .WithResolver(system => new DirectEntityReminderResolver(system)));
     }
@@ -38,7 +38,6 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
         services.AddSingleton<Calculator>();
         services.AddSingleton<EffectRecorder>();
         services.AddScoped<ScopedCalculator>();
-        services.AddEffectHandler<Calculate, RailwayCommand, CalculateHandler>();
     }
 
     private IActorRef Spawn(string id, TimeSpan? timeout = null,
@@ -46,7 +45,7 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
     {
         definition = (definition ?? Railway.Definition) with
         {
-            Options = EntityOptions.Default with { EffectTimeout = timeout ?? TimeSpan.FromSeconds(10) }
+            Options = EntityOptions.Default with { WorkTimeout = timeout ?? TimeSpan.FromSeconds(10) }
         };
         return Sys.ActorOf(Props.Create(() => new EntityActor<RailwayState, RailwayCommand, RailwayEvent>(
             new EntityId(id), definition, Host.Services, Sys.Scheduler)));
@@ -152,7 +151,7 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
 
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
         var reply = await ExpectMsgAsync<AdjustmentReply>(cancellationToken: Ct);
-        Assert.Equal(new AdjustmentRejected("gave up: TimedOut"), reply.Value);
+        Assert.Equal(new AdjustmentRejected("calculation unavailable"), reply.Value);
         Assert.Equal(new RailwayState(0), (await ReadState(actor)).State);
     }
 
@@ -224,11 +223,9 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
     {
         var definition = Railway.Definition with
         {
-            Decide = (state, command, ctx) => command switch
-            {
-                Calculated r => ctx.Persist(new Added(r.Result)).Reply(r.Request, new Adjusted(state.Count + r.Result)).Stop(),
-                _ => Railway.Decide(state, command, ctx),
-            }
+            Decide = (state, command, ctx) => command is Adjust request
+                ? ctx.None().Then(Railway.Calculate(request, OnCalculatedAndStop))
+                : Railway.Decide(state, command, ctx),
         };
         var probe = CreateTestProbe();
         var props = Props.Create(() => new EntityActor<RailwayState, RailwayCommand, RailwayEvent>(
@@ -244,6 +241,14 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
         var stopped = await probe.ExpectMsgAsync<EntityStopped>(cancellationToken: Ct);
         Assert.Equal(child, stopped.Entity);
     }
+
+    private static Decision<RailwayCommand, RailwayEvent> OnCalculatedAndStop(
+        RailwayState state, Calculation result, Adjust request,
+        DecisionContext<RailwayState, RailwayCommand, RailwayEvent> ctx) => result switch
+    {
+        Calculated value => ctx.Persist(new Added(value.Result)).Reply(request, new Adjusted(state.Count + value.Result)).Stop(),
+        CalculationFailed failed => ctx.None().Reply(request, new AdjustmentRejected(failed.Reason)),
+    };
 
     private sealed class HeldWrite : IJournalInterceptor
     {

@@ -146,14 +146,14 @@ public sealed class ChargeCardHandler(IPaymentGateway gateway) : IEffectHandler<
 }
 ```
 
-`IPaymentGateway` is your own service. It is not part of Akka.Durable. A decline is an expected failure, so the handler returns it as the fact `Declined`. `delivery.Id` is the id of this piece of work, for example `checkouts/c-9/2.0`: the workflow type and id, the entry and the position in the work list. It is the same each time it is read, so it can be an idempotency key. Register the handler with `services.AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()`; one handler per effect type.
+`IPaymentGateway` is your own service. It is not part of Akka.Durable. A decline is an expected failure, so the handler returns it as the fact `Declined`. `delivery.Id` is the id of this piece of work, for example `checkouts/c-9/2.0`: the workflow type and id, the entry and the position in the work list. It is the same each time it is read, so it can be an idempotency key. Register the handler with `services.AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>()`; one handler per effect type.
 
 The definition puts it together:
 
 ```csharp
 public static readonly WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =
     new(new WorkflowTypeName("checkouts"),
-        Start: _ => new Reserving(),
+        InitialState: _ => new Reserving(),
         Work,
         Decide,
         Cancel: request => new CancelRequested(request.Reason, request.By),
@@ -184,10 +184,10 @@ Sometimes work gets no answer. The workflow then receives the give-up fact: the 
 | Case | `GaveUpReason` |
 |---|---|
 | The handler throws. | `Failed` |
-| No handler is registered for the effect. This is a deployment mistake: an error is logged that names the effect type, the `AddEffectHandler<...>` call to add and the workflow. `Error` says the same. | `Failed` |
+| No handler is registered for the effect. This is a deployment mistake: an error is logged that names the effect type, the `AddWorkflowEffectHandler<...>` call to add and the workflow. `Error` says the same. | `Failed` |
 | The entity type that a `Send` is for is not hosted. | `Failed` |
-| The entity does not reply to a `Send` within `EntityOptions.EffectTimeout`. | `TimedOut` |
-| The handler does not answer within `EntityOptions.EffectTimeout` (30 seconds by default). | `TimedOut` |
+| The entity does not reply to a `Send` within `EntityOptions.WorkTimeout`. | `TimedOut` |
+| The handler does not answer within `EntityOptions.WorkTimeout` (30 seconds by default). | `TimedOut` |
 | The workflow restarted after it entered the state and before the answer arrived. | `Interrupted` |
 
 For `Interrupted`, the work may have run, may have run in part, or may not have run. Nothing runs again after the restart. The workflow receives the give-up fact for the work that had no answer.
@@ -199,7 +199,7 @@ The checkout sends every give-up fact to `NeedsAttention`. That state opens a su
 To set the time one attempt may take, pass options to the definition:
 
 ```csharp
-Checkout.Definition with { Options = EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(10) } }
+Checkout.Definition with { Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(10) } }
 ```
 
 ## Retry policies on work
@@ -208,7 +208,7 @@ A handler registered with a retry policy is attempted again when an attempt fail
 
 ```csharp
 // at startup
-services.AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(
+services.AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(
     Retry.Backoff(first: TimeSpan.FromSeconds(2), max: TimeSpan.FromMinutes(1), attempts: 6));
 
 // in Work: nothing about delivery
@@ -237,7 +237,7 @@ What the library does with a policy:
 - **Each attempt after the first is journaled before it runs.** A restart does not reset the count.
 - **Between two attempts nothing is in flight.** A fact from outside, a cancel or a timer of the state is decided at once, not held.
 - **A move to another state ends the retries** of the work it leaves behind: a timer, a fact from outside or a cancel that moves the workflow on, or finishes it. A pending attempt never runs, and a late answer of that work, from any attempt, is dropped. `Decide` gets one answer or one give-up for each piece of work.
-- **After a restart**, an attempt that had no answer counts as an attempt. With a policy, the work is issued again when the next attempt is due: the attempt's start, plus `EffectTimeout`, plus the policy's wait. Without a policy, the workflow gets `Interrupted`, as before.
+- **After a restart**, an attempt that had no answer counts as an attempt. With a policy, the work is issued again when the next attempt is due: the attempt's start, plus `WorkTimeout`, plus the policy's wait. Without a policy, the workflow gets `Interrupted`, as before.
 - **When a limited policy runs out**, the workflow receives the give-up fact with `GaveUpReason.RetriesExhausted`. `WorkGaveUp.Attempts` says how many attempts were made, and `Error` holds the last failure. `Retry.UntilAcknowledged` never gives up.
 - **`Again` starts the count again.** It is a new entry, so it also has a new id.
 
@@ -247,7 +247,7 @@ A retry policy is for a call that failed for a technical reason and is safe to r
 
 ```csharp
 // A technical retry: the same call again, until the gateway answers.
-services.AddEffectHandler<SendReminder, CampaignFact, SendReminderHandler>(
+services.AddWorkflowEffectHandler<SendReminder, CampaignFact, SendReminderHandler>(
     Retry.Backoff(first: TimeSpan.FromSeconds(5), max: TimeSpan.FromMinutes(5), attempts: 5));
 
 // A business schedule: the dunning ladder, in states and timers.
@@ -330,7 +330,7 @@ public static WorkList<CampaignFact> Work(CampaignState state, WorkContext<Invoi
 - `ctx.All` gives a state several things at once: here a piece of work and a time limit for it.
 - When the workflow leaves a state, that state's timers are gone. There is nothing to cancel.
 
-Work and a wait are different. An `Execute` or a `Send` is work: it expects an answer within `EffectTimeout`, and it holds facts from outside while it has none. A timer is a wait: it can last months, it never gives up, and it holds nothing. A fact from outside that arrives while a workflow only waits is decided at once. A timer is decided when it is due and the workflow is at rest, with no work in flight. A timer that comes due while work is in flight is decided when the work settles, if the workflow is still in that state. A timer belongs to its state: once the workflow leaves the state, the timer never fires.
+Work and a wait are different. An `Execute` or a `Send` is work: it expects an answer within `WorkTimeout`, and it holds facts from outside while it has none. A timer is a wait: it can last months, it never gives up, and it holds nothing. A fact from outside that arrives while a workflow only waits is decided at once. A timer is decided when it is due and the workflow is at rest, with no work in flight. A timer that comes due while work is in flight is decided when the work settles, if the workflow is still in that state. A timer belongs to its state: once the workflow leaves the state, the timer never fires.
 
 ### The reminder
 
@@ -410,10 +410,10 @@ Hosting is the same as for entities. See [Hosting](hosting.md). Call `AddDurable
 
 ```csharp
 builder.Services.AddDurableEntities();
-builder.Services.AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>();
-builder.Services.AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>();
-builder.Services.AddEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>();
-builder.Services.AddEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
+builder.Services.AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>();
+builder.Services.AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>();
+builder.Services.AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>();
+builder.Services.AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
 
 builder.Services.AddAkka("shop", (akka, sp) =>
 {

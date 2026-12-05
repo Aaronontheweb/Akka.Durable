@@ -1,6 +1,6 @@
 namespace Akka.Durable.Samples.AuditTrail.Audit;
 
-/// <summary>Carries the audit context beside each command, and puts it back before an effect handler runs.</summary>
+/// <summary>Carries the audit context beside each command, and puts it back before work runs.</summary>
 public sealed class AuditPropagator : IHeaderPropagator
 {
     private const string Who = "audit-who", Door = "audit-door", Action = "audit-action";

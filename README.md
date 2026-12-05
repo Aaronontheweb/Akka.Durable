@@ -3,7 +3,7 @@
 > [!NOTE]
 > Akka.Durable is a proof of concept, not an official Akka.NET project. It is published as `Aaron.Akka.Durable` because the `Akka.*` NuGet prefix is reserved for official Akka.NET packages. Expect breaking changes between releases.
 
-Akka.Durable gives you event-sourced entities on Akka.NET. Define their behavior with pure `Decide` and `Evolve` functions, keep the impure work in effect handlers, then send commands through typed references. The runtime handles persistence, recovery, and routing in local or clustered deployments. Callers can wait for an entity's state, or watch it, without polling.
+Akka.Durable gives you event-sourced entities on Akka.NET. Define their behavior with pure `Decide` and `Evolve` functions, describe outside work as typed calls, then send commands through typed references. The runtime handles persistence, recovery, and routing in local or clustered deployments. Callers can wait for an entity's state, or watch it, without polling.
 
 ## Inject it. Send a message.
 
@@ -24,65 +24,19 @@ That's the caller API: choose an ID, send a command, get its declared reply type
 
 ## Define its behavior
 
-Here is the `Invoice` behind those calls. Issuing an invoice runs a `VerifyRecipient` effect, and its answer comes back as a command. This is the state that handles it:
+An invoice can check a recipient with a service before it issues the invoice. The decision records the request and the call together. A static continuation receives the result.
 
 ```csharp
-public static InvoiceDecision Decide(InvoiceState state, InvoiceCommand command, InvoiceContext ctx) =>
-    state switch
-    {
-        // ... Draft: IssueInvoice persists VerificationStarted and issues the VerifyRecipient effect.
-        Verifying v => command switch
-        {
-            // The answer to VerifyRecipient arrives as a command.
-            // v.Request is the IssueInvoice we are still answering.
-            RecipientVerified =>
-                ctx.Persist(new InvoiceIssued(v.Request.Total, v.Request.Recipient, ctx.UtcNow))
-                    .Schedule("reminder", TimeSpan.FromDays(30), new SendReminder())
-                    .Reply(v.Request, new InvoiceAccepted(ctx.EntityId)),
-            RecipientRejected r =>
-                ctx.Persist(new VerificationFailed(r.Reason))
-                    .Reply(v.Request, new InvoiceRejected(r.Reason)),
-            _ => NotHere(command, ctx),   // refused or ignored: it does not belong here
-        },
-        // ... Issued and Paid have the same shape.
-    };
+using InvoiceWork = Akka.Durable.Work<InvoiceState, InvoiceCommand, InvoiceEvent>;
+
+static InvoiceDecision Verify(IssueInvoice issue, InvoiceContext ctx) =>
+    ctx.Persist(new VerificationStarted(issue))
+        .Then(InvoiceWork.Call((IRecipientDirectory directory) =>
+                directory.LookupAsync(issue.Recipient, Durable.Token),
+            Retry.Once, with: issue, then: OnLookup, gaveUp: OnLookupFailed));
 ```
 
-Every state looks like this: see the [complete invoice](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/state-commands-events-and-replies.md#how-to-structure-a-decider).
-
-`VerifyRecipient` is the effect: a plain record, journaled in the same write as `VerificationStarted`. The definition puts the invoice together. Its `GaveUp` is the command `Decide` gets when the directory gives no answer:
-
-```csharp
-[AkkaSerializable(Manifest = "verify-recipient-v1")]
-public sealed record VerifyRecipient([property: AkkaField(0)] string Recipient) : IInvoiceProtocol;
-
-public static readonly EntityDefinition<InvoiceState, InvoiceCommand, InvoiceEvent> Definition =
-    new(new EntityTypeName("invoices"), _ => new Draft(), Decide, Evolve,
-        GaveUp: g => new RecipientRejected($"directory: {g.Reason}"));
-```
-
-The only impure code is the effect's handler, which Akka.Durable resolves from a fresh DI scope when the effect runs. The handler's second type argument says what kind of answer it produces, here a command that goes back through `Decide`:
-
-```csharp
-public sealed class VerifyRecipientHandler(IRecipientDirectory directory)
-    : IEffectHandler<VerifyRecipient, InvoiceCommand>
-{
-    public async Task<InvoiceCommand> HandleAsync(
-        VerifyRecipient effect,
-        EffectDelivery delivery,
-        CancellationToken ct) =>
-        await directory.LookupAsync(effect.Recipient, ct) switch
-        {
-            Known => new RecipientVerified(),
-            Unknown u => new RecipientRejected(u.Reason),
-        };
-}
-
-// at startup, next to the other services
-services.AddEffectHandler<VerifyRecipient, InvoiceCommand, VerifyRecipientHandler>();
-```
-
-The [state, command, event, and reply declarations](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/state-commands-events-and-replies.md) are in the guide. You write the domain functions and the handlers; Akka.Durable supplies the actor.
+The runtime resolves `IRecipientDirectory` from dependency injection. `OnLookup` matches the invoice state and the directory's reply. It can record that the invoice was issued or explain why the request failed. See the [invoice tutorial](docs/invoice-tutorial.md) for the next decision.
 
 The calling surface is small: `IEntityRef` sends commands, and `IDurableEntityRef` adds state reads:
 
@@ -128,30 +82,17 @@ await foreach (var snapshot in invoices.Get(id).WatchStateAsync(ct))
     await WriteStatusAsync(snapshot.State, snapshot.SequenceNr, ct);
 ```
 
-You get the current state first, then a snapshot after each write that holds events, once its `Run` effects have finished. Every snapshot carries the journal's sequence number as the version of the state, and a slow reader of the stream gets the newest one. This is a live, best-effort push held in memory: nothing is journaled, a state can be missed while the entity restarts or moves, and a reaction that must happen belongs in an effect. Workflow refs have the same two calls, and `WaitForOutcome` is built on the wait. See [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it).
+You get the current state first, then a snapshot after each write that holds events, after the entity applies the write. Every snapshot carries the journal's sequence number as the version of the state, and a slow reader of the stream gets the newest one. This is a live, best-effort push held in memory: nothing is journaled, a state can be missed while the entity restarts or moves, and a reaction that must happen belongs in recorded work. Workflow refs have the same two calls, and `WaitForOutcome` is built on the wait. See [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it).
 
 ## You do not need to build an outbox. Akka.Durable has one.
 
 ```csharp
-// In Decide:
-ctx.Persist(new PaymentRecorded(p.Amount))
-    .Execute(new PublishPayment(ctx.EntityId, p.Amount));
-
-services.AddEffectHandler<PublishPayment, PublishPaymentHandler>(
-    Retry.UntilAcknowledged(
-        TimeSpan.FromSeconds(1),
-        TimeSpan.FromMinutes(5)));
-
-public sealed class PublishPaymentHandler(IBus bus)
-    : IEffectHandler<PublishPayment>
-{
-    /* ... */
-}
+ctx.Persist(new InvoicePaid(payment))
+    .Then(InvoiceWork.Call((IBillingEvents events) =>
+        events.PublishAsync(payment, Durable.Delivery, Durable.Token)));
 ```
 
-`PublishPayment` is recorded in the same journal write as `PaymentRecorded`, and its handler runs at least once, after a crash too, until it returns without throwing; it can run more than once, so it must be safe to repeat.
-
-See [Effects](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/effects.md) for the other retry policies, and for `Execute` without a policy, which is attempted once and tells `Decide` how it ended. A workflow's work takes the same policies from the same registration: see [Workflows](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflows.md#retry-policies-on-work).
+The call and the event commit together. The library retries the call until it succeeds. Give the receiver the stable work ID in `Durable.Delivery.Id` so it can recognize retries. See [Work and continuations](docs/work-and-continuations.md).
 
 ## Feed a stream. Start a workflow per element.
 
@@ -196,7 +137,7 @@ The solution targets `net11.0` and enables preview C# features (C# 15 unions are
 
 | Package | Contents |
 |---|---|
-| `Aaron.Akka.Durable` | Entity definitions, decisions and effects, entity refs, the entity runtime, and Akka.Hosting integration. Everything is in the `Akka.Durable` namespace. |
+| `Aaron.Akka.Durable` | Entity definitions, decisions and work, entity refs, the entity runtime, and Akka.Hosting integration. Everything is in the `Akka.Durable` namespace. |
 | `Aaron.Akka.Durable.Streams` | Akka.Streams flows and sources over the refs: start workflows, ask entities, notify workflows, wait for a state, and watch it. In the `Akka.Durable.Streams` namespace. |
 | `Aaron.Akka.Durable.TestKit` | Test helpers built on Akka.Hosting.TestKit, in the `Akka.Durable.TestKit` namespace |
 
@@ -207,10 +148,13 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 | Page | What it covers |
 |---|---|
 | [State, commands, events, and replies](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/state-commands-events-and-replies.md) | How to declare an entity's state, commands, events and replies, and what a decision can do. |
-| [Effects](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/effects.md) | `Execute`, the normal way to do outside work, retry policies (the outbox), and the light forms `Run`, `Tell` and `Send`. |
-| [Effects with outcomes](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/effects-with-outcomes.md) | Effect handlers, answers and give-ups, for work whose result the entity decides on. |
-| [Talking to other entities](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/talking-to-other-entities.md) | `Send` and `Accepts`, for one entity that drives another. |
-| [Starting a workflow from an entity](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/starting-a-workflow-from-an-entity.md) | `Uses`, and `Start`, `Notify` and `Cancel` from a decision. |
+| [Invoice tutorial](docs/invoice-tutorial.md) | Issue an invoice and record a payment. |
+| [Work and continuations](docs/work-and-continuations.md) | Typed work, retry policies, continuations and pending work. |
+| [Calling services](docs/effects.md) | Record a service call with an entity's events. |
+| [Continuing from an outcome](docs/effects-with-outcomes.md) | Decide on the answer or give-up of a call. |
+| [Talking to other entities](docs/talking-to-other-entities.md) | Send a durable typed ask from a decision. |
+| [Starting a workflow from an entity](docs/starting-a-workflow-from-an-entity.md) | Deliver starts and signals from a decision. |
+| [Entity versioning](docs/entity-versioning.md) | Evolve journal data and check an old writer against a new reader. |
 | [Serialization](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/serialization.md) | What is serialized, and how to change stored types safely. |
 | [Hosting](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/hosting.md) | Local and sharded hosting, passivation and shard count. |
 | [Sending commands](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/sending-commands.md) | Entity refs, `Ask` and `Tell`, and entity IDs inside messages. |
@@ -221,6 +165,6 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 | [Streams](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/streams.md) | Akka.Streams stages for entities and workflows: `Start`, `Ask`, `Notify`, `Until` and `Watch`. Bounded, and a missed deadline is an answer. |
 | [Testing](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/testing.md) | Decisions as plain functions, and the hosted TestKit. |
 | [Observing what entities do](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/observing-what-entities-do.md) | A read-only observer for telemetry and an audit trail, and the event stream publisher. |
-| [Headers beside a command](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/headers-beside-a-command.md) | Opaque headers that travel beside a command, are stored with recorded effects, and are restored before an effect handler runs: a request id for an audit trail or a trace. |
+| [Headers beside a command](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/headers-beside-a-command.md) | Request and trace IDs that travel with commands and recorded work. |
 | [Audit trail sample](https://github.com/Aaronontheweb/Akka.Durable/tree/dev/samples/AuditTrail) | A small web application that records who did each thing across two entities and a timer, with no audit code in the entities. |
 | [Status and direction](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/status.md) | What works today and what is not done yet. |

@@ -8,10 +8,10 @@ namespace Akka.Durable.Tests.Hosting;
 /// <summary>
 /// Work that runs out of time gets no second attempt: the workflow receives the give-up fact.
 /// </summary>
-public sealed class WorkflowEffectTimeoutSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
+public sealed class WorkflowWorkTimeoutSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
 {
     protected override WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =>
-        Checkout.Definition with { Options = EntityOptions.Default with { EffectTimeout = TimeSpan.FromMilliseconds(300) } };
+        Checkout.Definition with { Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) } };
 
     [Fact]
     public async Task Work_that_takes_longer_than_the_effect_timeout_gives_up()
@@ -37,7 +37,7 @@ public sealed class WorkflowMissingHandlerSpecs(ITestOutputHelper output) : Chec
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
         services
             .AddSingleton<CheckoutServices>()
-            .AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>();
+            .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>();
 
     [Fact]
     public async Task Work_with_no_registered_handler_gives_up()

@@ -52,13 +52,13 @@ public sealed class TypedContractSpecs
             Task<CountIs> count = entity.Ask(new GetCount());
             Decision<CounterCommand, CounterEvent> replied = ctx.Persist(new Incremented(1)).Reply(new Increment(1), new Accepted());
             Handled<CounterCommand, CounterEvent> executed = ctx.None()
-                .Execute(new Compute(new IncrementViaService(1, false)))
+                .Then(Counter.Compute(new IncrementViaService(1, false)))
                 .Reply(new Increment(1), new Accepted());
             Handled<CounterCommand, CounterEvent> sent = ctx.Persist(new Incremented(1))
-                .Send<CounterCommand>(new EntityId("b"), new Increment(1))
+                .Then(Counter.Definition.At(new EntityId("b")).Ask(new Increment(1)))
                 .Schedule("tick", TimeSpan.FromSeconds(1), new Increment(1));
             Handled<CounterCommand, CounterEvent> ran = ctx.None()
-                .Run<Gate>((gate, ct) => gate.WaitAsync(ct))
+                .Then(Work<CounterState, CounterCommand, CounterEvent>.Call((Gate gate) => gate.WaitAsync(Durable.Token)))
                 .Reply(new GetCount(), new CountIs(0))
                 .Stop();
             Decision<CounterCommand, CounterEvent> explicitConversion = ctx.None().ToDecision();
@@ -79,67 +79,23 @@ public sealed class TypedContractSpecs
         "ctx.None().Reply(new Noop(), new Accepted());",
         "ctx.None().Reply(new Adjust(1), new Accepted());",
         "ctx.None().Schedule(\"tick\", TimeSpan.FromSeconds(1), new Adjust(1));",
-        "ctx.None().Send<CounterCommand>(new EntityId(\"b\"), new Adjust(1));",
-        "ctx.None().Run<Gate>((gate, ct) => gate.WaitAsync(ct), onSuccess: next => next);",
+        "ctx.None().Then(Counter.Definition.At(new EntityId(\"b\")).Ask(new Adjust(1)));",
         "ctx.Persist(new Added(1));",
-        // A give-up becomes one of the entity's own commands: not another entity's, and not any other value.
-        "var replaced = Counter.Definition with { GaveUp = gaveUp => new Adjust(1) };",
-        "var replaced = Counter.Definition with { GaveUp = gaveUp => gaveUp.Reason };",
-        "var defined = new EntityDefinition<CounterState, CounterCommand, CounterEvent>(Counter.TypeName, " +
-        "_ => new CounterState(0, false), Counter.Decide, Counter.Evolve, GaveUp: gaveUp => new Adjust(1));",
     ];
 
     [Theory]
     [MemberData(nameof(InvalidCalls))]
     public void Invalid_calls_fail_compilation(string body) => Assert.NotEmpty(Compile(body));
 
-    /// <summary>
-    /// An effect is a plain record: it implements nothing and knows nothing of the entity. What its give-up becomes is
-    /// the definition's <c>GaveUp</c> argument, a lambda that returns one case of the command union.
-    /// </summary>
-    [Fact]
-    public void Execute_takes_a_record_that_implements_nothing_and_GaveUp_takes_a_lambda_that_returns_a_union_case()
-    {
-        var errors = Diagnostics("""
-            using Akka.Durable;
-            using Akka.Durable.Tests.Fixtures;
-
-            public sealed record PlainEffect(string Name);
-
-            public static class Author
-            {
-                public static Handled<CounterCommand, CounterEvent> Issue(
-                    DecisionContext<CounterState, CounterCommand, CounterEvent> ctx) =>
-                    ctx.None().Execute(new PlainEffect("a"));
-
-                public static Decision<CounterCommand, CounterEvent> IssueWithAnEvent(
-                    DecisionContext<CounterState, CounterCommand, CounterEvent> ctx) =>
-                    ctx.Persist(new Incremented(1)).Execute(new PlainEffect("a")).Execute(new PlainEffect("b"));
-
-                public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Defined = new(
-                    Counter.TypeName, _ => new CounterState(0, false), Counter.Decide, Counter.Evolve,
-                    GaveUp: gaveUp => new EffectGaveUpNoted($"{gaveUp.What}:{gaveUp.Reason}"));
-
-                public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Replaced =
-                    Counter.Definition with { GaveUp = gaveUp => new Noop() };
-
-                public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> ByEffect =
-                    Counter.Definition with
-                    {
-                        GaveUp = gaveUp => gaveUp.Work switch
-                        {
-                            PlainEffect plain => new EffectGaveUpNoted(plain.Name),
-                            _ => new Noop(),
-                        },
-                    };
-
-                public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Without =
-                    Counter.Definition with { GaveUp = null };
-            }
-            """).Where(d => d.Severity == DiagnosticSeverity.Error).ToImmutableArray();
-
-        Assert.True(errors.IsEmpty, string.Join(Environment.NewLine, errors));
-    }
+    [Theory]
+    [InlineData("ctx.None().Execute(new object());", "CS1061")]
+    [InlineData("ctx.None().Run<Gate>((gate, ct) => gate.WaitAsync(ct));", "CS1061")]
+    [InlineData("ctx.None().Send(new EntityId(\"other\"), new Increment(1));", "CS1061")]
+    [InlineData("ctx.None().Tell(new EntityId(\"other\"), new Increment(1));", "CS1501")]
+    [InlineData("Counter.Definition.Uses(null);", "CS1061")]
+    [InlineData("var old = Counter.Definition with { GaveUp = notice => new Noop() };", "CS0117")]
+    public void Removed_entity_effect_members_are_not_callable(string body, string diagnosticId) =>
+        Assert.Contains(Compile(body), diagnostic => diagnostic.Id == diagnosticId);
 
     public static TheoryData<string, bool> StatusReaders => new()
     {
