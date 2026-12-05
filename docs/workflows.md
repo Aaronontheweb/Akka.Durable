@@ -153,7 +153,7 @@ The definition puts it together:
 ```csharp
 public static readonly WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =
     new(new WorkflowTypeName("checkouts"),
-        Start: _ => new Reserving(),
+        InitialState: _ => new Reserving(),
         Work,
         Decide,
         Cancel: request => new CancelRequested(request.Reason, request.By),
@@ -186,8 +186,8 @@ Sometimes work gets no answer. The workflow then receives the give-up fact: the 
 | The handler throws. | `Failed` |
 | No handler is registered for the effect. This is a deployment mistake: an error is logged that names the effect type, the `AddEffectHandler<...>` call to add and the workflow. `Error` says the same. | `Failed` |
 | The entity type that a `Send` is for is not hosted. | `Failed` |
-| The entity does not reply to a `Send` within `EntityOptions.EffectTimeout`. | `TimedOut` |
-| The handler does not answer within `EntityOptions.EffectTimeout` (30 seconds by default). | `TimedOut` |
+| The entity does not reply to a `Send` within `EntityOptions.WorkTimeout`. | `TimedOut` |
+| The handler does not answer within `EntityOptions.WorkTimeout` (30 seconds by default). | `TimedOut` |
 | The workflow restarted after it entered the state and before the answer arrived. | `Interrupted` |
 
 For `Interrupted`, the work may have run, may have run in part, or may not have run. Nothing runs again after the restart. The workflow receives the give-up fact for the work that had no answer.
@@ -199,7 +199,7 @@ The checkout sends every give-up fact to `NeedsAttention`. That state opens a su
 To set the time one attempt may take, pass options to the definition:
 
 ```csharp
-Checkout.Definition with { Options = EntityOptions.Default with { EffectTimeout = TimeSpan.FromSeconds(10) } }
+Checkout.Definition with { Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(10) } }
 ```
 
 ## Retry policies on work
@@ -237,7 +237,7 @@ What the library does with a policy:
 - **Each attempt after the first is journaled before it runs.** A restart does not reset the count.
 - **Between two attempts nothing is in flight.** A fact from outside, a cancel or a timer of the state is decided at once, not held.
 - **A move to another state ends the retries** of the work it leaves behind: a timer, a fact from outside or a cancel that moves the workflow on, or finishes it. A pending attempt never runs, and a late answer of that work, from any attempt, is dropped. `Decide` gets one answer or one give-up for each piece of work.
-- **After a restart**, an attempt that had no answer counts as an attempt. With a policy, the work is issued again when the next attempt is due: the attempt's start, plus `EffectTimeout`, plus the policy's wait. Without a policy, the workflow gets `Interrupted`, as before.
+- **After a restart**, an attempt that had no answer counts as an attempt. With a policy, the work is issued again when the next attempt is due: the attempt's start, plus `WorkTimeout`, plus the policy's wait. Without a policy, the workflow gets `Interrupted`, as before.
 - **When a limited policy runs out**, the workflow receives the give-up fact with `GaveUpReason.RetriesExhausted`. `WorkGaveUp.Attempts` says how many attempts were made, and `Error` holds the last failure. `Retry.UntilAcknowledged` never gives up.
 - **`Again` starts the count again.** It is a new entry, so it also has a new id.
 
@@ -330,7 +330,7 @@ public static WorkList<CampaignFact> Work(CampaignState state, WorkContext<Invoi
 - `ctx.All` gives a state several things at once: here a piece of work and a time limit for it.
 - When the workflow leaves a state, that state's timers are gone. There is nothing to cancel.
 
-Work and a wait are different. An `Execute` or a `Send` is work: it expects an answer within `EffectTimeout`, and it holds facts from outside while it has none. A timer is a wait: it can last months, it never gives up, and it holds nothing. A fact from outside that arrives while a workflow only waits is decided at once. A timer is decided when it is due and the workflow is at rest, with no work in flight. A timer that comes due while work is in flight is decided when the work settles, if the workflow is still in that state. A timer belongs to its state: once the workflow leaves the state, the timer never fires.
+Work and a wait are different. An `Execute` or a `Send` is work: it expects an answer within `WorkTimeout`, and it holds facts from outside while it has none. A timer is a wait: it can last months, it never gives up, and it holds nothing. A fact from outside that arrives while a workflow only waits is decided at once. A timer is decided when it is due and the workflow is at rest, with no work in flight. A timer that comes due while work is in flight is decided when the work settles, if the workflow is still in that state. A timer belongs to its state: once the workflow leaves the state, the timer never fires.
 
 ### The reminder
 
