@@ -8,10 +8,16 @@ The journal stores events and work records. A snapshot store holds snapshots and
 - **Register the serializer** next to the entity: `akka.WithCustomSerializer(InvoiceSerializer.CreateSerializerDetails)`.
 - **`WithDurableEntity` checks this at startup.** If `TState`, `TCommand` or `TEvent` would fall back to the default JSON serializer, the host fails to start and the error names the types. Akka.Durable registers its own serializer (id 22560) for the framework's messages.
 - **Recovery fails on an entry it can't read** rather than continuing with missing state. `EntityOptions.SkipUnrecognizedJournalEntries` lets an entity skip such entries, logging an error for each. An `IReadEventAdapter` on the journal can repair or drop them instead.
-- **Work is journaled.** An entity writes a request in the same batch as the decision's events. Bind serializers for its arguments, carried context, target command, signal or start input. The entity checks these values before writing the decision. The library stores the headers and retry policy with the request.
+- **Work is journaled.** An entity writes a request in the same batch as the decision's events. The framework handles common scalar arguments and carried context. Bind serializers for custom arguments and context, target commands, signals and start inputs. The entity checks these values before writing the decision. The library stores the headers and retry policy with the request.
 - **Work records count toward the sequence number.** The journal records work requests, later attempts and settlement. A snapshot holds the state and pending work. Use [Entity versioning](entity-versioning.md) when changing a stored request or continuation.
 - **Timers live in the reminder store.** A timer's command needs a serializer. The journal contains no timer records.
 - **Workflows keep their work in their state.** The workflow engine derives its work from that state. It records attempts as workflow events when work has a retry policy.
+
+## Values carried by work
+
+Call arguments and `with:` values can be `null`, strings, characters, booleans, fixed-width integers, `float`, `double`, `decimal`, `Guid`, `DateTime`, `DateTimeOffset` or `TimeSpan` without an application binding.
+
+For a custom value, use its existing Akka serializer. If it already has an Akka serialization schema as a nested value, give it a top-level manifest and add `[AkkaSerializerIncludes<YourValue>]` to your registered serializer. This binds the existing type without adding an interface or another record. Enums and other types outside the built-in list still need a serializer when they cross this boundary directly.
 
 ## Reading the journal
 
