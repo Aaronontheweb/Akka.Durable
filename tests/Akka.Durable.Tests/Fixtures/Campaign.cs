@@ -263,7 +263,7 @@ public static class CampaignHandlers
 {
     public static IServiceCollection AddCampaignHandlers(this IServiceCollection services) => services
         .AddSingleton<CampaignServices>()
-        .AddEffectHandler<SendReminder, CampaignFact, SendReminderHandler>()
-        .AddEffectHandler<NotifyCollections, CampaignFact, NotifyCollectionsHandler>()
-        .AddEffectHandler<CheckPayment, CampaignFact, CheckPaymentHandler>();
+        .AddWorkflowEffectHandler<SendReminder, CampaignFact, SendReminderHandler>()
+        .AddWorkflowEffectHandler<NotifyCollections, CampaignFact, NotifyCollectionsHandler>()
+        .AddWorkflowEffectHandler<CheckPayment, CampaignFact, CheckPaymentHandler>();
 }

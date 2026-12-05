@@ -18,32 +18,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             continuation.CommandType != typeof(TCommand) || continuation.EventType != typeof(TEvent)))
             throw new InvalidOperationException($"The work of [{EntityType.Value}] must use the entity's own state, command and event types.");
 
-        var options = new StoredWorkOptions(now, item.Policy.First, item.Policy.Max, item.Policy.Attempts ?? 0,
-            continuation.Context, WorkRuntime.RememberContinuation(continuation.Then),
-            WorkRuntime.RememberContinuation(continuation.GaveUp), WorkRuntime.RememberContinuation(continuation.Guard),
-            continuation.NotAfter, item.Description, headers, continuation.HasAnswer);
-
-        IStoredWork stored = item.Request switch
-        {
-            CallRequest request => new StoredCall(WorkRuntime.RememberOperation(request.Call),
-                [.. request.Call.Arguments.Select(ToStoredArgument)], options),
-            AskRequest request => new StoredAsk(request.Type.Value, request.Id.Value, request.Command,
-                request.ReplyType.ToString(), options),
-            SignalRequest request => new StoredSignal(request.Type.Value, request.Id.Value, request.Signal, options),
-            StartRequest request => new StoredStart(request.Type.Value, request.Id.Value, request.Input, options),
-            _ => throw new InvalidOperationException("Unknown durable work request."),
-        };
+        var stored = WorkRuntime.Store(item, now, headers);
         Validate(stored, recovering: false);
         return stored;
     }
-
-    private static StoredArgument ToStoredArgument(CallArgument argument) => argument.Kind switch
-    {
-        CallArgumentKind.Value => new StoredArgument((int)StoredArgumentKind.Value, argument.Value),
-        CallArgumentKind.Token => new StoredArgument((int)StoredArgumentKind.CancellationToken),
-        CallArgumentKind.Delivery => new StoredArgument((int)StoredArgumentKind.Delivery),
-        _ => throw new InvalidOperationException("Unknown service argument kind."),
-    };
 
     private void Validate(IStoredWork work, bool recovering)
     {
@@ -157,16 +135,15 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     }
 
     private void Track(IStoredWork work, long sequence) =>
-        _pending[sequence] = new PendingEffect(sequence, work, work.Options.IssuedAt,
-            StoredPolicy.Of(work.Options.Policy), 1, NextAttemptAt(work.Options.IssuedAt, work.Options.Policy, 1), work.Options.Headers);
+        _pending[sequence] = new PendingWork(sequence, work, 1, work.Options.IssuedAt);
 
     private void Track(WorkAttemptStarted attempt)
     {
-        if (_pending.TryGetValue(attempt.Id, out var pending) && pending.Effect is IStoredWork work)
-            _pending[attempt.Id] = pending with { Attempt = attempt.Attempt, NextAt = NextAttemptAt(attempt.At, work.Options.Policy, attempt.Attempt) };
+        if (_pending.TryGetValue(attempt.Id, out var pending))
+            _pending[attempt.Id] = pending with { Attempt = attempt.Attempt, StartedAt = attempt.At };
     }
 
-    private void StartWork(PendingEffect pending, IStoredWork work, IActorRef origin)
+    private void StartWork(PendingWork pending, IStoredWork work, IActorRef origin)
     {
         var guard = WorkRuntime.Continuation(work.Options.Guard);
         if (guard is not null && WorkRuntime.Invoke(guard, null,
@@ -182,7 +159,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             return;
         }
 
-        var delivery = new WorkDelivery(EffectIdText(pending.Sequence), pending.Attempt);
+        var delivery = new WorkDelivery(WorkIdText(pending.Sequence), pending.Attempt);
         var system = Context.System;
         ObserveWork(pending.Sequence, work, WorkStage.AttemptStarted, pending.Attempt);
         var scope = _services.CreateAsyncScope();
@@ -220,7 +197,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
     }
 
-    private void FinishWork(PendingEffect pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
+    private void FinishWork(PendingWork pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
     {
         var method = WorkRuntime.Continuation(stage == WorkStage.Acknowledged ? work.Options.Then : work.Options.GaveUp);
         Decision<TCommand, TEvent> decision = method is null ? Decisions.Ignore() :
@@ -249,11 +226,14 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             [new WorkSettled(pending.Sequence, (int)stage)], then);
     }
 
-    private void RetryWork(PendingEffect pending, IStoredWork work, IActorRef origin, Exception? failure)
+    private void RetryWork(PendingWork pending, IStoredWork work, IActorRef origin, Exception? failure)
     {
         var policy = work.Options.Policy;
         if (!policy.Allows(pending.Attempt + 1))
         {
+            if (failure is not null)
+                _log.Warning(failure, "Work {0} ({1}) gave up after {2} attempts.", work.Operation,
+                    WorkIdText(pending.Sequence), pending.Attempt);
             FinishWork(pending, work, WorkStage.GaveUp, answer: null, origin);
             return;
         }
@@ -262,12 +242,12 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         var after = now + policy.WaitAfter(pending.Attempt);
         if (work.Options.NotAfter is { } deadline && deadline < after)
             after = deadline;
-        if (now - pending.IssuedAt >= _options.FirstWorkAlertAfter &&
+        if (now - work.Options.IssuedAt >= _options.FirstWorkAlertAfter &&
             (!_workAlerts.TryGetValue(pending.Sequence, out var previous) || now - previous >= _options.WorkAlertInterval))
         {
             _workAlerts[pending.Sequence] = now;
             _log.Warning(failure, "Work {0} ({1}) is still failing after {2}. {3}",
-                work.Operation, EffectIdText(pending.Sequence), now - pending.IssuedAt, work.Options.Description ?? "");
+                work.Operation, WorkIdText(pending.Sequence), now - work.Options.IssuedAt, work.Options.Description ?? "");
             ObserveWork(pending.Sequence, work, WorkStage.StillFailing, pending.Attempt);
         }
 
@@ -282,7 +262,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             }
             catch (Exception error) when (!_lifetime.IsCancellationRequested)
             {
-                _log.Error(error, "Could not store the retry reminder for work {0} ({1}).", work.Operation, EffectIdText(pending.Sequence));
+                _log.Error(error, "Could not store the retry reminder for work {0} ({1}).", work.Operation, WorkIdText(pending.Sequence));
                 if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
                     origin.Tell(new Status.Failure(error), Self);
             }
@@ -293,7 +273,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     private void ObserveWork(long sequence, IStoredWork work, WorkStage stage, int attempt)
     {
         if (_observers.Length == 0) return;
-        var observed = new WorkObserved(EntityType, _entityId, EffectIdText(sequence), work, stage, attempt,
+        var observed = new WorkObserved(EntityType, _entityId, WorkIdText(sequence), work, stage, attempt,
             _timeProvider.Now, work.Options.Headers ?? ImmutableDictionary<string, string>.Empty);
         foreach (var observer in _observers)
         {

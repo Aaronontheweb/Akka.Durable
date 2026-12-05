@@ -55,7 +55,7 @@ public class CounterDeciderSpecs
         Scenario()
             .When(new IncrementAndRecord(1))
             .ThenPersisted(new Incremented(1))
-            .ThenEffects(typeof(RunEffect), typeof(ReplyEffect));
+            .ThenEffects(typeof(WorkEffect));
     }
 
     [Fact]
@@ -76,7 +76,7 @@ public class CounterDeciderSpecs
         Scenario()
             .When(request)
             .ThenPersisted(new ServiceIncrementStarted(request))
-            .ThenExecuted(new Compute(request))
+            .Call<IComputeService>(service => service.Compute(request, Durable.Delivery, Durable.Token))
             .ThenState(s => Assert.Equal(request, s.Pending));
     }
 
@@ -87,7 +87,7 @@ public class CounterDeciderSpecs
 
         Scenario()
             .Given(new ServiceIncrementStarted(request))
-            .When(new Computed(request, 4))
+            .WhenAnswered(Counter.Compute(request), 4)
             .ThenPersisted(new ServiceIncrementFinished(4))
             .ThenReplied(request, new Accepted())
             .ThenState(s =>
@@ -101,7 +101,7 @@ public class CounterDeciderSpecs
     public void Outcome_of_a_request_that_is_no_longer_pending_is_ignored()
     {
         Scenario()
-            .When(new Computed(new IncrementViaService(2, Wait: false), 4))
+            .WhenAnswered(Counter.Compute(new IncrementViaService(2, Wait: false)), 4)
             .ThenIgnored();
     }
 
@@ -112,8 +112,8 @@ public class CounterDeciderSpecs
 
         Scenario()
             .Given(new Incremented(1), new ServiceIncrementStarted(request))
-            .WhenGaveUp(new Compute(request), GaveUpReason.Interrupted)
-            .ThenPersisted(new GaveUpNoted("compute:Interrupted", EndsServiceIncrement: true))
+            .WhenWorkGaveUp(Counter.Compute(request))
+            .ThenPersisted(new GaveUpNoted("compute:gave up", EndsServiceIncrement: true))
             .ThenReplied(request, new Accepted())
             .ThenState(s =>
             {
@@ -143,14 +143,14 @@ public class CounterDeciderSpecs
     }
 
     [Fact]
-    public void Execute_and_Ask_compare_by_their_data()
+    public void Call_and_Ask_can_be_asserted_by_their_data()
     {
         var target = Counter.Definition.At(new EntityId("other"));
         var handled = Decisions.None<CounterCommand, CounterEvent>()
-            .Execute(new Compute(new IncrementViaService(3, Wait: false)))
+            .Then(Counter.Compute(new IncrementViaService(3, Wait: false)))
             .Then(target.Ask(new Increment(1)));
 
-        Assert.Equal(new ExecuteEffect(new Compute(new IncrementViaService(3, Wait: false))), handled.Effects[0].Value);
+        Assert.IsType<WorkEffect>(handled.Effects[0].Value);
         Assert.Equal(new WorkEffect(target.Ask(new Increment(1))), handled.Effects[1].Value);
     }
 }

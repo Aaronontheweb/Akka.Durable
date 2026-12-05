@@ -24,7 +24,7 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
         if (method is null)
             throw new Xunit.Sdk.XunitException($"The work has no {(isAnswer ? "answer" : "give-up")} continuation.");
         var decision = WorkRuntime.Continue(method, state, continuations.Context, context, isAnswer && continuations.HasAnswer, answer);
-        return new DeciderOutcome<TState, TCommand, TEvent>(definition, state, EnsureDeclared(decision));
+        return new DeciderOutcome<TState, TCommand, TEvent>(definition, state, decision);
     }
 }
 

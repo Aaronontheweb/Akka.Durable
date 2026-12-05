@@ -15,14 +15,14 @@ namespace Akka.Durable;
 /// <para>Register it with <see cref="DurableHeaderExtensions.AddDurableHeaderPropagator{TPropagator}"/>. It is a
 /// singleton. Call that again to add more: each one is called, in the order they were registered, and their headers
 /// are merged. When two add the same key, the one registered later wins.</para>
-/// <para>The library carries the headers beside a command, and stores them with each recorded effect (<c>Execute</c>)
-/// the command's decision issues. <c>Decide</c>, <c>Evolve</c> and effect handlers never see them. A timer does not
+/// <para>The library carries the headers beside a command, and stores them with each work request
+/// the command's decision issues. A timer does not
 /// carry the headers of the command that set it, and a reply and a state read carry none: a timer is a starting point of
 /// its own, and <see cref="InjectForTimer"/> lets you mark it. See the guide page "Headers beside a command".</para>
 /// <para>Headers are stored in the journal. Keep them small and stable: ids. Do not put secrets, tokens, large values
 /// or personal data in them.</para>
-/// <para>A propagator that throws is logged at Warning level and skipped for that call. It never fails a send or an
-/// effect. One instance serves many threads at the same time, so it must be safe to call from many threads.</para>
+/// <para>A propagator that throws is logged at Warning level and skipped for that call. It never fails a send or a
+/// work attempt. One instance serves many threads at the same time, so it must be safe to call from many threads.</para>
 /// </remarks>
 public interface IHeaderPropagator
 {
@@ -35,9 +35,9 @@ public interface IHeaderPropagator
     void Inject(IDictionary<string, string> headers);
 
     /// <summary>
-    /// The library is about to run your code on behalf of a command that carried headers, which today is an effect
-    /// handler. Put the headers where your code reads them: an <see cref="AsyncLocal{T}"/> is typical. The headers
-    /// then reach everything the handler calls, and a command it sends picks them up again through
+    /// The library is about to run work on behalf of a command that carried headers. Use an
+    /// <see cref="AsyncLocal{T}"/> to make the headers available to the work and anything it calls. Commands it sends
+    /// pick them up again through
     /// <see cref="Inject"/>.
     /// </summary>
     /// <param name="headers">The headers the command carried.</param>

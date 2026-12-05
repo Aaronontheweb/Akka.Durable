@@ -13,17 +13,17 @@ using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-/// <summary>One smoke spec for each behaviour of a recorded <c>Execute</c> in a hosted entity.</summary>
+/// <summary>Typed service calls in a hosted entity.</summary>
 public sealed class RecordedExecuteSmokeSpecs(ITestOutputHelper output) : CounterHostingSpec(output)
 {
     protected override ShardedHosting? Sharding => null;
 
     [Fact]
-    public async Task A_handler_with_no_answer_is_acknowledged_and_gets_the_effects_id()
+    public async Task A_call_without_a_result_is_acknowledged_and_receives_its_work_id()
     {
         await CounterRef("a1").Ask(new Announce("hello"), AskCancellation());
 
-        await AwaitAssertAsync(async () => Assert.Empty(await PendingEffects<CounterCommand>("a1")),
+        await AwaitAssertAsync(async () => Assert.Empty(await PendingWork<CounterCommand>("a1")),
             cancellationToken: TestCancellation);
         var entry = Assert.Single(Recorder.Entries, e => e.StartsWith("announce:", StringComparison.Ordinal));
         Assert.StartsWith("announce:hello:counter/a1/", entry);
@@ -31,137 +31,17 @@ public sealed class RecordedExecuteSmokeSpecs(ITestOutputHelper output) : Counte
     }
 
     [Fact]
-    public async Task A_handler_that_throws_gives_up_as_failed_and_Decide_gets_the_give_up()
+    public async Task A_call_that_throws_settles_through_its_named_give_up_continuation()
     {
         await CounterRef("f1").Ask(new ExplodeLater(), AskCancellation());
 
         await AwaitAssertAsync(async () =>
-            Assert.Equal("explode:Failed", (await DurableCounterRef("f1").GetStateAsync(AskCancellation())).State.LastGaveUp),
+            Assert.Equal("explode:gave up", (await DurableCounterRef("f1").GetStateAsync(AskCancellation())).State.LastGaveUp),
             cancellationToken: TestCancellation);
-        Assert.Empty(await PendingEffects<CounterCommand>("f1"));
+        Assert.Empty(await PendingWork<CounterCommand>("f1"));
     }
 }
 
-/// <summary>
-/// The effects of an entity that are not set up right are refused: at host start when the registration shows the
-/// entity type, and at the first <c>Execute</c>, before the write, when it does not.
-/// </summary>
-public sealed class EffectRouteStartupSpecs
-{
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(15);
-
-    /// <summary>An effect of the counter with no serializer: it carries no [AkkaSerializable].</summary>
-    public sealed record PlainEffect(int Value);
-
-    /// <summary>The ids of the deliveries <see cref="PlainEffectHandler"/> got, from every spec.</summary>
-    private static readonly ConcurrentQueue<string> PlainEffectDeliveries = new();
-
-    public sealed class PlainEffectHandler : IEffectHandler<PlainEffect>
-    {
-        public Task HandleAsync(PlainEffect effect, EffectDelivery delivery, CancellationToken cancellationToken)
-        {
-            PlainEffectDeliveries.Enqueue(delivery.Id.Value);
-            return Task.CompletedTask;
-        }
-    }
-
-    /// <summary>The counter, where <see cref="NoHandler"/> writes one increment and issues a <see cref="PlainEffect"/>.</summary>
-    private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> IssuesPlainEffect =
-        Counter.Definition with
-        {
-            Decide = (state, command, ctx) => command.Value is NoHandler
-                ? ctx.Persist(new Incremented(1)).Execute(new PlainEffect(1))
-                : Counter.Decide(state, command, ctx),
-        };
-
-    /// <summary>Completes with the text of the first error logged that names <see cref="PlainEffect"/>.</summary>
-    private sealed class ErrorSink : ReceiveActor
-    {
-        public ErrorSink(TaskCompletionSource<string> found) =>
-            Receive<Error>(e =>
-            {
-                var text = $"{e.Message} {e.Cause}";
-                if (text.Contains(nameof(PlainEffect), StringComparison.Ordinal)) found.TrySetResult(text);
-            });
-    }
-
-    /// <summary>A handler for a counter effect that answers with another entity's command.</summary>
-    public sealed class ComputeForRailway : IEffectHandler<Compute, RailwayCommand>
-    {
-        public Task<RailwayCommand> HandleAsync(Compute effect, EffectDelivery delivery, CancellationToken cancellationToken) =>
-            Task.FromResult<RailwayCommand>(new Adjust(1));
-    }
-
-    private static CancellationToken AskCancellation()
-    {
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        cts.CancelAfter(Patience);
-        return cts.Token;
-    }
-
-    [Fact]
-    public async Task A_no_answer_effect_without_a_serializer_is_refused_at_its_first_Execute_before_the_write_naming_it_and_its_handler()
-    {
-        // The registration of a handler with no answer does not say which entity type issues its effect, so the host
-        // starts. The counter that issues it is refused.
-        using var host = new HostBuilder()
-            .ConfigureServices(services =>
-            {
-                services.AddDurableEntities();
-                services.AddEffectHandler<PlainEffect, PlainEffectHandler>();
-                services.AddAkka("effect-routes", builder => builder
-                    .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
-                    .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
-                    .WithDurableEntity(IssuesPlainEffect));
-            })
-            .Build();
-
-        await host.StartAsync(Ct);
-        try
-        {
-            var counter = host.Services.GetRequiredService<IDurableEntityRefs<CounterCommand, CounterState, CounterEvent>>()
-                .Get(new EntityId("plain-1"));
-            await counter.Ask(new Increment(1), AskCancellation()); // the entity runs
-            var before = await counter.GetStateAsync(AskCancellation());
-
-            var system = host.Services.GetRequiredService<ActorSystem>();
-            var found = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            system.EventStream.Subscribe(system.ActorOf(Props.Create(() => new ErrorSink(found))), typeof(Error));
-
-            counter.Tell(new NoHandler()); // one increment and the effect PlainEffect
-
-            var refusal = await found.Task.WaitAsync(Patience, Ct);
-            Assert.Contains("[counter]", refusal);
-            Assert.Contains("the effect PlainEffect, handled by PlainEffectHandler", refusal);
-            Assert.Contains("make it implement ICounterProtocol", refusal);
-
-            // Refused before the write: the increment of that decision was not stored, and the effect was not run.
-            var after = await counter.GetStateAsync(AskCancellation());
-            Assert.Equal(before.SequenceNr, after.SequenceNr);
-            Assert.Equal(before.State, after.State);
-            Assert.DoesNotContain(PlainEffectDeliveries, id => id.StartsWith("counter/plain-1/", StringComparison.Ordinal));
-        }
-        finally
-        {
-            await host.StopAsync(Ct);
-        }
-    }
-
-    [Fact]
-    public void A_second_handler_for_one_effect_type_is_refused()
-    {
-        var services = new ServiceCollection().AddEffectHandler<Compute, CounterCommand, ComputeHandler>();
-
-        var ex = Assert.Throws<InvalidOperationException>(() =>
-            services.AddEffectHandler<Compute, RailwayCommand, ComputeForRailway>());
-
-        Assert.Contains("Two effect handlers are registered for the effect Compute", ex.Message);
-    }
-}
-
-/// <summary>A workflow's work gets an id made of the workflow's address, the entry and the position.</summary>
 public sealed class WorkflowEffectDeliverySpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
 {
     [Fact]
@@ -200,7 +80,7 @@ public sealed class RecordedExecuteSqlSpecs : IDisposable
             .ConfigureServices(services =>
             {
                 services.AddDurableEntities();
-                services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterHandlers();
+                services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterServices();
                 services.AddAkka("recorded-execute-sql", builder => builder
                     .WithSqlPersistence(connectionString: $"Data Source={_databasePath}", providerName: ProviderName.SQLiteMS)
                     .WithLocalReminders(reminders => reminders.WithResolver(system => new DurableEntityReminderResolver(system)))
@@ -240,7 +120,7 @@ public sealed class RecordedExecuteSqlSpecs : IDisposable
         using var reader = await StartHost(definition);
         var state = (await CounterRef(reader).GetStateAsync(AskTimeout())).State;
 
-        Assert.Equal(new CounterState(1, false, Pending: null, LastGaveUp: "compute:Interrupted"), state);
+        Assert.Equal(new CounterState(1, false, Pending: null, LastGaveUp: "compute:gave up"), state);
         Assert.DoesNotContain("compute:2", reader.Services.GetRequiredService<EffectRecorder>().Entries);
         await reader.StopAsync(Ct);
     }

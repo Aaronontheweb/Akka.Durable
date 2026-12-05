@@ -100,7 +100,7 @@ public sealed class WorkflowAlpha4DataSpecs
         w.WriteRaw(Date(enteredAt));
     });
 
-    /// <summary>The snapshot of an entity: the state in a <c>WfState</c>, and no pending effects.</summary>
+    /// <summary>The snapshot of an entity: the state in a <c>WfState</c>, and no pending entity work.</summary>
     private static byte[] SnapshotOf(byte[] running) => Bytes((ref MessagePackWriter w) =>
     {
         w.WriteMapHeader(2);
@@ -146,7 +146,7 @@ public sealed class WorkflowAlpha4DataSpecs
             await one.StopAsync(Ct);
         }
 
-        // What alpha.4 would have written in its place, and the events below it gone.
+        // The current snapshot envelope carries the alpha.4 workflow state. Remove the events below it.
         var issuedAt = DateTimeOffset.UtcNow;
         var old = SnapshotOf(OldRunningCharging(issuedAt));
         Assert.Equal(1, rig.Execute("UPDATE snapshot SET snapshot = @bytes WHERE persistence_id = @id AND sequence_number = 2",
@@ -159,7 +159,7 @@ public sealed class WorkflowAlpha4DataSpecs
         using var two = await rig.StartAsync(second);
 
         // Read on its own: the fields that the bytes do not have are empty.
-        var snapshot = Assert.IsType<EntitySnapshot>(Read(two, old, "durable-entity-snapshot-v1"));
+        var snapshot = Assert.IsType<EntitySnapshot>(Read(two, old, "durable-entity-work-snapshot-v1"));
         var read = Assert.IsType<WfRunning>(Assert.IsType<WfState>(snapshot.State).Value);
         Assert.Empty(WorkAttempts.Of(read.Attempts));
         Assert.Null(read.Delayed);

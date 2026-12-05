@@ -98,7 +98,7 @@ public sealed record CancelRequest(string Reason, string By);
 /// <para>Work is issued once. When a piece of work gets no answer, because its handler failed, ran out of
 /// time, or the workflow restarted in the middle, the library does not issue it again. It sends the fact
 /// that <paramref name="GaveUp"/> names and the table decides.</para>
-/// <para>Work whose handler was registered with a retry policy (<c>AddEffectHandler&lt;…&gt;(Retry.Backoff(…))</c>) is
+/// <para>Work whose handler was registered with a retry policy (<c>AddWorkflowEffectHandler&lt;…&gt;(Retry.Backoff(…))</c>) is
 /// attempted again after a failure, a time-out or a restart, on the policy's schedule. Each attempt after the first is
 /// journaled before it runs, and the wait is a date in the workflow's reminder. Between two attempts nothing is in
 /// flight. A move to another state ends the retries. When a limited policy runs out, the workflow receives the give-up
@@ -417,6 +417,23 @@ public readonly union Transition<TState, TOutcome>(
     StayTransition,
     AgainTransition,
     UnexpectedTransition);
+
+/// <summary>
+/// No effect handler is registered for an effect. A deployment mistake, not a failure of the handler, so the logging
+/// site tells it apart by type and says it loudly.
+/// </summary>
+/// <param name="effectType">The effect's type.</param>
+/// <param name="outcomeType">The answer the caller expects: the entity's command type, or the workflow's fact type.</param>
+internal sealed class MissingEffectHandlerException(Type effectType, Type outcomeType) : InvalidOperationException(
+    $"No effect handler is registered for {effectType.Name}. Register one at startup with " +
+    $"services.{Registration(effectType, outcomeType)}.")
+{
+    internal string EffectType { get; } = effectType.Name;
+    internal string HandlerInterface { get; } = Registration(effectType, outcomeType);
+
+    private static string Registration(Type effect, Type outcome) =>
+        $"AddWorkflowEffectHandler<{effect.Name}, {outcome.Name}, YourHandler>()";
+}
 
 internal static class WorkHandlers
 {

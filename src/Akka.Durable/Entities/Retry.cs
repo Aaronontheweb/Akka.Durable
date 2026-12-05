@@ -2,7 +2,7 @@ namespace Akka.Durable;
 
 /// <summary>
 /// How often the library runs an effect's handler again until one attempt is acknowledged. Build one with
-/// <see cref="Retry"/> and give it to <c>AddEffectHandler</c>.
+/// <see cref="Retry"/> and pass it to a work request or workflow handler registration.
 /// </summary>
 /// <remarks>
 /// <para>Registering a handler with a policy says that the handler is safe to repeat: an attempt can do its work and
@@ -53,7 +53,7 @@ public sealed record UnboundedRetry : RetryPolicy
     internal UnboundedRetry(TimeSpan first, TimeSpan max) : base(first, max, attempts: null) { }
 }
 
-/// <summary>Builds the retry policies for <c>AddEffectHandler</c>.</summary>
+/// <summary>Builds retry policies for work and workflow handlers.</summary>
 /// <remarks>
 /// There are no defaults without numbers, no jitter and no filter on exceptions. A value that is not valid throws
 /// <see cref="ArgumentOutOfRangeException"/> where the handler is registered, which is at startup.

@@ -21,8 +21,7 @@ public abstract class BumpWorkflowKit(ITestOutputHelper output) : DurableEntityT
     protected virtual WorkflowDefinition<BumpInput, Sending, BumpFact, Ended> Definition => Bump.Definition;
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) => services
-        .AddSingleton<Calculator>().AddSingleton<EffectRecorder>().AddScoped<ScopedCalculator>()
-        .AddEffectHandler<Calculate, RailwayCommand, CalculateHandler>();
+        .AddSingleton<Calculator>().AddSingleton<EffectRecorder>().AddScoped<ScopedCalculator>();
 
     protected sealed override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {

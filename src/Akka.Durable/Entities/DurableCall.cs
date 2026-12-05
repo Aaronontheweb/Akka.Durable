@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
@@ -39,7 +40,7 @@ internal enum CallArgumentKind
     Delivery,
 }
 
-internal sealed record CallArgument(CallArgumentKind Kind, object? Value = null);
+internal readonly record struct CallArgument(CallArgumentKind Kind, object? Value = null);
 
 internal sealed class ServiceCall(
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type serviceType,
@@ -47,6 +48,8 @@ internal sealed class ServiceCall(
     string operation,
     ImmutableArray<CallArgument> arguments)
 {
+    private static readonly ConcurrentDictionary<(Type Service, MethodInfo Method), string> Operations = new();
+
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)]
     public Type ServiceType { get; } = serviceType;
 
@@ -62,12 +65,21 @@ internal sealed class ServiceCall(
         Expression body = expression.Body;
         if (body is UnaryExpression { NodeType: ExpressionType.Convert } conversion)
             body = conversion.Operand;
-        if (body is not MethodCallExpression call || call.Object != expression.Parameters[0] ||
-            !call.Method.IsPublic || call.Method.IsGenericMethod || call.Method.GetParameters().Any(p => p.ParameterType.IsByRef))
+        if (body is not MethodCallExpression call || call.Object != expression.Parameters[0])
             throw new ArgumentException("Use a direct call to a public, non-generic service method in Work.Call.", nameof(expression));
 
-        var arguments = call.Arguments.Select(CaptureArgument).ToImmutableArray();
-        return new ServiceCall(service, call.Method, WorkNames.Operation(service, call.Method), arguments);
+        var operation = Operations.GetOrAdd((service, call.Method), static key =>
+        {
+            if (!key.Method.IsPublic || key.Method.IsGenericMethod || key.Method.GetParameters().Any(p => p.ParameterType.IsByRef))
+                throw new ArgumentException("Use a direct call to a public, non-generic service method in Work.Call.", "expression");
+            return WorkNames.Operation(key.Service, key.Method);
+        });
+
+        var expressions = call.Arguments;
+        var arguments = ImmutableArray.CreateBuilder<CallArgument>(expressions.Count);
+        foreach (var argument in expressions)
+            arguments.Add(CaptureArgument(argument));
+        return new ServiceCall(service, call.Method, operation, arguments.MoveToImmutable());
     }
 
     private static CallArgument CaptureArgument(Expression expression)
@@ -145,7 +157,7 @@ internal static class WorkNames
             return;
         var method = continuation.Method;
         if (!method.IsStatic || method.IsGenericMethod || method.Name.Contains('<') || method.DeclaringType is null ||
-            continuation.GetInvocationList().Length != 1)
+            !continuation.HasSingleTarget)
             throw new ArgumentException($"Use a named static method for {parameter}: {method.Name} cannot be stored.", parameter);
     }
 }

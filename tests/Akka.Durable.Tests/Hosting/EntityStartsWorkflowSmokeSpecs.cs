@@ -49,11 +49,6 @@ public sealed class EntityStartsWorkflowSmokeSpecs(ITestOutputHelper output) : D
     private IWorkflowRef<Invoice, CampaignState, CampaignFact, CampaignOutcome> CampaignOf(string bill) =>
         WorkflowRef<Invoice, CampaignState, CampaignFact, CampaignOutcome>(Billing.CampaignOf(new EntityId(bill)).Value);
 
-    private async Task AwaitAnswers(string bill, params string[] expected) =>
-        await AwaitAssertAsync(async () =>
-            Assert.Equal(expected, (await BillRef(bill).GetStateAsync(AskCancellation())).State.Answers),
-            TimeSpan.FromSeconds(10), cancellationToken: TestCancellation);
-
     [Fact]
     public async Task A_start_reaches_the_workflow()
     {
@@ -84,21 +79,16 @@ public sealed class EntityStartsWorkflowSmokeSpecs(ITestOutputHelper output) : D
     }
 
     [Fact]
-    public async Task Notify_and_cancel_answers_arrive_as_commands()
+    public async Task Cancellation_is_delivered_as_a_workflow_signal()
     {
         var bill = BillRef("b3");
-
         await bill.Ask(new IssueBill(FarAway), AskCancellation());
-        await AwaitAssertAsync(async () =>
-            Assert.IsType<WorkflowRunning<CampaignState>>((await CampaignOf("b3").GetStateAsync(AskCancellation())).State.Value),
-            TimeSpan.FromSeconds(10), cancellationToken: TestCancellation);
-
+        await CampaignOf("b3").WaitForStateAsync(s => s is WorkflowRunning<CampaignState>, AskCancellation());
         await bill.Ask(new StopCampaign("written off"), AskCancellation());
-        await AwaitAnswers("b3", "Delivered");
-
-        // The cancel finished the campaign, so the payment finds it closed.
-        await bill.Ask(new PayBill(), AskCancellation());
-        await AwaitAnswers("b3", "Delivered", "AlreadyFinished`1");
+        var outcome = await CampaignOf("b3").WaitForOutcome(AskCancellation());
+        Assert.IsType<CampaignStopped>(outcome.Value);
+        await AwaitAssertAsync(async () => Assert.Empty(await bill.GetPendingWorkAsync(AskCancellation())),
+            cancellationToken: TestCancellation);
     }
 }
 
@@ -106,7 +96,7 @@ public sealed class EntityStartsWorkflowSmokeSpecs(ITestOutputHelper output) : D
 public sealed class EntityUsesUnhostedWorkflowSmokeSpecs
 {
     [Fact]
-    public async Task The_host_fails_to_start_and_names_the_entity_the_workflow_and_WithDurableWorkflow()
+    public async Task The_first_start_names_the_missing_workflow_before_a_positive_reply()
     {
         using var host = new HostBuilder()
             .ConfigureServices(services =>
@@ -119,13 +109,16 @@ public sealed class EntityUsesUnhostedWorkflowSmokeSpecs
             })
             .Build();
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync(TestContext.Current.CancellationToken));
-
-        var message = ex.ToString();
-        Assert.Contains("[billing]", message);
-        Assert.Contains("[campaigns]", message);
-        Assert.Contains("WithDurableWorkflow(", message);
-
-        await host.StopAsync(TestContext.Current.CancellationToken);
+        var ct = TestContext.Current.CancellationToken;
+        await host.StartAsync(ct);
+        var bill = host.Services.GetRequiredService<IDurableEntityRefs<BillingCommand, BillingState, BillingEvent>>()
+            .Get(new EntityId("missing-workflow"));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            bill.Ask(new IssueBill(DateTimeOffset.UtcNow.AddDays(1)), ct));
+        Assert.Contains("campaigns", ex.Message);
+        Assert.Contains("WithDurableWorkflow", ex.Message);
+        Assert.False((await bill.GetStateAsync(ct)).State.Issued);
+        Assert.Empty(await bill.GetPendingWorkAsync(ct));
+        await host.StopAsync(ct);
     }
 }

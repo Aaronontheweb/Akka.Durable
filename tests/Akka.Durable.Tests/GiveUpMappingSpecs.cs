@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
@@ -26,20 +27,20 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
     protected BellWorld World { get; } = new();
 
     protected override void ConfigureServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddBell(World);
+        services.AddSingleton(World).AddScoped<BellService>();
 
-    // An Execute stores the wake reminder before its write.
+    private readonly ConcurrentDictionary<string, IActorRef> _spawned = new();
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
         builder.WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
-            .WithResolver(system => new DirectEntityReminderResolver(system)));
+            .WithResolver(_ => new SpawnedEntityResolver(_spawned)));
     }
 
     /// <summary>The definition the entity runs with.</summary>
     protected virtual EntityDefinition<BellState, BellCommand, BellEvent> Definition(EntityOptions? options) =>
-        Bell.Definition(World, options);
+        Bell.Definition with { Options = options };
 
     protected IActorRef Spawn(string id, EntityOptions? options = null)
     {
@@ -47,7 +48,7 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
         var definition = Definition(options);
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return Sys.ActorOf(Props.Create(() =>
+        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
             new EntityActor<BellState, BellCommand, BellEvent>(entityId, definition, services, time)));
     }
 
@@ -63,10 +64,10 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
 
     protected async Task<string[]> LogOf(IActorRef entity) => [.. (await SnapshotOf(entity)).State.Log];
 
-    protected async Task<object[]> PendingOf(IActorRef entity)
+    protected async Task<PendingWorkGroup[]> PendingOf(IActorRef entity)
     {
-        entity.Tell(GetPendingEffects.Instance, TestActor);
-        return [.. (await ExpectMsgAsync<PendingEffectsReply>(cancellationToken: Ct)).Effects];
+        entity.Tell(GetPendingWork.Instance, TestActor);
+        return [.. (await ExpectMsgAsync<PendingWorkReply>(cancellationToken: Ct)).Groups];
     }
 
     protected Task AwaitLog(IActorRef entity, Func<string[], bool> done) =>
@@ -101,32 +102,14 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
 {
     private static EntityOptions ShortTimeout => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
-    /// <summary>
-    /// The function was called once, with the issued effect by value, and Decide received the command it returned and
-    /// no other give-up.
-    /// </summary>
-    private WorkGaveUp AssertGaveUpOnce(object effect, GaveUpReason reason, int attempts)
-    {
-        var notice = Assert.Single(World.Notices);
-        Assert.Equal(effect, notice.Work);
-        Assert.Equal(reason, notice.Reason);
-        Assert.Equal(attempts, notice.Attempts);
-
-        var returned = Assert.Single(World.Mapped).Value;
-        Assert.Equal(new EffectFailed(effect, reason, attempts), returned);
-        var decided = Assert.Single(World.Decided, command => command.Value is EffectFailed).Value;
-        Assert.Equal(returned, decided);
-        return notice;
-    }
-
     [Theory]
-    [InlineData("throw", GaveUpReason.Failed)]
-    [InlineData("nothing", GaveUpReason.Failed)] // an answer that is the empty union is no answer
-    [InlineData("hang", GaveUpReason.TimedOut)] // past EntityOptions.WorkTimeout
-    public async Task A_handler_that_fails_or_runs_out_of_time_gives_up_through_the_definitions_GaveUp(
-        string how, GaveUpReason reason)
+    [InlineData("throw")]
+    [InlineData("nothing")] // an answer that is the empty union is no answer
+    [InlineData("hang")] // past EntityOptions.WorkTimeout
+    public async Task A_call_that_fails_or_runs_out_of_time_invokes_its_give_up(
+        string how)
     {
-        World.AnswerWithNothing = how == "nothing";
+        World.ReturnEmptyAnswer = how == "nothing";
         World.OnCall = (_, _, ct) => how switch
         {
             "throw" => throw new InvalidOperationException("boom"),
@@ -138,15 +121,14 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
         Send(entity, new Sound("ring", "a"));
 
         await AwaitLog(entity, log => log.Length == 2);
-        var notice = AssertGaveUpOnce(new Ring("a", Volume: 3), reason, attempts: 1);
-        if (how == "throw") Assert.Equal("boom", notice.Error);
-        Assert.Equal(["asked:a", $"ring-failed:a:3:{reason}:1"], await LogOf(entity));
+        Assert.Equal(new Ring("a", Volume: 3), Assert.Single(World.Calls).Request);
+        Assert.Equal(["asked:a", "ring-failed:a"], await LogOf(entity));
         Assert.Empty(await PendingOf(entity));
         Assert.Single(World.Calls);
     }
 
     [Fact]
-    public async Task An_effect_cut_off_by_a_restart_gives_up_as_interrupted_through_the_definitions_GaveUp()
+    public async Task Once_work_cut_off_by_a_restart_invokes_its_give_up()
     {
         World.OnCall = (_, _, ct) => Hang(ct);
         var entity = Spawn("interrupted");
@@ -158,14 +140,13 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
         var recovered = Spawn("interrupted");
         var log = await LogOf(recovered);
 
-        AssertGaveUpOnce(new Ring("a", Volume: 3), GaveUpReason.Interrupted, attempts: 1);
-        Assert.Equal(["asked:a", "ring-failed:a:3:Interrupted:1"], log);
+        Assert.Equal(["asked:a", "ring-failed:a"], log);
         Assert.Empty(await PendingOf(recovered));
         Assert.Single(World.Calls); // not run again
     }
 
     [Fact]
-    public async Task A_limited_retry_policy_that_runs_out_gives_up_as_retries_exhausted_through_the_definitions_GaveUp()
+    public async Task A_bounded_call_gives_up_after_its_last_attempt()
     {
         World.OnCall = (_, delivery, _) => throw new InvalidOperationException($"refused {delivery.Attempt}");
         var entity = Spawn("exhausted", ShortTimeout);
@@ -173,18 +154,14 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
         Send(entity, new Sound("flash", "b"));
 
         await AwaitLog(entity, log => log.Length == 2);
-        var notice = AssertGaveUpOnce(new Flash("b"), GaveUpReason.RetriesExhausted, attempts: 3);
-        Assert.Equal("refused 3", notice.Error); // the last failure
         Assert.Equal([1, 2, 3], World.Calls.Select(call => call.Delivery.Attempt));
-        Assert.All(World.Calls, call => Assert.Equal(new Flash("b"), call.Effect));
-
-        // Flash is not the effect Decide has an arm for: it took the arm for every other effect.
-        Assert.Equal(["asked:b", "effect-failed:Flash:RetriesExhausted:3"], await LogOf(entity));
+        Assert.All(World.Calls, call => Assert.Equal(new Flash("b"), call.Request));
+        Assert.Equal(["asked:b", "flash-failed:b"], await LogOf(entity));
         Assert.Empty(await PendingOf(entity));
     }
 
     [Fact]
-    public async Task One_GaveUp_serves_every_effect_and_Decide_tells_them_apart_by_the_effect_the_command_carries()
+    public async Task Each_call_invokes_its_own_named_give_up()
     {
         World.OnCall = (_, _, _) => throw new InvalidOperationException("boom");
         var entity = Spawn("two-effects");
@@ -194,16 +171,9 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
 
         await AwaitLog(entity, log => log.Length == 4);
         var log = await LogOf(entity);
-        Assert.Contains("ring-failed:a:3:Failed:1", log);
-        Assert.Contains("effect-failed:Whisper:Failed:1", log);
-
-        // The handlers run at the same time, so the order of the two give-ups is not fixed.
-        Assert.Equal(2, World.Notices.Count);
-        Assert.Contains(World.Notices, notice => Equals(notice.Work, new Ring("a", Volume: 3)) && notice.Reason == GaveUpReason.Failed);
-        Assert.Contains(World.Notices, notice => Equals(notice.Work, new Whisper("w")) && notice.Reason == GaveUpReason.Failed);
-        Assert.Equal(
-            World.Mapped.Select(command => command.Value),
-            World.Decided.Select(command => command.Value).Where(command => command is EffectFailed));
+        Assert.Contains("ring-failed:a", log);
+        Assert.Contains("whisper-failed:w", log);
+        Assert.Equal(2, World.Calls.Count);
         Assert.Empty(await PendingOf(entity));
     }
 }
@@ -212,24 +182,14 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
 public sealed class GiveUpByEffectDeciderSpecs
 {
     [Fact]
-    public void WhenGaveUp_hands_Decide_the_command_the_definitions_GaveUp_makes_of_the_effect()
+    public void The_scenario_drives_each_named_give_up_with_its_context()
     {
-        var world = new BellWorld();
-        var scenario = DeciderScenario.For(Bell.Definition(world)).Given(new Heard("asked:a"));
-
-        scenario.WhenGaveUp(new Ring("a", Volume: 9), GaveUpReason.TimedOut)
-            .ThenPersisted(new Heard("ring-failed:a:9:TimedOut:1"))
-            .ThenState(state => Assert.Equal(["asked:a", "ring-failed:a:9:TimedOut:1"], state.Log));
-
-        scenario.WhenGaveUp(new Whisper("w"), GaveUpReason.Interrupted)
-            .ThenPersisted(new Heard("effect-failed:Whisper:Interrupted:1"));
-
-        scenario.WhenGaveUp(new Flash("b"), GaveUpReason.RetriesExhausted, attempts: 3)
-            .ThenPersisted(new Heard("effect-failed:Flash:RetriesExhausted:3"));
-
-        // The function was given each effect as the scenario passed it.
-        Assert.Equal<object>([new Ring("a", Volume: 9), new Whisper("w"), new Flash("b")], world.Notices.Select(notice => notice.Work));
-        Assert.Equal([1, 1, 3], world.Notices.Select(notice => notice.Attempts));
+        var scenario = DeciderScenario.For(Bell.Definition).Given(new Heard("asked:a"));
+        scenario.WhenWorkGaveUp(Bell.Ring("a", 9))
+            .ThenPersisted(new Heard("ring-failed:a"))
+            .ThenState(state => Assert.Equal(["asked:a", "ring-failed:a"], state.Log));
+        scenario.WhenWorkGaveUp(Bell.Whisper("w")).ThenPersisted(new Heard("whisper-failed:w"));
+        scenario.WhenWorkGaveUp(Bell.Flash("b")).ThenPersisted(new Heard("flash-failed:b"));
     }
 }
 

@@ -17,11 +17,10 @@ namespace Akka.Durable;
 /// <remarks>
 /// Runs unchanged under a local entity host or a Cluster.Sharding shard region.
 /// </remarks>
-internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePersistentActor, IWithTimers
+internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePersistentActor
 {
     /// <summary>
-    /// How long after its time limit an attempt without a policy counts as interrupted, and the least time before the
-    /// wake when it is stored again. A live attempt has its answer or its give-up by then.
+    /// Delay before rearming an overdue wake for work that is still in flight.
     /// </summary>
     internal static readonly TimeSpan WakeMargin = TimeSpan.FromSeconds(5);
 
@@ -32,29 +31,28 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     private readonly ITimeProvider _timeProvider;
     private readonly ILoggingAdapter _log;
 
-    // Cancelled when this incarnation stops. In-flight Run and Execute work is asked to stop, and an outcome that arrives
-    // afterwards is dropped: the next incarnation attempts a recorded effect again or gives it up.
+    // Cancelled when this incarnation stops. Recovery resumes work from the journal and ignores late outcomes.
     private readonly CancellationTokenSource _lifetime = new();
 
-    // Where each effect type is handled. Registered with AddEffectHandler.
-    private readonly EffectRoutes _routes;
+    // The handlers used by the workflow engine. Entities resolve typed calls from DI.
+    private readonly EffectRoutes? _routes;
 
-    // Recorded effects that were issued and have no acknowledgement or give-up yet, by id. Kept by the persist handlers
+    // Recorded work that has not settled, by id. Kept by the persist handlers
     // and rebuilt in recovery from the journal records and the snapshot.
-    private readonly SortedDictionary<long, PendingEffect> _pending = [];
+    private readonly SortedDictionary<long, PendingWork> _pending = [];
 
-    // Who the answer of a pending effect replies to: the sender of the command that issued it. Dead letters after a
+    // Who the continuation of pending work replies to: the sender of the command that issued it. Dead letters after a
     // restart. Kept in memory only.
     private readonly Dictionary<long, IActorRef> _origins = [];
 
-    // When the next attempt of a pending effect that waits between attempts is due, in this incarnation.
+    // When the next attempt of pending work is due, in this incarnation.
     private readonly Dictionary<long, DateTimeOffset> _retryAt = [];
 
     // True while this incarnation knows the wake reminder is stored. It is stored before the first write that leaves an
-    // effect pending, and removed once nothing is pending.
+    // work pending, and removed once nothing is pending.
     private bool _wakeStored;
 
-    // When the stored wake is due. A write that leaves an effect pending with an earlier next attempt stores it again.
+    // When the stored wake is due. A write that issues work with an earlier next attempt stores it again.
     private DateTimeOffset _wakeDue = DateTimeOffset.MaxValue;
 
     // Created lazily so entities that never touch reminders don't require them to be configured.
@@ -68,12 +66,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     private long _lastSnapshotSequenceNr;
 
-    // Execute handlers this incarnation started whose outcome it has not received yet. Send is not counted:
-    // a send has no time limit. Run is awaited in place, so a stop waits for it anyway. Waiting between two attempts
-    // does not count.
-    private int _executesInFlight;
+    // Attempts in this incarnation whose outcomes have not arrived.
+    private int _inFlight;
 
-    // The host asked this entity to stop while an Execute handler was in flight. It stops at the end of the
+    // The host asked this entity to stop while an attempt was in flight. It stops at the end of the
     // first decision that leaves nothing in flight.
     private bool _stopRequested;
 
@@ -82,33 +78,15 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     // watches allocates nothing.
     private HashSet<IActorRef>? _subscribers;
 
-    // True when the entity runs under WithDurableEntity, whose start checks it completes: an effect with no answer and
-    // no serializer of its own is refused at its first Execute. An actor created directly makes no such promise.
-    private readonly bool _checksEffectSerializers;
-
-    public EntityActor(
-        EntityId entityId,
-        EntityDefinition<TState, TCommand, TEvent> definition,
-        IServiceProvider services,
-        ITimeProvider timeProvider)
-        : this(entityId, definition, services, timeProvider, checksEffectSerializers: false)
+    public EntityActor(EntityId entityId, EntityDefinition<TState, TCommand, TEvent> definition,
+        IServiceProvider services, ITimeProvider timeProvider)
     {
-    }
-
-    public EntityActor(
-        EntityId entityId,
-        EntityDefinition<TState, TCommand, TEvent> definition,
-        IServiceProvider services,
-        ITimeProvider timeProvider,
-        bool checksEffectSerializers)
-    {
-        _checksEffectSerializers = checksEffectSerializers;
         _entityId = entityId;
         _definition = definition;
         _services = services;
         _timeProvider = timeProvider;
         _options = definition.Options ?? EntityOptions.Default;
-        _routes = services.GetService<EffectRoutes>() ?? EffectRoutes.Empty;
+        _routes = definition.AfterRecovery is null ? null : services.GetService<EffectRoutes>();
         _observers = [.. services.GetServices<IDurableObserver>()];
         _headerPropagation = services.GetService<HeaderPropagation>() ?? HeaderPropagation.None;
 
@@ -130,12 +108,20 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     public TState State { get; private set; }
 
-    public ITimerScheduler Timers { get; set; } = null!;
-
     private EntityTypeName EntityType => _definition.TypeName;
 
-    private IReminderClient Reminders =>
-        _reminderClient ??= Context.ReminderClient().CreateClient(EntityType.Value, _entityId.Value);
+    private IReminderClient Reminders
+    {
+        get
+        {
+            if (_reminderClient is not null)
+                return _reminderClient;
+            if (!ActorRegistry.For(Context.System).TryGet<ReminderSchedulerProxy>(out _))
+                throw new InvalidOperationException($"Akka.Reminders is not configured for [{EntityType.Value}]. " +
+                    "Configure WithLocalReminders or WithReminders on the host before issuing work or timers.");
+            return _reminderClient = Context.ReminderClient().CreateClient(EntityType.Value, _entityId.Value);
+        }
+    }
 
     private DecisionContext<TState, TCommand, TEvent> NewContext() =>
         new(_entityId, EntityType, _timeProvider.Now) { Routes = _routes };
@@ -151,13 +137,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                 case EntitySnapshot { State: TState state } snapshot:
                     State = state;
                     _pending.Clear();
-                    foreach (var pending in snapshot.Pending.IsDefault ? [] : snapshot.Pending.Cast<PendingEffect>())
+                    foreach (var pending in snapshot.Pending.IsDefault ? [] : snapshot.Pending)
                         _pending[pending.Sequence] = pending;
                     break;
 
-                // Written before effects were recorded: nothing is pending.
                 case TState state:
                     State = state;
+                    _pending.Clear();
                     break;
 
                 default:
@@ -176,17 +162,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
             _log.Debug("Recovered snapshot at SeqNr {0}", offer.Metadata.SequenceNr);
         });
 
-        // The library's records rebuild the pending effects. Registered before TEvent, so they never reach Evolve.
-        // Akka.Persistence sets LastSequenceNr to an entry's number before its handler runs: it is the effect's id.
-        Recover<EffectIssued>(issued => Track(issued, LastSequenceNr));
-        Recover<EffectRetried>(Track);
-        Recover<EffectAcknowledged>(acknowledged => _pending.Remove(acknowledged.Id));
-        Recover<EffectGaveUp>(gaveUp => _pending.Remove(gaveUp.Id));
+        // The library's records rebuild pending work. Registered before TEvent, so they never reach Evolve.
+        // Akka.Persistence sets LastSequenceNr to an entry's number before its handler runs: it identifies the work request.
         Recover<IStoredWork>(work => Track(work, LastSequenceNr));
         Recover<WorkAttemptStarted>(Track);
         Recover<WorkSettled>(settled => _pending.Remove(settled.Id));
 
-        // Replay only domain events through Evolve. Decide and effects never run during recovery.
+        // Replay only domain events through Evolve. Decide is not used to replay events.
         // A C# 15 union TEvent comes back from the journal as the union, because WithDurableEntity requires
         // it to have its own serializer (a union marked [AkkaSerializable(Manifest = ...)]).
         Recover<TEvent>(Apply);
@@ -194,7 +176,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         Recover<RecoveryCompleted>(_ =>
         {
             _log.Debug("Recovery completed at SeqNr {0}", LastSequenceNr);
-            ContinuePendingEffects();
+            ContinuePendingWork();
         });
 
         // Catch-all, registered last (handlers match in registration order). An unmatched journal entry
@@ -223,83 +205,47 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     private void Apply(TEvent @event) => State = _definition.Evolve(State, @event);
 
-    private void Track(EffectIssued issued, long sequence) =>
-        _pending[sequence] = new PendingEffect(sequence, issued.Effect, issued.IssuedAt, issued.Policy, 1, issued.NextAt,
-            issued.Headers);
-
-    private void Track(EffectRetried retried)
+    private void ContinuePendingWork()
     {
-        if (_pending.TryGetValue(retried.Id, out var pending))
-            _pending[retried.Id] = pending with { Attempt = retried.Attempt, NextAt = retried.NextAt };
-    }
-
-    /// <summary>
-    /// After recovery, every recorded effect that is still pending had its last attempt cut off: the previous
-    /// incarnation stopped before the attempt's answer or give-up was journaled. An effect without a retry policy is
-    /// not run again: its give-up with <see cref="GaveUpReason.Interrupted"/> is decided. An effect whose policy has run
-    /// out gives up with <see cref="GaveUpReason.RetriesExhausted"/>. These are decided one after the other, in the
-    /// order the effects were issued, each with its record in the decision's write. Every other effect gets its next
-    /// attempt when it is due. Then the wake is stored again, and the library's own work after recovery runs.
-    /// </summary>
-    /// <remarks>
-    /// This all happens before the internal stash is released, so before any command that arrived during recovery.
-    /// Each decision is persisted inside the completion of the one before, so each sees the state the one before left.
-    /// </remarks>
-    private void ContinuePendingEffects()
-    {
-        // The previous incarnation stored a wake when it left these effects pending. It is removed once nothing is
-        // pending, and stored again after recovery while something still is.
         if (_pending.Count > 0)
-        {
             _wakeStored = true;
-            _wakeDue = DateTimeOffset.MaxValue;
-        }
 
-        var giveUps = new List<(PendingEffect Pending, GaveUpReason Reason)>();
+        var exhausted = new List<PendingWork>();
         foreach (var pending in _pending.Values)
         {
-            var policy = pending.Policy?.ToPolicy();
-            if (pending.Effect is IStoredWork work)
-                Validate(work, recovering: true);
-            if (policy is null)
-                giveUps.Add((pending, GaveUpReason.Interrupted));
-            else if (!policy.Allows(pending.Attempt + 1))
-                giveUps.Add((pending, GaveUpReason.RetriesExhausted));
-            else if (pending.Effect is IStoredWork)
-                _retryAt[pending.Sequence] = pending.NextAt;
+            Validate(pending.Work, recovering: true);
+            var policy = pending.Work.Options.Policy;
+            if (policy.Allows(pending.Attempt + 1))
+                _retryAt[pending.Sequence] = NextAttemptAt(pending.StartedAt, policy, pending.Attempt);
             else
-                ScheduleRetry(pending.Sequence, pending.Attempt + 1, pending.NextAt);
+                exhausted.Add(pending);
         }
 
-        if (giveUps.Count > 0)
-            _log.Info("{0} effects of entity [{1}/{2}] were cut off by a restart and give up; {3} are attempted again.",
-                giveUps.Count, EntityType.Value, _entityId.Value, _pending.Count - giveUps.Count);
-
-        GiveUpAfterRecovery(giveUps, 0);
+        GiveUpAfterRecovery(exhausted, 0);
     }
 
-    private void GiveUpAfterRecovery(List<(PendingEffect Pending, GaveUpReason Reason)> giveUps, int index)
+    private void GiveUpAfterRecovery(List<PendingWork> exhausted, int index)
     {
-        if (index == giveUps.Count)
+        if (index == exhausted.Count)
         {
             AfterRecovery();
             return;
         }
 
-        var (pending, reason) = giveUps[index];
-        GiveUp(pending, reason, error: null, Context.System.DeadLetters, then: () => GiveUpAfterRecovery(giveUps, index + 1));
+        var pending = exhausted[index];
+        FinishWork(pending, pending.Work, WorkStage.GaveUp, answer: null, Context.System.DeadLetters,
+            then: () => GiveUpAfterRecovery(exhausted, index + 1));
     }
 
     /// <summary>
-    /// The end of recovery: the wake is stored again while effects are pending, so a crash in this incarnation is
-    /// covered too. Then the library's own work for the recovered state runs, for a workflow host.
+    /// Rearm the wake for pending work. A workflow can also act on its recovered state.
     /// </summary>
     private void AfterRecovery()
     {
         if (_pending.Count > 0)
             DeferStashing(async () =>
             {
-                await TryStoreWakeAsync(TimeSpan.Zero);
+                await TryStoreWakeAsync();
                 RunAfterRecovery();
             });
         else
@@ -327,8 +273,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         Command<ReminderEnvelope>(HandleReminder);
 
         // State query, handled outside TCommand so Decide never sees it. Akka.Persistence stashes
-        // incoming messages while events persist and Run effects execute, so a query sent after a command is
-        // answered only once that command's events are committed and its Run effects have finished.
+        // incoming messages until the current decision completes. A work result can arrive after the read.
         // Must precede Command<TCommand> for the same reason as ReminderEnvelope.
         Command<GetEntityState>(_ => Sender.Tell(new EntityStateReply(State!, LastSequenceNr)));
 
@@ -337,10 +282,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         Command<SubscribeToState>(_ => Subscribe(Sender));
         Command<Terminated>(terminated => _subscribers?.Remove(terminated.ActorRef));
 
-        Command<GetPendingEffects>(_ =>
-            Sender.Tell(new PendingEffectsReply([.. _pending.Values.Select(pending => PublicForm(pending.Effect))])));
         Command<GetPendingWork>(_ => Sender.Tell(new PendingWorkReply([.. _pending.Values
-            .Select(pending => pending.Effect).OfType<IStoredWork>()
+            .Select(pending => pending.Work)
             .GroupBy(work => (work.Operation, Then: work.Options.Then?.Name, GaveUp: work.Options.GaveUp?.Name, Guard: work.Options.Guard?.Name))
             .Select(group => new PendingWorkGroup(group.Key.Operation, group.Count(), group.Key.Then, group.Key.GaveUp, group.Key.Guard))])));
 
@@ -353,10 +296,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         Command<ContinueWork>(continuation =>
         {
             if (_pending.TryGetValue(continuation.Sequence, out var pending) &&
-                pending.Attempt == continuation.Attempt && pending.Effect is IStoredWork work)
-                FinishWork(pending, work, continuation.Stage, continuation.Answer, OriginOf(pending.Sequence));
+                pending.Attempt == continuation.Attempt)
+                FinishWork(pending, pending.Work, continuation.Stage, continuation.Answer, OriginOf(pending.Sequence));
         });
-        Command<DecideAgain>(HandleDecideAgain);
         Command<StopEntity>(_ => RequestStop());
 
         Command<SaveSnapshotSuccess>(HandleSnapshotSaved);
@@ -373,21 +315,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         Command<object>(message => HandleForeign(message, Sender, headers: null));
     }
 
-    /// <summary>
-    /// Decides on a command. <paramref name="origin"/> is who <c>Reply</c> answers: the command's sender, or,
-    /// for a command produced by an effect, the sender of the command that issued that effect.
-    /// </summary>
-    /// <param name="command">The command.</param>
-    /// <param name="origin">Who <c>Reply</c> answers.</param>
-    /// <param name="reminder">The reminder delivery that carried the command, acknowledged once it is decided.</param>
-    /// <param name="headers">The headers that travelled beside the command, or null. For an effect's answer: the effect's.</param>
-    /// <param name="settlement">
-    /// For the answer or the give-up of a recorded effect: the record that settles it, written in the same write as the
-    /// decision's events, whatever the decision is.
-    /// </param>
-    private void HandleCommand(
-        TCommand command, IActorRef origin, ReminderEnvelope? reminder, ImmutableDictionary<string, string>? headers,
-        Settlement? settlement = null)
+    private void HandleCommand(TCommand command, IActorRef origin, ReminderEnvelope? reminder,
+        ImmutableDictionary<string, string>? headers)
     {
         var decision = _definition.Decide(State, command, NewContext());
 
@@ -395,33 +324,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         if (reminder is not null && decision is not Stashed) headers = FireTimer(reminder.Key.Name);
 
         var trigger = reminder is not null ? Trigger.FromTimer(reminder.Key.Name, command, headers)
-            : settlement is not null ? Trigger.FromAnswer(settlement.Sequence, command, headers)
             : Trigger.FromCommand(command, headers);
-        if (settlement is not null)
-        {
-            ImmutableArray<object> records = [settlement.Record];
-            if (decision is Handled<TCommand, TEvent> handled)
-            {
-                Commit(handled, origin, reminder, trigger, records, settlement.Then);
-                return;
-            }
-
-            // The decision runs nothing, but the settlement must still be journaled.
-            if (decision is Stashed)
-            {
-                // The current message may not be this command (after recovery it is not). The command is decided
-                // again when the stash is released, and the settlement is journaled then.
-                Stash.Prepend([new Envelope(new DecideAgain(settlement.Sequence, command!, settlement.Record, origin), Self)]);
-                records = [];
-            }
-            else if (decision is NotHandled) Unhandled(command);
-            else if (decision is not Ignored)
-                throw new InvalidOperationException(
-                    $"{EntityType.Value}.Decide returned an uninitialized Decision for command {command}.");
-
-            Commit(Decisions.None<TCommand, TEvent>(), origin, reminder, Trigger.None, records, settlement.Then);
-            return;
-        }
 
         switch (decision)
         {
@@ -465,7 +368,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     private void HandleReminder(ReminderEnvelope envelope)
     {
-        if (envelope.Message is EffectsWake)
+        if (envelope.Message is WorkWake)
         {
             HandleWake(envelope);
             return;
@@ -485,8 +388,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         Unhandled(envelope);
     }
 
-    /// <summary>A command from a <see cref="Carried"/>, or a message that is not a <typeparamref name="TCommand"/>: typically another entity's reply.</summary>
-    /// <param name="headers">The headers of the carrier or of the <c>Send</c>, otherwise null.</param>
+    /// <summary>Unwraps a carried command or adapts a message accepted by this definition.</summary>
+    /// <param name="headers">The headers of the carried command, otherwise null.</param>
     private void HandleForeign(object message, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {
         if (message is TCommand command)
@@ -511,11 +414,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         Unhandled(message);
     }
 
-    /// <summary>The outcome of an effect that is not recorded: a workflow's own work.</summary>
+    /// <summary>Handles an attempt outcome from typed work or the workflow engine.</summary>
     private void HandleEffectCompleted(EffectCompleted completed)
     {
         // An outcome sent just before a restart can reach the next incarnation, which never counted it.
-        _executesInFlight = Math.Max(0, _executesInFlight - 1);
+        if (completed.Incarnation != _lifetime.Token)
+            return;
+        _inFlight = Math.Max(0, _inFlight - 1);
 
         if (completed.Sequence > 0)
         {
@@ -557,132 +462,19 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         }
     }
 
-    /// <summary>
-    /// An attempt of a recorded effect finished. Its answer is decided with an <see cref="EffectAcknowledged"/> in the
-    /// same write; a handler with no answer is acknowledged in a write of its own. A failure, a time-out or an empty
-    /// answer is a failed attempt: the effect is attempted again if its policy allows, otherwise it gives up and its
-    /// give-up command is decided with an <see cref="EffectGaveUp"/>.
-    /// </summary>
     private void SettleAttempt(EffectCompleted completed)
     {
-        var sequence = completed.Sequence;
-        var effect = completed.Effect;
-        if (!_pending.TryGetValue(sequence, out var pending) || pending.Attempt != completed.Attempt)
+        if (!_pending.TryGetValue(completed.Sequence, out var pending) || pending.Attempt != completed.Attempt)
         {
-            // Settled already, or an answer of an earlier attempt: one answer per effect.
-            _log.Debug("Dropping the late answer of attempt {0} of effect {1} (id {2}) of entity [{3}/{4}].",
-                completed.Attempt, effect.GetType().Name, sequence, EntityType.Value, _entityId.Value);
             StopIfRequested();
             return;
         }
 
-        var delivery = DeliveryOf(pending.Effect);
-        var failure = completed.Failure;
-        TCommand answer = default!;
-        if (failure is null && delivery is { Answers: true })
-        {
-            if (completed.Outcome is TCommand command && command is not IUnion { Value: null })
-                answer = command;
-            else
-                failure = new InvalidOperationException(completed.Outcome is null or IUnion { Value: null }
-                    ? $"The handler of {delivery.Name} answered with nothing."
-                    : $"The handler of {delivery.Name} answered with a {completed.Outcome.GetType().Name}, " +
-                      $"which is not a {typeof(TCommand).Name}.");
-        }
-
-        var origin = OriginOf(sequence);
-        if (pending.Effect is IStoredWork work)
-        {
-            if (completed.Failure is { } workFailure)
-                RetryWork(pending, work, origin, workFailure);
-            else
-                FinishWork(pending, work, WorkStage.Acknowledged, completed.Outcome, origin);
-            return;
-        }
-        if (failure is null)
-        {
-            Forget(sequence);
-            var acknowledged = new EffectAcknowledged(sequence);
-            if (delivery is { Answers: true })
-                HandleCommand(answer, origin, reminder: null, pending.Headers, new Settlement(sequence, acknowledged, Then: null));
-            else
-                Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [acknowledged]);
-            return;
-        }
-
-        var policy = pending.Policy?.ToPolicy();
-        if (policy is not null && policy.Allows(pending.Attempt + 1))
-        {
-            var wait = policy.WaitAfter(pending.Attempt);
-            _log.Warning(failure, "Attempt {0} of effect {1} (id {2}) of entity [{3}] failed. Attempt {4} runs in {5}.",
-                pending.Attempt, PublicName(pending.Effect), sequence, $"{EntityType.Value}/{_entityId.Value}",
-                pending.Attempt + 1, wait);
-            ScheduleRetry(sequence, pending.Attempt + 1, _timeProvider.Now + wait);
-            StopIfRequested();
-            return;
-        }
-
-        var reason = policy is not null
-            ? GaveUpReason.RetriesExhausted
-            : failure is TimeoutException ? GaveUpReason.TimedOut : GaveUpReason.Failed;
-        _log.Warning(failure, "Effect {0} (id {1}) of entity [{2}/{3}] gave up as {4} after {5} attempts. Decide gets its give-up command.",
-            PublicName(pending.Effect), sequence, EntityType.Value, _entityId.Value, reason, pending.Attempt);
-        GiveUp(pending, reason, failure.Message, origin, then: null);
-    }
-
-    /// <summary>
-    /// Decides the give-up of <paramref name="pending"/>: the command the definition's <c>GaveUp</c> maps it to, with
-    /// an <see cref="EffectGaveUp"/> in the same write. A call to a workflow uses the <c>gaveUp</c> of its
-    /// <c>Uses</c>. A library start has no command; its record is journaled alone.
-    /// </summary>
-    private void GiveUp(PendingEffect pending, GaveUpReason reason, string? error, IActorRef origin, Action? then)
-    {
-        if (pending.Effect is IStoredWork work)
-        {
-            FinishWork(pending, work, WorkStage.GaveUp, answer: null, origin, then);
-            return;
-        }
-        var sequence = pending.Sequence;
-        Forget(sequence);
-        var record = new EffectGaveUp(sequence, pending.Attempt, reason);
-        var gaveUp = new WorkGaveUp(PublicForm(pending.Effect), reason, error, pending.Attempt);
-
-        var ownCall = pending.Effect is RecordedStart or RecordedNotify or RecordedCancel;
-        object? command = ownCall
-            ? DeliveryOf(pending.Effect)?.GaveUp?.Invoke(gaveUp)
-            : _definition.GaveUp is { } map ? map(gaveUp) : null;
-
-        if (command is TCommand decided && decided is not IUnion { Value: null })
-        {
-            HandleCommand(decided, origin, reminder: null, pending.Headers, new Settlement(sequence, record, then));
-            return;
-        }
-
-        if (!ownCall && _definition.GaveUp is null)
-            // Issue refuses an Execute by a definition with no GaveUp, so this effect was journaled by a build whose
-            // definition had one.
-            _log.Error("Effect {0} (id {1}) of entity [{2}/{3}] gave up as {4}, and the definition of [{2}] has no " +
-                       "GaveUp any more, so Decide gets nothing. It is closed. {5}",
-                PublicName(pending.Effect), sequence, EntityType.Value, _entityId.Value, reason,
-                MissingGiveUpException.Fix(EntityType, typeof(TCommand)));
+        var origin = OriginOf(completed.Sequence);
+        if (completed.Failure is { } failure)
+            RetryWork(pending, pending.Work, origin, failure);
         else
-            // The definition's GaveUp returned no command, or the call has no command for a give-up.
-            _log.Error("Effect {0} (id {1}) of entity [{2}/{3}] gave up as {4}, and Decide has no command for it. It " +
-                       "is closed.", PublicName(pending.Effect), sequence, EntityType.Value, _entityId.Value, reason);
-        Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [record], then);
-    }
-
-    /// <summary>The answer or give-up of a recorded effect was stashed by <c>Decide</c>, and the stash was released.</summary>
-    private void HandleDecideAgain(DecideAgain again)
-    {
-        if (!_pending.TryGetValue(again.Sequence, out var pending))
-        {
-            StopIfRequested();
-            return;
-        }
-
-        HandleCommand((TCommand)again.Command, again.Origin, reminder: null, pending.Headers,
-            new Settlement(again.Sequence, again.Record, Then: null));
+            FinishWork(pending, pending.Work, WorkStage.Acknowledged, completed.Outcome, origin);
     }
 
     private void LogFailedEffect(object effect, Exception failure, string consequence)
@@ -702,18 +494,18 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     /// <summary>
     /// Journals a decision and then runs its effects. The decision's events, <paramref name="records"/> and one
-    /// <see cref="EffectIssued"/> for each recorded <c>Execute</c> go in one <c>PersistAll</c>, which is one atomic
+    /// <see cref="IStoredWork"/> for each work item go in one <c>PersistAll</c>, which is one atomic
     /// write: all of them are stored, or none.
     /// </summary>
     /// <remarks>
-    /// When the write leaves an effect pending and the wake is not stored yet, the wake is stored first. If that fails,
+    /// When the write leaves work pending and the wake is not stored yet, the wake is stored first. If that fails,
     /// nothing is written, the command fails, and the decision's other effects do not run.
     /// </remarks>
     /// <param name="handled">The decision.</param>
     /// <param name="origin">Who <c>Reply</c> answers.</param>
     /// <param name="reminder">The reminder delivery that carried the command, acknowledged once it is decided.</param>
     /// <param name="trigger">What started the decision and which command it decided, for the observers.</param>
-    /// <param name="records">Library records that settle effects or start an attempt.</param>
+    /// <param name="records">Library records that settle work or start an attempt.</param>
     /// <param name="then">Runs last, after the effects. Used to decide the next give-up after recovery.</param>
     private void Commit(
         Handled<TCommand, TEvent> handled, IActorRef origin, ReminderEnvelope? reminder, Trigger trigger,
@@ -726,15 +518,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         ImmutableArray<EntityEffect> effects = handled.Effects.IsDefault ? [] : handled.Effects;
 
         var now = _timeProvider.Now;
-        var issued = new List<IssuedEffect>();
+        var issued = new List<IssuedWork>();
         foreach (var effect in effects)
-            if (effect is ExecuteEffect { Recorded: true } execute)
-                issued.Add(Issue(execute, now, trigger.Headers));
-            else if (effect is WorkEffect work)
+            if (effect is WorkEffect work)
             {
                 try
                 {
-                    issued.Add(new IssuedEffect(effect, Issue(work.Work, now, trigger.Headers)));
+                    issued.Add(new IssuedWork(Issue(work.Work, now, trigger.Headers)));
                 }
                 catch (InvalidOperationException error)
                 {
@@ -748,17 +538,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                 }
             }
 
-        var earliestIssued = issued.Select(effect => effect.Record switch
-        {
-            EffectIssued issuedEffect => issuedEffect.NextAt,
-            IStoredWork work => NextAttemptAt(now, work.Options.Policy, 1),
-            _ => DateTimeOffset.MaxValue,
-        }).DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
+        var earliestIssued = issued.Select(item => NextAttemptAt(now, item.Record.Options.Policy, 1))
+            .DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
         if (earliestIssued != DateTimeOffset.MaxValue && (!_wakeStored || earliestIssued < _wakeDue))
         {
-            // The wake is stored before the write, so no crash can leave an effect with nothing to wake the entity.
+            // The wake is stored before the write, so no crash can leave work with nothing to wake the entity.
             // Inside a stashing defer, so no other command is decided in between.
-            var others = NextWake(TimeSpan.Zero);
+            var others = NextWake();
             var due = earliestIssued < others ? earliestIssued : others;
             DeferStashing(async () =>
             {
@@ -769,7 +555,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                 catch (Exception error)
                 {
                     _log.Error(error, "Entity [{0}/{1}] could not store the reminder that wakes it after a crash, so " +
-                                      "the decision that issues an effect is not journaled and the command fails.",
+                                      "the decision that issues work is not journaled and the command fails.",
                         EntityType.Value, _entityId.Value);
                     if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
                         origin.Tell(new Status.Failure(error), Self);
@@ -788,18 +574,16 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     }
 
     private void Write(
-        ImmutableArray<TEvent> events, ImmutableArray<EntityEffect> effects, List<IssuedEffect> issued,
+        ImmutableArray<TEvent> events, ImmutableArray<EntityEffect> effects, List<IssuedWork> issued,
         ImmutableArray<object> records, IActorRef origin, ReminderEnvelope? reminder, Action? then,
         Trigger trigger)
     {
-        var journaled = issued.Where(effect => effect.Record is not null).ToList();
-        var batch = ImmutableArray.CreateBuilder<object>(events.Length + (records.IsDefault ? 0 : records.Length) + journaled.Count);
+        var batch = ImmutableArray.CreateBuilder<object>(events.Length + (records.IsDefault ? 0 : records.Length) + issued.Count);
         foreach (var @event in events) batch.Add(@event!);
         if (!records.IsDefault) batch.AddRange(records);
-        foreach (var effect in journaled) batch.Add(effect.Record!);
+        foreach (var item in issued) batch.Add(item.Record);
 
-        // The handler runs once for each entry, in batch order, so the n-th EffectIssued belongs to the n-th recorded
-        // Execute. Matched by order, not by reference: a journal may hand back a copy of the entry.
+        // Match work to journal sequence numbers in write order.
         var next = 0;
 
         // True once one of the decision's events is journaled and applied. Only then do the subscribers get a snapshot.
@@ -812,28 +596,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         {
             switch (entry)
             {
-                case EffectIssued record:
-                    // Akka.Persistence sets LastSequenceNr to this entry's number before it calls the handler.
-                    var sequence = LastSequenceNr;
-                    journaled[next++].Sequence = sequence;
-                    Track(record, sequence);
-                    _origins[sequence] = origin;
-                    ObserveEffect(sequence, record.Effect, EffectStage.Issued, 1, record.Headers);
-                    break;
-                case EffectRetried retried:
-                    Track(retried);
-                    break;
-                case EffectAcknowledged acknowledged:
-                    if (_pending.Remove(acknowledged.Id, out var done))
-                        ObserveEffect(acknowledged.Id, done.Effect, EffectStage.Acknowledged, done.Attempt, done.Headers);
-                    break;
-                case EffectGaveUp gaveUp:
-                    if (_pending.Remove(gaveUp.Id, out var closed))
-                        ObserveEffect(gaveUp.Id, closed.Effect, EffectStage.GaveUp, gaveUp.Attempts, closed.Headers);
-                    break;
                 case IStoredWork work:
                     var workSequence = LastSequenceNr;
-                    journaled[next++].Sequence = workSequence;
+                    issued[next++].Sequence = workSequence;
                     Track(work, workSequence);
                     _origins[workSequence] = origin;
                     ObserveWork(workSequence, work, WorkStage.Issued, 0);
@@ -842,11 +607,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                     Track(attempt);
                     break;
                 case WorkSettled settled:
-                    if (_pending.Remove(settled.Id, out var finished) && finished.Effect is IStoredWork stored)
+                    if (_pending.Remove(settled.Id, out var finished))
                     {
                         Forget(settled.Id);
                         _workAlerts.Remove(settled.Id);
-                        ObserveWork(settled.Id, stored, (WorkStage)settled.Stage, finished.Attempt);
+                        ObserveWork(settled.Id, finished.Work, (WorkStage)settled.Stage, finished.Attempt);
                     }
                     break;
                 default:
@@ -858,131 +623,49 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         }, onCompleteAsync: async () =>
         {
             if (batch.Count > 0) MaybeSnapshot();
-            await ExecuteEffectsAsync(effects, origin, issued, trigger.Headers);
+            var failure = await DispatchAsync(effects, origin, issued, trigger.Headers);
 
-            // After the effects, so a subscriber sees what a read would see now: Run effects finished, Reply sent.
+            // A subscriber sees the state a read could return once this decision completes.
             if (applied) Publish();
 
-            if (reminder is not null) AckReminder(reminder);
+            if (failure is not null)
+            {
+                _log.Error(failure, "Could not store a timer change for entity {0}.", PersistenceId);
+                if (reminder is not null)
+                    NackReminder(reminder, failure.Message);
+                else if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
+                    origin.Tell(new Status.Failure(failure), Self);
+            }
+            else if (reminder is not null)
+            {
+                AckReminder(reminder);
+            }
 
             // Nothing is pending any more: the wake is not needed. Removed best effort, before the next command, so
-            // a new effect stores it again.
+            // new work stores it again.
             if (_pending.Count == 0 && _wakeStored) await RemoveWakeAsync();
 
-            // The decision is complete. It may have started new Execute effects; then the entity keeps running.
             StopIfRequested();
             then?.Invoke();
         });
     }
 
-    /// <summary>
-    /// Prepares the record of a recorded <c>Execute</c>. A call to a workflow the definition does not declare, or a
-    /// notify or cancel the definition cannot map, is not journaled: it is logged and dropped. An effect type with no
-    /// handler, with a handler that answers with another command type, or issued by a definition with no
-    /// <c>GaveUp</c>, is refused before the write: a configuration error, so it goes to supervision.
-    /// </summary>
-    private IssuedEffect Issue(ExecuteEffect execute, DateTimeOffset now, ImmutableDictionary<string, string>? headers)
-    {
-        object stored;
-        RetryPolicy? policy;
-        if (execute.Effect is IWorkflowCall call)
-        {
-            if (!_definition.Used.TryGetValue(call.Workflow, out var use) || !use.Matches(call))
-            {
-                // The call's contents may hold personal data, so only the workflow type and id are named.
-                _log.Error("Entity [{0}/{1}] called workflow [{2}/{3}], but its definition does not name workflow type " +
-                           "[{2}] with Uses. The call was not sent. Add .Uses(...) with that workflow's definition to the " +
-                           "entity definition.",
-                    EntityType.Value, _entityId.Value, call.Workflow.Value, call.Id.Value);
-                return new IssuedEffect(execute, Record: null);
-            }
-
-            if (call is not StartWorkflow && !use.Answers)
-            {
-                _log.Error("Entity [{0}/{1}] notified or cancelled workflow [{2}/{3}], but its definition uses workflow type " +
-                           "[{2}] without told and gaveUp. The call was not sent. Declare it with .Uses(definition, told: ..., " +
-                           "gaveUp: ...), so the answer and the give-up reach Decide, also after a restart.",
-                    EntityType.Value, _entityId.Value, call.Workflow.Value, call.Id.Value);
-                return new IssuedEffect(execute, Record: null);
-            }
-
-            stored = call.Recorded;
-            policy = call is StartWorkflow ? WorkflowUse.StartPolicy : null;
-        }
-        else
-        {
-            if (!_routes.TryGet(execute.Effect.GetType(), out var route))
-            {
-                var missing = new MissingEffectRouteException(execute.Effect.GetType(), typeof(TCommand));
-                _log.Error("Entity [{0}/{1}] issued the effect {2}, and no handler is registered for it. Register it at " +
-                           "startup with services.{3}. The effect was not journaled and not run.",
-                    EntityType.Value, _entityId.Value, missing.EffectType, missing.Registration);
-                throw missing;
-            }
-
-            // The answer must be one of this entity's commands, and a give-up must become one. Both are checked
-            // here, before the write, so nothing is journaled that Decide could never hear the end of.
-            if (route.OutcomeType is { } outcome && !typeof(TCommand).IsAssignableFrom(outcome))
-            {
-                _log.Error("Entity [{0}/{1}] issued the effect {2}, and its handler {3} answers with a {4}, which is not " +
-                           "a {5}. The effect was not journaled and not run.",
-                    EntityType.Value, _entityId.Value, route.EffectType.Name, route.HandlerType.Name, outcome.Name,
-                    typeof(TCommand).Name);
-                throw new EffectAnswerMismatchException(EntityType, route, typeof(TCommand));
-            }
-
-            // The host's start check covers the effects whose handler answers with this entity's command type. An
-            // effect with no answer is checked here, where the entity that issues it is known.
-            if (_checksEffectSerializers && route.OutcomeType is null
-                && !DurableEntityHostingExtensions.HasOwnSerializer(Context.System.Serialization, route.EffectType))
-            {
-                var why = DurableEntityHostingExtensions.UnserializableEffect(
-                    Context.System, EntityType, route, typeof(TCommand));
-                _log.Error("Entity type [{0}], entity [{1}], issued {2} The effect was not journaled and not run.",
-                    EntityType.Value, _entityId.Value, why);
-                throw new InvalidOperationException(
-                    $"Entity type [{EntityType.Value}] issued {why} The effect was not journaled and not run.");
-            }
-
-            if (_definition.GaveUp is null)
-            {
-                _log.Error("Entity [{0}/{1}] issued the effect {2}, and the definition of [{0}] has no GaveUp. {3} " +
-                           "The effect was not journaled and not run.",
-                    EntityType.Value, _entityId.Value, route.EffectType.Name,
-                    MissingGiveUpException.Fix(EntityType, typeof(TCommand)));
-                throw MissingGiveUpException.AtExecute(EntityType, route.EffectType, typeof(TCommand));
-            }
-
-            stored = execute.Effect;
-            policy = route.Policy;
-        }
-
-        return new IssuedEffect(execute,
-            new EffectIssued(stored, now, StoredPolicy.Of(policy), NextAttemptAt(now, policy, attempt: 1), headers));
-    }
+    private DateTimeOffset NextAttemptAt(DateTimeOffset start, RetryPolicy policy, int attempt) =>
+        start + _options.WorkTimeout + policy.WaitAfter(attempt);
 
     /// <summary>
-    /// When the attempt after <paramref name="attempt"/> is due if <paramref name="attempt"/>, started at
-    /// <paramref name="start"/>, gets no answer. Without a policy: when the attempt counts as interrupted.
-    /// </summary>
-    private DateTimeOffset NextAttemptAt(DateTimeOffset start, RetryPolicy? policy, int attempt) =>
-        start + _options.WorkTimeout + (policy?.WaitAfter(attempt) ?? WakeMargin);
-
-    /// <summary>
-    /// The host asks the entity to stop. With an <c>Execute</c> handler in flight the entity stops later, once
-    /// it has decided on every outcome. The host buffers the entity's messages until then.
+    /// The host asks the entity to stop. It buffers messages until the entity finishes its in-flight attempts.
     /// </summary>
     /// <remarks>
-    /// <para>While effects are pending, the wake is stored again first, due when the next attempt is, so the entity is
-    /// woken to make it.</para>
+    /// <para>Rearm the wake for pending work before stopping.</para>
     /// <para>The wait is bounded during a rebalance or a node shutdown: the shard stops the entity itself once its
     /// hand-off timeout has passed.</para>
     /// </remarks>
     private void RequestStop()
     {
         _stopRequested = true;
-        if (_executesInFlight > 0)
-            _log.Debug("Stop deferred until {0} Execute effects in flight have completed", _executesInFlight);
+        if (_inFlight > 0)
+            _log.Debug("Stop deferred until {0} work attempts in flight have completed", _inFlight);
 
         if (_pending.Count == 0)
         {
@@ -992,15 +675,15 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
         DeferStashing(async () =>
         {
-            await TryStoreWakeAsync(TimeSpan.Zero);
+            await TryStoreWakeAsync();
             StopIfRequested();
         });
     }
 
-    /// <summary>Stops the entity if its host asked it to and no <c>Execute</c> handler is in flight.</summary>
+    /// <summary>Stops the entity if its host asked it to and no attempt is in flight.</summary>
     private void StopIfRequested()
     {
-        if (_stopRequested && _executesInFlight == 0) Context.Stop(Self);
+        if (_stopRequested && _inFlight == 0) Context.Stop(Self);
     }
 
     /// <summary>
@@ -1012,84 +695,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     #endregion
 
-    #region Delivery of recorded effects
-
-    /// <summary>How to deliver a recorded effect, found from the effect itself, so also after a restart.</summary>
-    /// <param name="Name">The effect's type name, for logs.</param>
-    /// <param name="Invoke">One attempt. Returns the entity's command, or null when the delivery has no answer.</param>
-    /// <param name="Answers">True when an attempt answers with a command for <c>Decide</c>.</param>
-    /// <param name="GaveUp">
-    /// The command a give-up becomes, for a library call. Null for the author's effects: the definition maps those.
-    /// </param>
-    private sealed record Delivery(
-        string Name,
-        Func<IServiceProvider, EffectDelivery, CancellationToken, Task<object?>> Invoke,
-        bool Answers,
-        Func<WorkGaveUp, object?>? GaveUp);
-
-    /// <summary>
-    /// The delivery of a stored effect. Null when it cannot be delivered any more: its handler is no longer registered,
-    /// or the definition no longer uses the workflow.
-    /// </summary>
-    private Delivery? DeliveryOf(object stored)
-    {
-        switch (stored)
-        {
-            case RecordedStart start when UseOf(start.Workflow) is { } use:
-                return new Delivery(nameof(StartWorkflow), async (services, _, ct) =>
-                {
-                    await use.Start(services, new WorkflowId(start.Id), start.Input, ct);
-                    return null;
-                }, Answers: false, GaveUp: null);
-
-            case RecordedNotify notify when UseOf(notify.Workflow) is { Notify: { } send } use:
-                return new Delivery(nameof(NotifyWorkflow),
-                    (services, _, ct) => send(services, new WorkflowId(notify.Id), notify.Fact, ct),
-                    Answers: true, use.GaveUp);
-
-            case RecordedCancel cancel when UseOf(cancel.Workflow) is { Cancel: { } send } use:
-                return new Delivery(nameof(CancelWorkflow),
-                    (services, _, ct) => send(services, new WorkflowId(cancel.Id), cancel.Reason, cancel.By, ct),
-                    Answers: true, use.GaveUp);
-
-            case RecordedStart or RecordedNotify or RecordedCancel:
-                return null;
-
-            default:
-                return _routes.TryGet(stored.GetType(), out var route)
-                    ? new Delivery(stored.GetType().Name,
-                        (services, delivery, ct) => route.Invoke(services, stored, delivery, ct),
-                        Answers: route.OutcomeType is not null, GaveUp: null)
-                    : null;
-        }
-    }
-
-    private WorkflowUse? UseOf(string workflow) =>
-        _definition.Used.TryGetValue(new WorkflowTypeName(workflow), out var use) ? use : null;
-
-    /// <summary>The effect as a decision issued it: a call to a workflow is shown as its public record.</summary>
-    private object PublicForm(object stored) =>
-        stored switch
-        {
-            RecordedStart start => new StartWorkflow(new WorkflowTypeName(start.Workflow), new WorkflowId(start.Id), start.Input)
-            {
-                RegionKey = UseOf(start.Workflow)?.RegionKey ?? typeof(object),
-            },
-            RecordedNotify notify => new NotifyWorkflow(new WorkflowTypeName(notify.Workflow), new WorkflowId(notify.Id), notify.Fact)
-            {
-                RegionKey = UseOf(notify.Workflow)?.RegionKey ?? typeof(object),
-            },
-            RecordedCancel cancel => new CancelWorkflow(new WorkflowTypeName(cancel.Workflow), new WorkflowId(cancel.Id),
-                cancel.Reason, cancel.By)
-            {
-                RegionKey = UseOf(cancel.Workflow)?.RegionKey ?? typeof(object),
-            },
-            _ => stored,
-        };
-
-    // The effect's contents may hold personal data, so logs name only its type.
-    private string PublicName(object stored) => PublicForm(stored).GetType().Name;
-
     private IActorRef OriginOf(long sequence) =>
         _origins.TryGetValue(sequence, out var origin) ? origin : Context.System.DeadLetters;
 
@@ -1097,85 +702,31 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     {
         _origins.Remove(sequence);
         _retryAt.Remove(sequence);
-        Timers.Cancel(RetryKey(sequence));
     }
 
-    private static string RetryKey(long sequence) => $"durable-retry-{sequence}";
-
-    /// <summary>Attempt <paramref name="attempt"/> of the effect <paramref name="sequence"/> runs at <paramref name="at"/>.</summary>
-    private void ScheduleRetry(long sequence, int attempt, DateTimeOffset at)
-    {
-        var wait = at - _timeProvider.Now;
-        _retryAt[sequence] = at;
-        Timers.StartSingleTimer(RetryKey(sequence), new RetryDue(sequence, attempt), wait > TimeSpan.Zero ? wait : TimeSpan.Zero);
-    }
-
-    /// <summary>
-    /// The next attempt of an effect is due. It is journaled as an <see cref="EffectRetried"/> before it runs, so a
-    /// restart does not reset the count. An effect that cannot be delivered any more gives up as failed.
-    /// </summary>
     private void HandleRetryDue(RetryDue due)
     {
-        if (!_pending.TryGetValue(due.Sequence, out var pending) || pending.Attempt != due.Attempt - 1)
+        if (!_pending.TryGetValue(due.Sequence, out var pending) || pending.Attempt != due.Attempt - 1 ||
+            !_retryAt.Remove(due.Sequence))
             return;
 
-        _retryAt.Remove(due.Sequence);
         var origin = OriginOf(due.Sequence);
-        if (pending.Effect is IStoredWork)
-        {
-            var attempt = new WorkAttemptStarted(due.Sequence, due.Attempt, _timeProvider.Now);
-            Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [attempt],
-                then: () => StartAttempt(due.Sequence, origin));
-            return;
-        }
-        if (DeliveryOf(pending.Effect) is null)
-        {
-            _log.Error("Effect {0} (id {1}) of entity [{2}/{3}] has no handler any more, so it cannot be attempted again. " +
-                       "It gives up as Failed.", PublicName(pending.Effect), due.Sequence, EntityType.Value, _entityId.Value);
-            GiveUp(pending, GaveUpReason.Failed, "No handler is registered for the effect.", origin, then: null);
-            return;
-        }
-
-        var policy = pending.Policy?.ToPolicy();
-        var retried = new EffectRetried(due.Sequence, due.Attempt, NextAttemptAt(_timeProvider.Now, policy, due.Attempt));
-        Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [retried],
+        var attempt = new WorkAttemptStarted(due.Sequence, due.Attempt, _timeProvider.Now);
+        Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [attempt],
             then: () => StartAttempt(due.Sequence, origin));
     }
 
-    /// <summary>Runs the current attempt of a pending effect. Its outcome comes back as an <see cref="EffectCompleted"/>.</summary>
     private void StartAttempt(long sequence, IActorRef origin)
     {
-        if (!_pending.TryGetValue(sequence, out var pending)) return;
-
-        if (pending.Effect is IStoredWork work)
-        {
-            StartWork(pending, work, origin);
-            return;
-        }
-
-        if (DeliveryOf(pending.Effect) is not { } delivery)
-        {
-            GiveUp(pending, GaveUpReason.Failed, "No handler is registered for the effect.", origin, then: null);
-            return;
-        }
-
-        var id = new EffectDelivery(new EffectId(EffectIdText(sequence), sequence), pending.Attempt);
-        ObserveEffect(sequence, pending.Effect, EffectStage.AttemptStarted, pending.Attempt, pending.Headers);
-        var scope = _services.CreateAsyncScope();
-        var services = scope.ServiceProvider;
-
-        StartHandler(scope, ct => delivery.Invoke(services, id, ct), pending.Effect, origin, failed: null, sequence,
-            pending.Attempt, pending.Headers);
+        if (_pending.TryGetValue(sequence, out var pending))
+            StartWork(pending, pending.Work, origin);
     }
-
-    #endregion
 
     #region The wake
 
     /// <summary>
-    /// The wake fired. While effects are pending it is stored again, due when the next of them is, and only then
-    /// acknowledged: the acknowledgement of a delivery leaves a newer reminder with the same key alone. The pending
-    /// effects themselves were already taken up when the entity recovered, or are on their timers.
+    /// Rearm the wake before acknowledging it and starting eligible attempts. The acknowledgement leaves the newer
+    /// reminder with the same key in place.
     /// </summary>
     private void HandleWake(ReminderEnvelope envelope)
     {
@@ -1184,13 +735,14 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         DeferStashing(async () =>
         {
             var now = _timeProvider.Now;
-            var ready = _retryAt.Where(retry => retry.Value <= now && _pending[retry.Key].Effect is IStoredWork)
+            if (envelope.Message is WorkWake { At: { } at } && at > now) now = at;
+            var ready = _retryAt.Where(retry => retry.Value <= now)
                 .Select(retry => new RetryDue(retry.Key, _pending[retry.Key].Attempt + 1)).ToArray();
-            if (_pending.Values.Any(pending => pending.Effect is IStoredWork))
+            if (_pending.Count > 0)
             {
                 try
                 {
-                    await StoreWakeAsync(NextWake(WakeMargin));
+                    await StoreWakeAsync(NextWakeAfterDelivery(now));
                 }
                 catch (Exception error) when (!_lifetime.IsCancellationRequested)
                 {
@@ -1199,8 +751,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                     return;
                 }
             }
-            else if (_pending.Count > 0)
-                await TryStoreWakeAsync(WakeMargin);
             AckReminder(envelope);
             foreach (var retry in ready)
                 Self.Tell(retry, Self);
@@ -1208,46 +758,55 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         });
     }
 
-    /// <summary>
-    /// When the wake must fire: when the earliest pending effect needs its next attempt or its give-up, and not before
-    /// <paramref name="floor"/> from now.
-    /// </summary>
-    /// <param name="floor">
-    /// Zero when the wake is stored for a stop or a write. <see cref="WakeMargin"/> when the wake fired on an entity
-    /// that is running: its effects are on their timers, so a wake that is already due would only fire again at once.
-    /// </param>
-    private DateTimeOffset NextWake(TimeSpan floor)
+    private DateTimeOffset NextWake()
     {
         var earliest = DateTimeOffset.MaxValue;
         foreach (var pending in _pending.Values)
         {
-            var due = _retryAt.TryGetValue(pending.Sequence, out var at) ? at : pending.NextAt;
+            var due = _retryAt.TryGetValue(pending.Sequence, out var at)
+                ? at : NextAttemptAt(pending.StartedAt, pending.Work.Options.Policy, pending.Attempt);
             if (due < earliest) earliest = due;
         }
 
-        var soonest = _timeProvider.Now + floor;
-        return earliest > soonest ? earliest : soonest;
+        var now = _timeProvider.Now;
+        return earliest > now ? earliest : now;
+    }
+
+    private DateTimeOffset NextWakeAfterDelivery(DateTimeOffset now)
+    {
+        var earliest = DateTimeOffset.MaxValue;
+        foreach (var pending in _pending.Values)
+        {
+            var policy = pending.Work.Options.Policy;
+            var due = _retryAt.TryGetValue(pending.Sequence, out var at)
+                ? at > now ? at : NextAttemptAt(now, policy, pending.Attempt + 1)
+                : NextAttemptAt(pending.StartedAt, policy, pending.Attempt);
+            if (due <= now)
+                due = now + WakeMargin;
+            if (due < earliest)
+                earliest = due;
+        }
+        return earliest;
     }
 
     private async Task StoreWakeAsync(DateTimeOffset due)
     {
         EnsureScheduled(await Reminders.ScheduleSingleReminderAsync(
-            new ReminderKey(EffectsWake.Key), due, new EffectsWake(due), ct: _lifetime.Token));
+            new ReminderKey(WorkWake.Key), due, new WorkWake(due), ct: _lifetime.Token));
         _wakeStored = true;
         _wakeDue = due;
     }
 
-    /// <summary>Stores the wake for the pending effects. A failure is logged: the effects are on their timers anyway.</summary>
-    private async Task TryStoreWakeAsync(TimeSpan floor)
+    /// <summary>Rearms pending work during recovery or shutdown, when there is no caller to notify.</summary>
+    private async Task TryStoreWakeAsync()
     {
         try
         {
-            await StoreWakeAsync(NextWake(floor));
+            await StoreWakeAsync(NextWake());
         }
         catch (Exception error) when (!_lifetime.IsCancellationRequested)
         {
-            _log.Error(error, "Entity [{0}/{1}] could not store the reminder that wakes it for its {2} pending effects. " +
-                              "They are attempted while it runs; after a crash they wait for its next message.",
+            _log.Error(error, "Entity [{0}/{1}] could not store the reminder that wakes it for its {2} pending work items.",
                 EntityType.Value, _entityId.Value, _pending.Count);
         }
     }
@@ -1258,7 +817,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         _wakeDue = DateTimeOffset.MaxValue;
         try
         {
-            var cancelled = await Reminders.CancelReminderAsync(new ReminderKey(EffectsWake.Key), _lifetime.Token);
+            var cancelled = await Reminders.CancelReminderAsync(new ReminderKey(WorkWake.Key), _lifetime.Token);
             if (cancelled.ResponseCode is not (ReminderCancelResponseCode.Success or ReminderCancelResponseCode.NotFound))
                 _log.Warning("Failed to remove the wake of entity [{0}/{1}]: {2} {3}. A wake that fires with nothing " +
                              "pending does nothing.", EntityType.Value, _entityId.Value, cancelled.ResponseCode, cancelled.Message);
@@ -1276,10 +835,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     /// <param name="effects">The decision's effects, in order.</param>
     /// <param name="origin">Who <c>Reply</c> answers.</param>
-    /// <param name="issued">The decision's recorded <c>Execute</c> effects, in order, with their ids.</param>
+    /// <param name="issued">The decision's recorded work, in order, with its journal sequence numbers.</param>
     /// <param name="headers">The headers of the command that was decided, or null.</param>
-    private async Task ExecuteEffectsAsync(
-        ImmutableArray<EntityEffect> effects, IActorRef origin, IReadOnlyList<IssuedEffect> issued,
+    private async Task<Exception?> DispatchAsync(
+        ImmutableArray<EntityEffect> effects, IActorRef origin, IReadOnlyList<IssuedWork> issued,
         ImmutableDictionary<string, string>? headers)
     {
         var recorded = 0;
@@ -1288,84 +847,44 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
             switch (effect)
             {
                 case WorkEffect:
-                case ExecuteEffect { Recorded: true }:
-                    // Started at its place among the effects, not awaited: a later Reply leaves at once.
-                    var current = issued[recorded++];
-                    if (current.Record is null) break; // refused before the write, and logged
-                    if (current.Sequence == 0)
-                    {
-                        _log.Error("The effect {0} of entity [{1}/{2}] was not journaled, so it is not run.",
-                            current.Effect.GetType().Name, EntityType.Value, _entityId.Value);
-                        break;
-                    }
-
-                    StartAttempt(current.Sequence, origin);
+                    StartAttempt(issued[recorded++].Sequence, origin);
                     break;
 
                 case ReplyEffect reply:
                     origin.Tell(reply.Response, Self);
                     break;
 
-                case ExecuteEffect execute:
+                case WorkflowExecute execute:
                     // A workflow's own work. Started, not awaited: the outcome returns as an EffectCompleted message.
                     await StartExecuteAsync(execute, origin, headers);
                     break;
 
-                case RunEffect run:
+                case WorkflowLog log:
                     // Awaited in place; later effects and commands wait. Keep this await on the actor
                     // scheduler so the rest of the decision stays inside the actor.
                     var outcome = await InvokeAsync(_services.CreateAsyncScope(),
                         async (services, ct) =>
                         {
-                            await run.ExecuteAsync(services, ct);
+                            await log.Write(services, ct);
                             return null;
-                        }, run.Timeout, headers);
+                        }, timeout: null, headers);
                     _lifetime.Token.ThrowIfCancellationRequested();
                     if (outcome.Failure is { } failure)
-                        _log.Warning(failure, "Run effect failed for entity [{0}/{1}]. Continuing with the next effect.",
+                        _log.Warning(failure, "Workflow logging failed for entity [{0}/{1}]. Continuing with the next effect.",
                             EntityType.Value, _entityId.Value);
                     break;
 
-                case ScheduleEffect schedule:
-                    var now = _timeProvider.Now;
-                    var due = now + schedule.Delay;
-                    EnsureScheduled(await Reminders.ScheduleSingleReminderAsync(
-                        new ReminderKey(schedule.Key),
-                        due,
-                        schedule.Message,
-                        ct: _lifetime.Token));
-                    ObserveTimer(schedule.Key, TimerStage.Set, due, now, headers);
-                    break;
-
-                case ScheduleRecurringEffect recurring:
-                    var started = _timeProvider.Now;
-                    var firstDue = started + recurring.InitialDelay;
-                    EnsureScheduled(await Reminders.ScheduleRecurringReminderAsync(
-                        new ReminderKey(recurring.Key),
-                        firstDue,
-                        recurring.Interval,
-                        recurring.Message,
-                        ct: _lifetime.Token));
-                    ObserveTimer(recurring.Key, TimerStage.Set, firstDue, started, headers);
-                    break;
-
-                case CancelTimerEffect cancel:
-                    var cancelled = await Reminders.CancelReminderAsync(
-                        new ReminderKey(cancel.Key), _lifetime.Token);
-                    // Cancelling a reminder that doesn't exist is not an error.
-                    if (cancelled.ResponseCode is ReminderCancelResponseCode.Success)
-                        ObserveTimer(cancel.Key, TimerStage.Cancelled, due: null, _timeProvider.Now, headers);
-                    if (cancelled.ResponseCode is not (ReminderCancelResponseCode.Success
-                        or ReminderCancelResponseCode.NotFound))
+                case ScheduleEffect:
+                case ScheduleRecurringEffect:
+                case CancelTimerEffect:
+                    try
                     {
-                        if (!cancel.BestEffort)
-                            throw new InvalidOperationException(
-                                $"Failed to cancel reminder [{cancel.Key}]: {cancelled.ResponseCode} {cancelled.Message}");
-
-                        _log.Warning("Failed to cancel reminder [{0}] for entity [{1}/{2}]: {3} {4}. Continuing.",
-                            cancel.Key, EntityType.Value, _entityId.Value, cancelled.ResponseCode, cancelled.Message);
+                        await ChangeTimerAsync(effect, headers);
                     }
-
+                    catch (Exception error) when (_definition.AfterRecovery is null && !_lifetime.IsCancellationRequested)
+                    {
+                        return error;
+                    }
                     break;
 
                 case UnstashAllEffect:
@@ -1374,18 +893,67 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
                 case StopEffect:
                     Passivate();
-                    return; // Handled.Add guarantees Stop is the last effect
+                    return null; // Handled.Add guarantees Stop is the last effect
 
                 default:
                     throw new InvalidOperationException($"Unsupported entity effect: {effect.Value}");
             }
         }
+        return null;
     }
 
-    private async Task StartExecuteAsync(ExecuteEffect execute, IActorRef origin, ImmutableDictionary<string, string>? headers)
+    private async Task ChangeTimerAsync(EntityEffect effect, ImmutableDictionary<string, string>? headers)
+    {
+        switch (effect)
+        {
+            case ScheduleEffect schedule:
+                var now = _timeProvider.Now;
+                var due = now + schedule.Delay;
+                EnsureScheduled(await Reminders.ScheduleSingleReminderAsync(
+                    new ReminderKey(schedule.Key),
+                    due,
+                    schedule.Message,
+                    ct: _lifetime.Token));
+                ObserveTimer(schedule.Key, TimerStage.Set, due, now, headers);
+                break;
+
+            case ScheduleRecurringEffect recurring:
+                var started = _timeProvider.Now;
+                var firstDue = started + recurring.InitialDelay;
+                EnsureScheduled(await Reminders.ScheduleRecurringReminderAsync(
+                    new ReminderKey(recurring.Key),
+                    firstDue,
+                    recurring.Interval,
+                    recurring.Message,
+                    ct: _lifetime.Token));
+                ObserveTimer(recurring.Key, TimerStage.Set, firstDue, started, headers);
+                break;
+
+            case CancelTimerEffect cancel:
+                var cancelled = await Reminders.CancelReminderAsync(
+                    new ReminderKey(cancel.Key), _lifetime.Token);
+                // Cancelling a reminder that doesn't exist is not an error.
+                if (cancelled.ResponseCode is ReminderCancelResponseCode.Success)
+                    ObserveTimer(cancel.Key, TimerStage.Cancelled, due: null, _timeProvider.Now, headers);
+                if (cancelled.ResponseCode is not (ReminderCancelResponseCode.Success
+                    or ReminderCancelResponseCode.NotFound))
+                {
+                    if (!cancel.BestEffort)
+                        throw new InvalidOperationException(
+                            $"Failed to cancel reminder [{cancel.Key}]: {cancelled.ResponseCode} {cancelled.Message}");
+
+                    _log.Warning("Failed to cancel reminder [{0}] for entity [{1}/{2}]: {3} {4}. Continuing.",
+                        cancel.Key, EntityType.Value, _entityId.Value, cancelled.ResponseCode, cancelled.Message);
+                }
+
+                break;
+        }
+    }
+
+    private async Task StartExecuteAsync(WorkflowExecute execute, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {
         if (execute.Resolve is null)
-            throw new InvalidOperationException("An ExecuteEffect must be created through Handled.Execute.");
+            throw new InvalidOperationException("Workflow work requires a handler factory.");
 
         var scope = _services.CreateAsyncScope();
         Func<CancellationToken, Task<object?>> invoke;
@@ -1409,8 +977,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     /// <summary>
     /// Starts a handler and does not wait for it: its outcome comes back as an <see cref="EffectCompleted"/>.
     /// </summary>
-    /// <param name="sequence">The id of a recorded effect, or 0.</param>
-    /// <param name="attempt">The attempt of a recorded effect, or 0.</param>
+    /// <param name="sequence">The journal sequence of the stored request, or 0 for workflow work.</param>
+    /// <param name="attempt">The attempt of recorded work, or 0 for workflow work.</param>
     /// <param name="headers">The headers the handler runs with.</param>
     private void StartHandler(
         AsyncServiceScope scope, Func<CancellationToken, Task<object?>> invoke, object effect, IActorRef origin,
@@ -1419,22 +987,21 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         var self = Self;
         var lifetime = _lifetime.Token;
         var log = _log;
-        _executesInFlight++;
+        _inFlight++;
         _ = InvokeAsync(scope, (_, ct) => invoke(ct), timeout: null, headers).ContinueWith(t =>
         {
-            // This incarnation is gone. Its successor attempts a recorded effect again or gives it up.
+            // This incarnation is gone. Its successor recovers the pending work.
             if (lifetime.IsCancellationRequested) return;
 
             if (t.IsCompletedSuccessfully)
             {
-                self.Tell(new EffectCompleted(effect, t.Result.Result, t.Result.Failure, origin, failed, headers, sequence, attempt), self);
+                self.Tell(new EffectCompleted(lifetime, effect, t.Result.Result, t.Result.Failure, origin, failed, headers, sequence, attempt), self);
             }
             else
             {
                 log.Error(t.Exception, "The outcome of effect {0} could not be observed", effect.GetType().Name);
-                // Still report back, so that the entity no longer counts the effect as in flight. A recorded effect
-                // counts it as a failed attempt.
-                self.Tell(new EffectCompleted(effect, null, sequence > 0 ? t.Exception : null, origin, null, headers, sequence, attempt), self);
+                // Retire the in-flight attempt. Recorded work counts this as a failure.
+                self.Tell(new EffectCompleted(lifetime, effect, null, sequence > 0 ? t.Exception : null, origin, null, headers, sequence, attempt), self);
             }
         }, TaskScheduler.Default);
     }
@@ -1582,15 +1149,12 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         public static Trigger FromTimer(string key, TCommand command, ImmutableDictionary<string, string>? headers) =>
             new(CauseKind.Timer, key, 0, command, true, headers);
 
-        public static Trigger FromAnswer(long sequence, TCommand command, ImmutableDictionary<string, string>? headers) =>
-            new(CauseKind.EffectAnswer, null, sequence, command, true, headers);
-
         public static Trigger FromWork(long sequence, ImmutableDictionary<string, string>? headers) =>
             new(CauseKind.WorkAnswer, null, sequence, default, false, headers);
     }
 
-    // The text of an effect's public id. Built from the journal sequence of its EffectIssued.
-    private string EffectIdText(long sequence) => $"{EntityType.Value}/{_entityId.Value}/{sequence}";
+    // The public work ID uses the journal sequence of the stored request.
+    private string WorkIdText(long sequence) => $"{EntityType.Value}/{_entityId.Value}/{sequence}";
 
     // Each Observe method checks for observers first, and builds nothing when there are none. The caller passes only
     // values it already has.
@@ -1603,8 +1167,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         var cause = trigger.Kind switch
         {
             CauseKind.Timer => new EventCause(CauseKind.Timer, trigger.Key),
-            CauseKind.EffectAnswer => new EventCause(CauseKind.EffectAnswer, EffectIdText(trigger.Sequence)),
-            CauseKind.WorkAnswer => new EventCause(CauseKind.WorkAnswer, EffectIdText(trigger.Sequence)),
+            CauseKind.WorkAnswer => new EventCause(CauseKind.WorkAnswer, WorkIdText(trigger.Sequence)),
             CauseKind.AfterRecovery => new EventCause(CauseKind.AfterRecovery, null),
             _ => new EventCause(CauseKind.Command, null),
         };
@@ -1623,27 +1186,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         }
     }
 
-    private void ObserveEffect(
-        long sequence, object stored, EffectStage stage, int attempt, ImmutableDictionary<string, string>? headers)
-    {
-        if (_observers.Length == 0) return;
-
-        var observed = new EffectObserved(EntityType, _entityId, EffectIdText(sequence), PublicForm(stored), stage,
-            attempt, _timeProvider.Now, headers ?? ImmutableDictionary<string, string>.Empty);
-        foreach (var observer in _observers)
-        {
-            try
-            {
-                observer.EffectMoved(in observed);
-            }
-            catch (Exception error)
-            {
-                LogObserverFailure(observer, error);
-            }
-        }
-    }
-
-    /// <summary>A timer delivery is decided: asks the propagators to mark its decision, and reports that it fired.</summary>
     private ImmutableDictionary<string, string>? FireTimer(string key)
     {
         var headers = key.StartsWith(Handled<TCommand, TEvent>.ReservedKeyPrefix, StringComparison.Ordinal)
@@ -1749,7 +1291,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
         _lastSnapshotSequenceNr = LastSequenceNr;
         // The pending effects go with the state: with events deleted on snapshot, their records can be gone from the journal.
-        SaveSnapshot(new EntitySnapshot(State!, [.. _pending.Values.Cast<object>()]));
+        SaveSnapshot(new EntitySnapshot(State!, [.. _pending.Values]));
     }
 
     private void HandleSnapshotSaved(SaveSnapshotSuccess success)
@@ -1786,38 +1328,20 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         base.PostStop();
     }
 
-    /// <summary>The result of an <c>Execute</c> handler, sent by the entity to itself.</summary>
-    /// <param name="Sequence">The id of a recorded effect, or 0 for an effect that is not recorded.</param>
-    /// <param name="Attempt">The attempt of a recorded effect, or 0.</param>
-    /// <param name="Headers">The headers the work ran with: the decision on the outcome of an effect that is not recorded keeps them.</param>
+    /// <summary>The result of an attempt, sent by the entity to itself.</summary>
+    /// <param name="Sequence">The sequence number of a recorded work request, or 0 for workflow work.</param>
+    /// <param name="Attempt">The attempt of recorded work, or 0 for workflow work.</param>
+    /// <param name="Headers">The headers the work ran with. Workflow outcomes carry them into the next decision.</param>
     private sealed record EffectCompleted(
-        object Effect, object? Outcome, Exception? Failure, IActorRef Origin, Func<Exception, object?>? Failed,
+        CancellationToken Incarnation, object Effect, object? Outcome, Exception? Failure, IActorRef Origin, Func<Exception, object?>? Failed,
         ImmutableDictionary<string, string>? Headers, long Sequence = 0, int Attempt = 0)
         : INoSerializationVerificationNeeded;
 
-    /// <summary>The timer of the next attempt of a recorded effect fired.</summary>
+    /// <summary>The durable wake found a pending work request ready to retry.</summary>
     private sealed record RetryDue(long Sequence, int Attempt) : INoSerializationVerificationNeeded;
 
-    /// <summary>
-    /// The answer or give-up of a recorded effect, which <c>Decide</c> stashed. Decided again when the stash is
-    /// released; its settlement is journaled then.
-    /// </summary>
-    private sealed record DecideAgain(long Sequence, object Command, object Record, IActorRef Origin)
-        : INoSerializationVerificationNeeded;
-
-    /// <summary>The library record that settles a recorded effect, written with the decision on its answer or give-up.</summary>
-    /// <param name="Sequence">The effect's id.</param>
-    /// <param name="Record">An <see cref="EffectAcknowledged"/> or an <see cref="EffectGaveUp"/>.</param>
-    /// <param name="Then">Runs once the decision's effects have run.</param>
-    private sealed record Settlement(long Sequence, object Record, Action? Then);
-
-    /// <summary>
-    /// A recorded <c>Execute</c> of a decision, its record, and the id the record got in the write. A null record: the
-    /// call was refused before the write.
-    /// </summary>
-    private sealed record IssuedEffect(EntityEffect Effect, object? Record)
+    private sealed record IssuedWork(IStoredWork Record)
     {
-        /// <summary>The sequence number of its <see cref="EffectIssued"/>. 0 until the write succeeds.</summary>
         public long Sequence { get; set; }
     }
 }

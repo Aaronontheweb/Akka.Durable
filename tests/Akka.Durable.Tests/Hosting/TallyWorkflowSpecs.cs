@@ -19,7 +19,7 @@ public sealed class TallyWorkflowSpecs(ITestOutputHelper output) : DurableEntity
         services.AddSingleton<EffectRecorder>();
         services.AddSingleton<Gate>();
         services.AddScoped<ScopedRecorder>();
-        services.AddCounterHandlers();
+        services.AddCounterServices();
     }
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>

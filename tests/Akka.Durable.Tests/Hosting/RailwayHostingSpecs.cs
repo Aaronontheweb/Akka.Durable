@@ -18,7 +18,6 @@ public abstract class RailwayHostingSpecs(ITestOutputHelper output) : DurableEnt
         services.AddSingleton<Calculator>();
         services.AddSingleton<EffectRecorder>();
         services.AddScoped<ScopedCalculator>();
-        services.AddEffectHandler<Calculate, RailwayCommand, CalculateHandler>();
     }
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider)
@@ -49,7 +48,7 @@ public abstract class RailwayHostingSpecs(ITestOutputHelper output) : DurableEnt
         Assert.Equal(new Adjusted(6), Assert.IsType<Adjusted>(reply.Value));
         var state = await Ref.GetStateAsync(AskCancellation());
         Assert.Equal(6, state.State.Count);
-        Assert.Empty(await PendingEffects<RailwayCommand>("a")); // the answer was journaled
+        Assert.Empty(await PendingWork<RailwayCommand>("a")); // the answer was journaled
         Assert.Equal(["calculate:3", "disposed"], Recorder.Entries);
     }
 
@@ -62,7 +61,7 @@ public abstract class RailwayHostingSpecs(ITestOutputHelper output) : DurableEnt
 
         Assert.Equal("negative result", Assert.IsType<AdjustmentRejected>(reply.Value).Reason);
         Assert.Equal(0, (await Ref.GetStateAsync(AskCancellation())).State.Count);
-        Assert.Empty(await PendingEffects<RailwayCommand>("a"));
+        Assert.Empty(await PendingWork<RailwayCommand>("a"));
     }
 
     [Theory]
@@ -79,7 +78,7 @@ public abstract class RailwayHostingSpecs(ITestOutputHelper output) : DurableEnt
         Assert.Equal("service failed", Assert.IsType<AdjustmentRejected>(reply.Value).Reason);
         var state = await Ref.GetStateAsync(AskCancellation());
         Assert.Equal(0, state.State.Count);
-        Assert.Empty(await PendingEffects<RailwayCommand>("a"));
+        Assert.Empty(await PendingWork<RailwayCommand>("a"));
         Assert.Equal(["calculate:3", "disposed"], Recorder.Entries);
     }
 
@@ -91,7 +90,7 @@ public abstract class RailwayHostingSpecs(ITestOutputHelper output) : DurableEnt
         Assert.Equal(13, Assert.IsType<Adjusted>(reply.Value).Count);
         var state = await Ref.GetStateAsync(AskCancellation());
         Assert.Equal(13, state.State.Count);
-        Assert.Empty(await PendingEffects<RailwayCommand>("a"));
+        Assert.Empty(await PendingWork<RailwayCommand>("a"));
     }
 
     [Fact]
@@ -104,7 +103,7 @@ public abstract class RailwayHostingSpecs(ITestOutputHelper output) : DurableEnt
         Assert.IsType<AdjustmentRejected>(reply.Value);
         var state = await Ref.GetStateAsync(AskCancellation());
         Assert.Equal(10, state.State.Count);
-        Assert.Empty(await PendingEffects<RailwayCommand>("a")); // the answer was journaled
+        Assert.Empty(await PendingWork<RailwayCommand>("a")); // the answer was journaled
     }
 
     [Fact]

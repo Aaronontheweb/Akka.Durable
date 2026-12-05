@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
+using Akka.Cluster.Sharding;
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Fixtures.Campaigns;
@@ -84,36 +85,33 @@ public sealed class CallControl
     }
 }
 
-internal sealed class ControlledRefs(CampaignRefs inner, CallControl control) : CampaignRefs
+internal sealed class ControlledTarget : ReceiveActor
 {
-    public CampaignRef Get(WorkflowId id) => new ControlledRef(inner.Get(id), control);
-}
+    private readonly CancellationTokenSource _lifetime = new();
 
-internal sealed class ControlledRef(CampaignRef inner, CallControl control) : CampaignRef
-{
-    public WorkflowId Id => inner.Id;
+    public ControlledTarget(IActorRef region, CallControl control)
+    {
+        Receive<ShardingEnvelope>(envelope =>
+        {
+            var command = envelope.Message is Carried carried ? carried.Command : envelope.Message;
+            var kind = command is WfCommand workflow ? workflow.Value switch
+            {
+                WfStart => "start",
+                WfDeliver { Fact: CampaignFact { Value: StopRequested } } => "cancel",
+                WfDeliver => "notify",
+                _ => throw new InvalidOperationException("Unexpected workflow request."),
+            } : throw new InvalidOperationException("Expected a workflow command.");
+            var token = _lifetime.Token;
+            control.Run(kind, () => region.Ask<object>(envelope, token), token).PipeTo(Sender);
+        });
+    }
 
-    public Task<StartResult<CampaignOutcome>> Start(Invoice input, CancellationToken ct = default) =>
-        control.Run("start", () => inner.Start(input, ct), ct);
-
-    public Task<DeliveryResult<CampaignOutcome>> Notify(CampaignFact fact, CancellationToken ct = default) =>
-        control.Run("notify", () => inner.Notify(fact, ct), ct);
-
-    public Task<DeliveryResult<CampaignOutcome>> Cancel(string reason, string by, CancellationToken ct = default) =>
-        control.Run("cancel", () => inner.Cancel(reason, by, ct), ct);
-
-    public Task<StateSnapshot<WorkflowStatus<CampaignState, CampaignOutcome>>> GetStateAsync(CancellationToken ct = default) =>
-        inner.GetStateAsync(ct);
-
-    public Task<StateSnapshot<WorkflowStatus<CampaignState, CampaignOutcome>>> WaitForStateAsync(
-        Func<WorkflowStatus<CampaignState, CampaignOutcome>, bool> until, CancellationToken ct) =>
-        inner.WaitForStateAsync(until, ct);
-
-    public IAsyncEnumerable<StateSnapshot<WorkflowStatus<CampaignState, CampaignOutcome>>> WatchStateAsync(
-        CancellationToken ct = default) =>
-        inner.WatchStateAsync(ct);
-
-    public Task<CampaignOutcome> WaitForOutcome(CancellationToken ct) => inner.WaitForOutcome(ct);
+    protected override void PostStop()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        base.PostStop();
+    }
 }
 
 /// <summary>
@@ -148,12 +146,6 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
     {
         services.AddCampaignHandlers();
         services.AddSingleton<CallControl>();
-        services.AddSingleton<CampaignRefs>(provider => new ControlledRefs(
-            new WorkflowRefs<Invoice, CampaignState, CampaignFact, CampaignOutcome>(
-                provider.GetRequiredService<IRequiredActor<WorkflowRegion<Invoice, CampaignState, CampaignFact, CampaignOutcome>>>(),
-                provider.GetRequiredService<ActorSystem>(),
-                HeaderPropagation.None),
-            provider.GetRequiredService<CallControl>()));
     }
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider)
@@ -165,18 +157,27 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
                 cluster.Join(cluster.SelfAddress);
             });
 
-        builder
-            .WithCustomSerializer(CampaignSerializer.CreateSerializerDetails)
+        var sharding = Sharded ? new ShardedHosting() : null;
+        builder.WithCustomSerializer(CampaignSerializer.CreateSerializerDetails)
             .WithCustomSerializer(BillingSerializer.CreateSerializerDetails)
-            .WithDurableEntity(Entity with { Options = Options }, Sharded ? new ShardedHosting() : null)
-            .WithDurableWorkflow(Campaign.Definition with
+            .WithDurableEntity(Entity with { Options = Options }, sharding);
+
+        var definition = Campaign.Definition with
+        {
+            InitialState = input =>
             {
-                InitialState = input =>
-                {
-                    Interlocked.Increment(ref _workflowStarts);
-                    return Campaign.Definition.InitialState(input);
-                },
-            }, Sharded ? new ShardedHosting() : null);
+                Interlocked.Increment(ref _workflowStarts);
+                return Campaign.Definition.InitialState(input);
+            },
+        };
+        var workflow = new WorkflowEntity<Invoice, CampaignState, CampaignFact, CampaignOutcome>(definition).Compile();
+        ReminderMessageTypes.Register<WfCommand>();
+        builder.HostEntity<WfState, WfCommand, WfEvent, WorkflowRegion<Invoice, CampaignState, CampaignFact, CampaignOutcome>>(
+            workflow, sharding, (system, _, region) =>
+            {
+                var target = system.ActorOf(Props.Create(() => new ControlledTarget(region, provider.GetRequiredService<CallControl>())));
+                WorkTargetRoute.Register(system, workflow: true, definition.TypeName.Value, new(target, typeof(CampaignFact), typeof(Invoice)));
+            });
     }
 
     protected TimeSpan FirstAsk => Sharded ? TimeSpan.FromSeconds(30) : DefaultAskTimeout;

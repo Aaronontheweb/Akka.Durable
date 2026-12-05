@@ -45,72 +45,11 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>(
         return this;
     }
 
-    /// <summary>
-    /// Decides <paramref name="command"/> against the recovered state. Fails the test when the decision issues an
-    /// effect with <c>Execute</c> and the definition has no <c>GaveUp</c>, or when it calls a workflow type that
-    /// the definition does not name with <c>Uses</c>.
-    /// </summary>
+    /// <summary>Decides against the recovered state.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> When(TCommand command)
     {
         var (state, context) = Recover();
-        return new DeciderOutcome<TState, TCommand, TEvent>(definition, state,
-            EnsureDeclared(definition.Decide(state, command, context)));
-    }
-
-    /// <summary>
-    /// Decides the give-up of <paramref name="effect"/>: the command the definition's <c>GaveUp</c> returns for
-    /// <paramref name="reason"/>, against the recovered state. This is what the entity decides when the effect's
-    /// handler fails, runs out of time, or is interrupted by a restart. Fails the test when the definition has no
-    /// <c>GaveUp</c>.
-    /// </summary>
-    /// <param name="effect">The effect that gave up, as the decision issued it.</param>
-    /// <param name="reason">Why it gave up.</param>
-    /// <param name="attempts">How many attempts were made. At least 1.</param>
-    public DeciderOutcome<TState, TCommand, TEvent> WhenGaveUp<TEffect>(
-        TEffect effect, GaveUpReason reason, int attempts = 1)
-        where TEffect : notnull
-    {
-        ArgumentNullException.ThrowIfNull(effect);
-        ArgumentOutOfRangeException.ThrowIfLessThan(attempts, 1);
-        if (definition.GaveUp is not { } gaveUp) throw NoGaveUp($"The effect {effect.GetType().Name} gave up");
-        return When(gaveUp(new WorkGaveUp(effect, reason, Error: null, attempts)));
-    }
-
-    private Xunit.Sdk.XunitException NoGaveUp(string what) => new(
-        $"{what}, but the definition of entity type [{definition.TypeName.Value}] does not say which command Decide " +
-        "gets when an effect gets no answer. Add the argument \"GaveUp: gaveUp => new YourCommand(gaveUp.Reason)\" " +
-        $"to the EntityDefinition, where YourCommand is one of its commands ({typeof(TCommand).Name}).");
-
-    /// <summary>
-    /// An effect or a call to a workflow that the entity would refuse at run time fails the scenario here.
-    /// </summary>
-    private Decision<TCommand, TEvent> EnsureDeclared(Decision<TCommand, TEvent> decision)
-    {
-        if (decision is not Handled<TCommand, TEvent> { Effects: { IsDefault: false } effects }) return decision;
-
-        foreach (var effect in effects)
-        {
-            // Recorded: issued with Execute by an entity. A workflow's own work is not, and gives up as a fact.
-            if (effect.Value is ExecuteEffect { Recorded: true, Effect: not IWorkflowCall } execute
-                && definition.GaveUp is null)
-                throw NoGaveUp($"The decision issues the effect {execute.Effect.GetType().Name}");
-
-            if (effect.Value is not ExecuteEffect { Effect: IWorkflowCall call }) continue;
-
-            if (!definition.Declares(call))
-                throw new Xunit.Sdk.XunitException(
-                    $"The decision calls workflow type [{call.Workflow.Value}] (workflow [{call.Id.Value}]), but " +
-                    $"entity type [{definition.TypeName.Value}] does not declare it. Add .Uses(...) with the " +
-                    $"definition of [{call.Workflow.Value}] to the entity definition.");
-
-            if (call is not StartWorkflow && !definition.Used[call.Workflow].Answers)
-                throw new Xunit.Sdk.XunitException(
-                    $"The decision notifies or cancels workflow [{call.Workflow.Value}/{call.Id.Value}], but entity type " +
-                    $"[{definition.TypeName.Value}] uses workflow type [{call.Workflow.Value}] without told and gaveUp. " +
-                    "Declare it with .Uses(definition, told: ..., gaveUp: ...), so the answer and the give-up reach Decide.");
-        }
-
-        return decision;
+        return new DeciderOutcome<TState, TCommand, TEvent>(definition, state, definition.Decide(state, command, context));
     }
 
     private (TState State, DecisionContext<TState, TCommand, TEvent> Context) Recover()
@@ -153,62 +92,6 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>(
     {
         ArgumentNullException.ThrowIfNull(command);
         Assert.Contains(Effects, e => e.Value is ReplyEffect r && Equals(r.Response, expected));
-        return this;
-    }
-
-    /// <summary>Asserts that the decision issues <paramref name="expected"/> to its effect handler. No handler runs.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> ThenExecuted(object expected)
-    {
-        ArgumentNullException.ThrowIfNull(expected);
-        Assert.Contains(Effects, e => e.Value is ExecuteEffect x && Equals(x.Effect, expected));
-        return this;
-    }
-
-    /// <summary>
-    /// Asserts that the decision starts the workflow <paramref name="id"/> of the type <paramref name="workflow"/> with
-    /// <paramref name="input"/>. Nothing is started.
-    /// </summary>
-    public DeciderOutcome<TState, TCommand, TEvent> ThenStarted<TInput, TWorkflowState, TFact, TOutcome>(
-        WorkflowDefinition<TInput, TWorkflowState, TFact, TOutcome> workflow, WorkflowId id, TInput input)
-        where TInput : notnull
-        where TWorkflowState : notnull
-        where TFact : notnull
-        where TOutcome : notnull
-    {
-        ArgumentNullException.ThrowIfNull(workflow);
-        return ThenCalled(new StartWorkflow(workflow.TypeName, id, input));
-    }
-
-    /// <summary>Asserts that the decision sends <paramref name="fact"/> to the workflow <paramref name="id"/>.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> ThenNotified<TInput, TWorkflowState, TFact, TOutcome>(
-        WorkflowDefinition<TInput, TWorkflowState, TFact, TOutcome> workflow, WorkflowId id, TFact fact)
-        where TInput : notnull
-        where TWorkflowState : notnull
-        where TFact : notnull
-        where TOutcome : notnull
-    {
-        ArgumentNullException.ThrowIfNull(workflow);
-        return ThenCalled(new NotifyWorkflow(workflow.TypeName, id, fact));
-    }
-
-    /// <summary>Asserts that the decision asks the workflow <paramref name="id"/> to stop, with this reason and caller.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> ThenCancelled<TInput, TWorkflowState, TFact, TOutcome>(
-        WorkflowDefinition<TInput, TWorkflowState, TFact, TOutcome> workflow, WorkflowId id, string reason, string by)
-        where TInput : notnull
-        where TWorkflowState : notnull
-        where TFact : notnull
-        where TOutcome : notnull
-    {
-        ArgumentNullException.ThrowIfNull(workflow);
-        return ThenCalled(new CancelWorkflow(workflow.TypeName, id, reason, by));
-    }
-
-    private DeciderOutcome<TState, TCommand, TEvent> ThenCalled(object expected)
-    {
-        var calls = Effects.Select(e => e.Value).OfType<ExecuteEffect>().Select(x => x.Effect).OfType<IWorkflowCall>().ToList();
-        Assert.True(calls.Any(call => Equals(call, expected)),
-            $"Expected the decision to issue {expected}, but it issued " +
-            (calls.Count == 0 ? "no workflow calls." : string.Join(", ", calls) + "."));
         return this;
     }
 

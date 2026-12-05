@@ -31,9 +31,9 @@ public abstract class CampaignRetryKit(ITestOutputHelper output) : CampaignWorkf
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) => services
         .AddSingleton<CampaignServices>()
-        .AddEffectHandler<SendReminder, CampaignFact, SendReminderHandler>()
-        .AddEffectHandler<NotifyCollections, CampaignFact, NotifyCollectionsHandler>(NotifyPolicy)
-        .AddEffectHandler<CheckPayment, CampaignFact, CheckPaymentHandler>();
+        .AddWorkflowEffectHandler<SendReminder, CampaignFact, SendReminderHandler>()
+        .AddWorkflowEffectHandler<NotifyCollections, CampaignFact, NotifyCollectionsHandler>(NotifyPolicy)
+        .AddWorkflowEffectHandler<CheckPayment, CampaignFact, CheckPaymentHandler>();
 
     protected int Count<TEffect>() => Services.Issued.OfType<TEffect>().Count();
 

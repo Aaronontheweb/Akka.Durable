@@ -32,10 +32,8 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
 
     protected sealed override void ConfigureServices(HostBuilderContext context, IServiceCollection services)
     {
-        services.AddSingleton<Observations>()
-            .AddSingleton(World)
-            .AddEffectHandler<Probe, CounterCommand, ProbeHandler>(Retry.Every(TimeSpan.FromMilliseconds(10), 3))
-            .AddEffectHandler<Note, NoteHandler>();
+        World.ProbePolicy = _ => Retry.Every(TimeSpan.FromMilliseconds(100), 3);
+        services.AddSingleton<Observations>().AddProbe(World);
         AddObservers(services);
     }
 
@@ -43,7 +41,9 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
+            .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
+            .WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
             .WithResolver(_ => new SpawnedEntityResolver(Spawned)));
     }
@@ -146,20 +146,20 @@ public sealed class DurableObserverSpecs(ITestOutputHelper output) : ObserverSpe
     public async Task A_recorded_effect_is_observed_as_issued_started_and_acknowledged_and_its_answer_names_it()
     {
         Send(Spawn("acked"), new NoHandler("issue:a"));
-        await Await(() => Seen.Effects.Length == 3 && Seen.Events.Length == 2);
+        await Await(() => Seen.Work.Length == 3 && Seen.Events.Length == 2);
 
         // The effect is issued by the entry after the first event, so its id ends in 2.
         const string id = "counter/acked/2";
-        Assert.All(Seen.Effects, e => Assert.Equal(id, e.Id));
-        Assert.Equal([EffectStage.Issued, EffectStage.AttemptStarted, EffectStage.Acknowledged],
-            Seen.Effects.Select(e => e.Stage));
-        Assert.Equal([1, 1, 1], Seen.Effects.Select(e => e.Attempt));
-        Assert.Equal(new Probe("a"), Seen.Effects[0].Effect);
+        Assert.All(Seen.Work, e => Assert.Equal(id, e.Id));
+        Assert.Equal([WorkStage.Issued, WorkStage.AttemptStarted, WorkStage.Acknowledged],
+            Seen.Work.Select(e => e.Stage));
+        Assert.Equal([0, 1, 1], Seen.Work.Select(e => e.Attempt));
+        Assert.Equal(new Probe("a"), Assert.IsType<StoredCall>(Seen.Work[0].Work).Arguments[0].Value);
 
         // The handler's answer is a command, and the event it decided says which effect it came from.
         var answered = Seen.Events[1];
-        Assert.Equal(new EventCause(CauseKind.EffectAnswer, id), answered.Cause);
-        Assert.Equal(new NoHandler("answer:a"), answered.Command);
+        Assert.Equal(new EventCause(CauseKind.WorkAnswer, id), answered.Cause);
+        Assert.Null(answered.Command);
     }
 
     [Fact]
@@ -168,16 +168,16 @@ public sealed class DurableObserverSpecs(ITestOutputHelper output) : ObserverSpe
         World.OnProbe = (_, _) => throw new InvalidOperationException("directory down");
 
         Send(Spawn("gaveup"), new NoHandler("issue:b"));
-        await Await(() => Seen.Effects.Any(e => e.Stage == EffectStage.GaveUp) && Seen.Events.Length == 2);
+        await Await(() => Seen.Work.Any(e => e.Stage == WorkStage.GaveUp) && Seen.Events.Length == 2);
 
         Assert.Equal(
-            [EffectStage.Issued, EffectStage.AttemptStarted, EffectStage.AttemptStarted, EffectStage.AttemptStarted,
-                EffectStage.GaveUp],
-            Seen.Effects.Select(e => e.Stage));
-        Assert.Equal([1, 1, 2, 3, 3], Seen.Effects.Select(e => e.Attempt));
+            [WorkStage.Issued, WorkStage.AttemptStarted, WorkStage.AttemptStarted, WorkStage.AttemptStarted,
+                WorkStage.GaveUp],
+            Seen.Work.Select(e => e.Stage));
+        Assert.Equal([0, 1, 2, 3, 3], Seen.Work.Select(e => e.Attempt));
 
         // The give-up command decided an event, and it names the effect that gave up.
-        Assert.Equal(new EventCause(CauseKind.EffectAnswer, "counter/gaveup/2"), Seen.Events[1].Cause);
+        Assert.Equal(new EventCause(CauseKind.WorkAnswer, "counter/gaveup/2"), Seen.Events[1].Cause);
         Assert.IsType<GaveUpNoted>(Seen.Events[1].Event);
     }
 
@@ -203,7 +203,7 @@ public sealed class DurableObserverSpecs(ITestOutputHelper output) : ObserverSpe
             Seen.Timers.Skip(2).Select(t => (t.Key, t.Stage)));
 
         // Only the entity's own timers were reported: the library's wake reminder was stored and removed meanwhile.
-        await Await(() => Seen.Effects.Any(e => e.Stage == EffectStage.Acknowledged));
+        await Await(() => Seen.Work.Any(e => e.Stage == WorkStage.Acknowledged));
         Assert.DoesNotContain(Seen.Timers, t => t.Key.StartsWith("durable-", StringComparison.Ordinal));
     }
 
@@ -237,7 +237,7 @@ public sealed class EventStreamPublisherSpecs(ITestOutputHelper output) : Observ
         await FishForMessageAsync(m => m is TimerObserved { Stage: TimerStage.Fired }, cancellationToken: Ct);
         var saved = Assert.IsType<EventSaved>(await FishForMessageAsync(m => m is EventSaved, cancellationToken: Ct));
         Assert.Equal(new Incremented(100), saved.Event);
-        await FishForMessageAsync(m => m is EffectObserved { Stage: EffectStage.Acknowledged }, cancellationToken: Ct);
+        await FishForMessageAsync(m => m is WorkObserved { Stage: WorkStage.Acknowledged }, cancellationToken: Ct);
     }
 }
 

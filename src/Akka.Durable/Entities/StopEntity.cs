@@ -7,7 +7,7 @@ namespace Akka.Durable;
 /// shard's hand-off stop message. One type and one instance serve every entity type.
 /// </summary>
 /// <remarks>
-/// <para>An entity with an <c>Execute</c> handler in flight stops only once that handler's outcome is decided.</para>
+/// <para>An entity stops after deciding the outcomes of its in-flight attempts.</para>
 /// <para>Only ever sent by an entity's own parent (its shard or local host) on the same node, so it never crosses
 /// a serialization boundary.</para>
 /// </remarks>

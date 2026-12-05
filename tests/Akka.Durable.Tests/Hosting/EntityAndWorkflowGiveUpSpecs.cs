@@ -15,13 +15,7 @@ namespace Akka.Durable.Tests.Hosting;
 /// </summary>
 public static class SideBySide
 {
-    /// <summary>The counter, with a give-up that names the effect and the reason.</summary>
-    public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Entity = new(
-        Counter.TypeName,
-        _ => new CounterState(0, false),
-        Counter.Decide,
-        Counter.Evolve,
-        GaveUp: g => new EffectGaveUpNoted($"{g.What}:{g.Reason}"));
+    public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Entity = Counter.Definition;
 
     /// <summary>The checkout, with a give-up that names the effect and the reason.</summary>
     public static readonly WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Workflow = new(
@@ -41,27 +35,15 @@ public sealed class EntityAndWorkflowGiveUpSpecs
 
     [Theory]
     [MemberData(nameof(Reasons))]
-    public void The_same_notice_becomes_the_entitys_command_and_the_workflows_fact_with_the_same_content(GaveUpReason reason)
-    {
-        var notice = new WorkGaveUp(new Compute(new IncrementViaService(3, Wait: false)), reason, Error: "boom", Attempts: 2);
-
-        CounterCommand command = SideBySide.Entity.GaveUp!(notice);
-        CheckoutFact fact = SideBySide.Workflow.GaveUp(notice);
-
-        Assert.Equal(new EffectGaveUpNoted($"Compute:{reason}"), command.Value);
-        Assert.Equal(new WorkStuck("Compute", reason), fact.Value);
-    }
-
-    [Theory]
-    [MemberData(nameof(Reasons))]
     public void Each_Decide_gets_its_own_give_up(GaveUpReason reason)
     {
         var effect = new Compute(new IncrementViaService(3, Wait: false));
 
-        // The entity: the scenario asks the definition's GaveUp for the command, and Decide decides it.
+        var request = new IncrementViaService(3, false);
         DeciderScenario.For(SideBySide.Entity)
-            .WhenGaveUp(effect, reason)
-            .ThenPersisted(new GaveUpNoted($"Compute:{reason}", EndsServiceIncrement: false));
+            .Given(new ServiceIncrementStarted(request))
+            .WhenWorkGaveUp(Counter.Compute(request))
+            .ThenPersisted(new GaveUpNoted("compute:gave up", EndsServiceIncrement: true));
 
         // The workflow: the definition's GaveUp gives the fact, and Decide decides it.
         var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -85,7 +67,7 @@ public sealed class HostedEntityAndWorkflowGiveUpSpecs(ITestOutputHelper output)
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddCheckoutHandlers()
             .AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
-            .AddCounterHandlers();
+            .AddCounterServices();
 
     protected override void ConfigureMore(AkkaConfigurationBuilder builder) =>
         builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithDurableEntity(SideBySide.Entity);
@@ -98,9 +80,9 @@ public sealed class HostedEntityAndWorkflowGiveUpSpecs(ITestOutputHelper output)
         await counter.Ask(new ExplodeLater(), AskCancellation());
 
         await AwaitAssertAsync(
-            async () => Assert.Equal("Explode:Failed", (await counter.GetStateAsync(AskCancellation())).State.LastGaveUp),
+            async () => Assert.Equal("explode:gave up", (await counter.GetStateAsync(AskCancellation())).State.LastGaveUp),
             cancellationToken: TestCancellation);
-        Assert.Empty(await PendingEffects<CounterCommand>("e1"));
+        Assert.Empty(await PendingWork<CounterCommand>("e1"));
 
         // The workflow: the handler of ReserveStock throws.
         Services.Reserve = (_, _) => throw new InvalidOperationException("boom");

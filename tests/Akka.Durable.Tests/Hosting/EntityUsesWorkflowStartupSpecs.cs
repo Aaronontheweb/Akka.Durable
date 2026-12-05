@@ -38,32 +38,33 @@ public class EntityUsesWorkflowStartupSpecs
     }
 
     [Fact]
-    public async Task An_entity_that_uses_a_workflow_fails_startup_without_Akka_Reminders()
+    public async Task An_entity_that_uses_a_workflow_fails_its_first_start_without_Akka_Reminders()
     {
         using var host = Build(workflowFirst: false, Campaign.Definition, reminders: false);
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync(TestContext.Current.CancellationToken));
-
-        var message = ex.ToString();
-        Assert.Contains("Durable entity [billing] cannot start: it calls workflows (Uses), and Akka.Reminders is not configured", message);
-
-        await host.StopAsync(TestContext.Current.CancellationToken);
+        var ct = TestContext.Current.CancellationToken;
+        await host.StartAsync(ct);
+        var bill = host.Services.GetRequiredService<IDurableEntityRefs<BillingCommand, BillingState, BillingEvent>>().Get(new EntityId("a"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => bill.Ask(new IssueBill(DateTimeOffset.UnixEpoch), ct));
+        Assert.Contains("Akka.Reminders is not configured", error.Message);
+        Assert.False((await bill.GetStateAsync(ct)).State.Issued);
+        await host.StopAsync(ct);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_workflow_of_the_same_four_types_hosted_under_another_name_fails_startup_and_names_both(bool workflowFirst)
+    public async Task A_workflow_of_the_same_four_types_hosted_under_another_name_fails_the_start_before_writing(bool workflowFirst)
     {
         using var host = Build(workflowFirst, Campaign.Definition with { TypeName = new WorkflowTypeName("campaigns-v2") });
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync(TestContext.Current.CancellationToken));
-
-        var message = ex.ToString();
-        Assert.Contains("[billing]", message);
-        Assert.Contains("[campaigns]", message);
-        Assert.Contains("[campaigns-v2]", message);
-
-        await host.StopAsync(TestContext.Current.CancellationToken);
+        var ct = TestContext.Current.CancellationToken;
+        await host.StartAsync(ct);
+        var bill = host.Services.GetRequiredService<IDurableEntityRefs<BillingCommand, BillingState, BillingEvent>>().Get(new EntityId("a"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => bill.Ask(new IssueBill(DateTimeOffset.UnixEpoch), ct));
+        Assert.Contains("campaigns", error.Message);
+        Assert.Contains("WithDurableWorkflow", error.Message);
+        Assert.False((await bill.GetStateAsync(ct)).State.Issued);
+        await host.StopAsync(ct);
     }
 }

@@ -129,13 +129,13 @@ public sealed class SerializationSpecs : IAsyncLifetime
     {
         // The reminder that wakes an entity after a crash, so its pending effects are delivered or given up.
         var due = new DateTimeOffset(2026, 11, 7, 12, 0, 0, TimeSpan.Zero);
-        var sent = new ReminderEnvelope(new ReminderEntity("billing", "b1"), new ReminderKey(EffectsWake.Key), due,
-            ReminderDeadline.Infinite, new EffectsWake(due));
+        var sent = new ReminderEnvelope(new ReminderEntity("billing", "b1"), new ReminderKey(WorkWake.Key), due,
+            ReminderDeadline.Infinite, new WorkWake(due));
 
         var received = (ReminderEnvelope)RoundTrip(sent);
 
-        Assert.Equal(new EffectsWake(due), received.Message);
-        Assert.Equal(new ReminderKey("durable-effects-wake"), received.Key);
+        Assert.Equal(new WorkWake(due), received.Message);
+        Assert.Equal(new ReminderKey("durable-work-wake"), received.Key);
     }
 
     [Fact]

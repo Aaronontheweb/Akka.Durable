@@ -34,10 +34,10 @@ public abstract class WorkflowRetryKit(ITestOutputHelper output) : CheckoutWorkf
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) => services
         .AddSingleton<CheckoutServices>()
-        .AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
-        .AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(ChargePolicy)
-        .AddEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
-        .AddEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
+        .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
+        .AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(ChargePolicy)
+        .AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
+        .AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
 
     /// <summary>When each attempt at the charge started, in order.</summary>
     protected ConcurrentQueue<DateTimeOffset> ChargeStarts { get; } = new();

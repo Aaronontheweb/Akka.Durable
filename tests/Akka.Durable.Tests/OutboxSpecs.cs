@@ -14,9 +14,8 @@ using Xunit;
 namespace Akka.Durable.Tests;
 
 /// <summary>
-/// Retries of a recorded Execute against the entity actor itself, on the Akka.Persistence TestKit journal. A crash is a
-/// PoisonPill; the next incarnation recovers from what the journal kept. The reminders of the entity go to dead
-/// letters here, so only the entity's own timers and its recovery bring an attempt back.
+/// Retries of typed work against the entity actor, on the Akka.Persistence TestKit journal. A PoisonPill stops the
+/// actor. Its replacement recovers from the journal, and the real reminder scheduler delivers to the replacement.
 /// </summary>
 /// <remarks>
 /// Policies: <see cref="Probe"/> is Backoff(100 ms, 300 ms, 4 attempts), <see cref="Note"/> is UntilAcknowledged(100 ms,
@@ -34,20 +33,27 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
     private readonly OutboxWorld _mail = new();
     private readonly SwitchableReminderStorage _reminders = new();
 
-    protected override void ConfigureServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton(_world)
-            .AddSingleton(_mail)
-            .AddEffectHandler<Probe, CounterCommand, ProbeHandler>(ProbePolicy)
-            .AddEffectHandler<Note, NoteHandler>(Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200)))
-            .AddEffectHandler<Deliver, OutboxCommand, DeliverHandler>(Retry.Every(TimeSpan.FromMilliseconds(100), attempts: 3));
+    protected override void ConfigureServices(HostBuilderContext context, IServiceCollection services)
+    {
+        _world.ProbePolicy = probe => probe.Name == "short" ? Retry.Once : ProbePolicy;
+        _world.NotePolicy = Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200));
+        services.AddProbe(_world).AddSingleton(_mail).AddScoped<MailService>();
+    }
 
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
+            .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
+            .WithLocalReminders(reminders => reminders
             .WithStorage(_ => _reminders)
-            .WithResolver(system => new DirectEntityReminderResolver(system)));
+            .WithResolver(_ => new SpawnedEntityResolver(_spawned)));
     }
+
+    private readonly ConcurrentDictionary<string, IActorRef> _spawned = new();
+
+    private StoredCall Stored(string name, RetryPolicy? policy = null) =>
+        (StoredCall)WorkRuntime.Store(ProbeEntity.CallProbe(_world, name, policy), DateTimeOffset.UnixEpoch, headers: null);
 
     #region Helpers
 
@@ -59,7 +65,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var definition = ProbeEntity.Definition(_world, Options);
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return Sys.ActorOf(Props.Create(() =>
+        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
             new EntityActor<CounterState, CounterCommand, CounterEvent>(entityId, definition, services, time)));
     }
 
@@ -69,7 +75,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var definition = Outbox.Definition with { Options = Options };
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return Sys.ActorOf(Props.Create(() =>
+        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
             new EntityActor<OutboxState, OutboxCommand, OutboxEvent>(entityId, definition, services, time)));
     }
 
@@ -89,10 +95,10 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         return (OutboxState)(await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State;
     }
 
-    private async Task<object[]> PendingOf(IActorRef entity)
+    private async Task<PendingWorkGroup[]> PendingOf(IActorRef entity)
     {
-        entity.Tell(GetPendingEffects.Instance, TestActor);
-        return [.. (await ExpectMsgAsync<PendingEffectsReply>(cancellationToken: Ct)).Effects];
+        entity.Tell(GetPendingWork.Instance, TestActor);
+        return [.. (await ExpectMsgAsync<PendingWorkReply>(cancellationToken: Ct)).Groups];
     }
 
     private Task Eventually(Func<Task> check) => AwaitAssertAsync(check, Patience, cancellationToken: Ct);
@@ -264,7 +270,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
     #region Running out
 
     [Fact]
-    public async Task A_policy_that_runs_out_gives_up_once_as_retries_exhausted_with_the_attempts_and_the_last_error()
+    public async Task A_policy_that_runs_out_invokes_its_give_up_once_after_the_last_attempt()
     {
         // Attempt 1 runs out of time, attempts 2 and 3 throw. The error is the last failure, not the first.
         _mail.OnAttempt = (delivery, ct) => delivery.Attempt == 1
@@ -276,7 +282,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
 
         await Eventually(async () => Assert.Single((await MailStateOf(entity)).Log));
         await ExpectNoMsgAsync(NoMsgWindow, Ct);
-        Assert.Equal(["gaveup:m:RetriesExhausted:3:refused 3"], (await MailStateOf(entity)).Log);
+        Assert.Equal(["gaveup:m"], (await MailStateOf(entity)).Log);
         Assert.Equal([1, 2, 3], _mail.Deliveries.Select(d => d.Attempt));
         Assert.Empty(await PendingOf(entity));
 
@@ -284,7 +290,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         await Kill(entity);
         var recovered = SpawnOutbox("exhausted");
         await ExpectNoMsgAsync(NoMsgWindow, Ct);
-        Assert.Equal(["gaveup:m:RetriesExhausted:3:refused 3"], (await MailStateOf(recovered)).Log);
+        Assert.Equal(["gaveup:m"], (await MailStateOf(recovered)).Log);
         Assert.Equal(3, _mail.Deliveries.Count);
     }
 
@@ -307,7 +313,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         await Kill(entity);
         var state = await Recover("restarts"); // attempt 4 was the last the policy allows
 
-        Assert.Equal("a:RetriesExhausted:4:True", state.LastGaveUp);
+        Assert.Equal("a:gave up", state.LastGaveUp);
         Assert.Equal([1, 2, 3, 4], Attempts);
         Assert.Single(_world.ProbeCalls.Select(c => c.Delivery.Id).Distinct());
         Assert.Single(GaveUpDecisions);
@@ -343,14 +349,14 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         // The process stopped after the write and before the first attempt.
         var rows = await WriteJournal("counter-never-started",
             (CounterEvent)new Incremented(1),
-            new EffectIssued(new Probe("a"), DateTimeOffset.UnixEpoch, StoredPolicy.Of(ProbePolicy), DateTimeOffset.UnixEpoch));
+            Stored("a", ProbePolicy));
         var entity = Spawn("never-started");
 
         await AwaitState(entity, s => s.Count == 2); // 1 from the journal, 1 from the answer
 
         var (effect, delivery) = Assert.Single(_world.ProbeCalls);
         Assert.Equal(new Probe("a"), effect);
-        Assert.Equal(new EffectId($"counter/never-started/{rows[1]}", rows[1]), delivery.Id);
+        Assert.Equal($"counter/never-started/{rows[1]}", delivery.Id);
         Assert.Equal(2, delivery.Attempt); // the attempt that may have started counts
         Assert.Empty(GaveUpDecisions);
         Assert.Empty(await PendingOf(entity));
@@ -363,7 +369,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var entity = Spawn("refused-retry");
         await StateOf(entity);
 
-        await WithJournalWrite(write => write.SetInterceptorAsync(new FailWhen(p => p is EffectRetried)), async () =>
+        await WithJournalWrite(write => write.SetInterceptorAsync(new FailWhen(p => p is WorkAttemptStarted)), async () =>
         {
             Say(entity, "issue:a");
             await AwaitStopped(entity);
@@ -385,9 +391,8 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
     {
         // Issued without a limit; attempt 5 started. The registration today allows 4 attempts, which has run out.
         var rows = await WriteJournal("counter-keeps-policy",
-            new EffectIssued(new Probe("a"), DateTimeOffset.UnixEpoch,
-                StoredPolicy.Of(Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200))), DateTimeOffset.UnixEpoch));
-        await WriteJournal("counter-keeps-policy", new EffectRetried(rows[0], 5, DateTimeOffset.UnixEpoch));
+            Stored("a", Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200))));
+        await WriteJournal("counter-keeps-policy", new WorkAttemptStarted(rows[0], 5, DateTimeOffset.UnixEpoch));
         var entity = Spawn("keeps-policy");
 
         await AwaitState(entity, s => s.Count == 1);
@@ -400,12 +405,12 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
     public async Task A_pending_effect_that_was_issued_without_a_policy_is_interrupted_even_if_the_registration_has_one_now()
     {
         await WriteJournal("counter-no-policy",
-            new EffectIssued(new Probe("a"), DateTimeOffset.UnixEpoch, Policy: null, NextAt: DateTimeOffset.UnixEpoch));
+            Stored("a", Retry.Once));
         var entity = Spawn("no-policy");
 
         var state = await StateOf(entity);
 
-        Assert.Equal("a:Interrupted:1:True", state.LastGaveUp);
+        Assert.Equal("a:gave up", state.LastGaveUp);
         await ExpectNoMsgAsync(NoMsgWindow, Ct);
         Assert.Empty(_world.ProbeCalls);
     }
@@ -462,12 +467,12 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         stashing = false;
         Send(entity, new UnlockCounter());
         await ExpectMsgAsync<Accepted>(cancellationToken: Ct);
-        await AwaitState(entity, s => s.LastGaveUp == "a:RetriesExhausted:4:True");
+        await AwaitState(entity, s => s.LastGaveUp == "a:gave up");
         await Eventually(async () => Assert.Empty(await PendingOf(entity)));
         await Kill(entity);
 
         var decided = GaveUpDecisions.Length;
-        Assert.Equal("a:RetriesExhausted:4:True", (await Recover("stashed-exhausted")).LastGaveUp);
+        Assert.Equal("a:gave up", (await Recover("stashed-exhausted")).LastGaveUp);
         Assert.Equal(decided, GaveUpDecisions.Length);
         Assert.Equal(4, _world.ProbeCalls.Count);
     }
@@ -487,7 +492,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         Say(entity, "issue:a");
         Say(entity, "note:b");
 
-        await AwaitState(entity, s => s.LastGaveUp == "a:RetriesExhausted:4:True");
+        await AwaitState(entity, s => s.LastGaveUp == "a:gave up");
         await Eventually(async () => Assert.Empty(await PendingOf(entity)));
         Assert.Equal(4, _world.ProbeCalls.Count);
         Assert.Equal([1, 2, 3, 4, 5, 6], _world.NoteCalls.Select(c => c.Delivery.Attempt));
@@ -508,7 +513,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var entity = Spawn("wake-first");
         await StateOf(entity);
 
-        await WithJournalWrite(write => write.SetInterceptorAsync(new RecordWhen(p => p is EffectIssued, () => order.Enqueue("journal"))), async () =>
+        await WithJournalWrite(write => write.SetInterceptorAsync(new RecordWhen(p => p is StoredCall, () => order.Enqueue("journal"))), async () =>
         {
             Say(entity, "issue:a");
             await AwaitProbeCalls(1);
@@ -516,9 +521,9 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
             await AwaitProbeCalls(2);
         });
 
-        Assert.Equal(["reminder:durable-effects-wake", "journal", "journal"], order);
+        Assert.Equal(["reminder:durable-work-wake", "journal", "journal"], order);
         var reminder = Assert.Single(await RemindersOf("wake-first"));
-        Assert.Equal(new ReminderKey("durable-effects-wake"), reminder.Key);
+        Assert.Equal(new ReminderKey("durable-work-wake"), reminder.Key);
     }
 
     [Fact]
@@ -539,6 +544,26 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         await AwaitState(recovered, s => s.Count == 101);
 
         await Eventually(async () => Assert.Empty(await RemindersOf("wake-removed")));
+    }
+
+    [Fact]
+    public async Task A_refused_timer_nacks_the_caller_without_a_journal_write_or_a_retry()
+    {
+        var entity = Spawn("timer-refused");
+        await StateOf(entity);
+        _reminders.Failing = true;
+
+        var writes = new ConcurrentQueue<string>();
+        await WithJournalWrite(write => write.SetInterceptorAsync(new RecordWhen(entry => true, () => writes.Enqueue("journal"))), async () =>
+        {
+            Send(entity, new RemindLater(TimeSpan.FromHours(1)));
+            var response = await ExpectMsgAsync<Status.Failure>(cancellationToken: Ct);
+            Assert.Contains("reminder", response.Cause.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(1, _reminders.FailedWrites);
+            Assert.Empty(await RemindersOf("timer-refused"));
+            Assert.Equal(new CounterState(0, false), await StateOf(entity));
+            Assert.Empty(writes);
+        });
     }
 
     #endregion
@@ -563,7 +588,7 @@ public sealed class ReservedTimerKeySpecs
         string name, Func<string, Handled<CounterCommand, CounterEvent>> ask)
     {
         Assert.NotNull(name);
-        foreach (var key in new[] { "durable-", "durable-effects-wake", "durable-retry-1", "durable-start:x" })
+        foreach (var key in new[] { "durable-", "durable-work-wake", "durable-retry-1", "durable-start:x" })
             Assert.Throws<ArgumentException>(() => ask(key));
     }
 
@@ -602,7 +627,7 @@ file sealed class RecordWhen(Func<object, bool> predicate, Action seen) : IJourn
 }
 
 /// <summary>Writes the given entries under the persistence id of an entity.</summary>
-file sealed class JournalScript : ReceivePersistentActor
+internal sealed class JournalScript : ReceivePersistentActor
 {
     public JournalScript(string persistenceId)
     {

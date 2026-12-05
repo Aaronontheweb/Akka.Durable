@@ -62,10 +62,10 @@ internal sealed class SqlCheckoutRig : IDisposable
             {
                 collection.AddDurableEntities();
                 collection.AddSingleton(services)
-                    .AddEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
-                    .AddEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(ChargePolicy)
-                    .AddEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>(UndoPolicy)
-                    .AddEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
+                    .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
+                    .AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ChargeCardHandler>(ChargePolicy)
+                    .AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>(UndoPolicy)
+                    .AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
                 collection.AddAkka("workflow-sql-rig", builder => builder
                     .WithSqlPersistence(connectionString: $"Data Source={_databasePath}", providerName: ProviderName.SQLiteMS)
                     .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))

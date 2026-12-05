@@ -2,7 +2,7 @@
 
 This sample builds an audit trail for two entities and a timer. The entities contain no audit code.
 
-An `Order` entity places an order, asks a `Stock` entity to reserve the item (a recorded effect), and sets a timer. If nobody pays before the timer fires, the order expires itself. The trail says who did each thing, through which door, and what started it.
+An `Order` entity places an order, asks a `Stock` entity to reserve the item (recorded work), and sets a timer. If nobody pays before the timer fires, the order expires itself. The trail says who did each thing, through which door, and what started it.
 
 It uses the observer from [Observing what entities do](../../docs/observing-what-entities-do.md) and the headers from [Headers beside a command](../../docs/headers-beside-a-command.md). The journal and the reminders are in memory, so nothing else needs to run.
 
@@ -42,18 +42,18 @@ Order `o-1` was placed by ann. The stock entity recorded the reservation for the
 All of it is in the [`Audit/`](Audit) folder:
 
 - `AuditContext.cs` holds who, door and action id in an `AsyncLocal`. A middleware (in `AuditSetup.cs`) opens it for each request from the `X-User` header. A real application takes the person from its sign-in, never from a header that a caller can set.
-- `AuditPropagator.cs` is the `IHeaderPropagator`. It writes the context into the headers of each command and reads it back before an effect handler runs. When a timer fires, it says the system did it and names the timer.
+- `AuditPropagator.cs` is the `IHeaderPropagator`. It writes the context into the headers of each command and restores it before a work attempt runs. When a timer fires, it says the system did it and names the timer.
 - `AuditCollector.cs` is an actor that listens to `IDurableObservation` on the event stream. It writes one row for each `EventSaved` to a small in-memory store. `GET /audit` prints the store.
 
 `Program.cs` has three calls into that folder: `AddAuditTrail()`, `WithAuditCollector()` and `UseAuditTrail()`.
 
 ## What the business code does not contain
 
-The [`Shop/`](Shop) folder has the commands, events, deciders and the effect handler. It has no audit field, no parameter for a person and no call to anything in `Audit/`. The effect handler asks the stock entity through a plain `IEntityRefs`. The library restores the context before the handler runs, and the propagator puts it beside the command again.
+The [`Shop/`](Shop) folder has the commands, events and deciders. The order issues a typed `Ask` to the stock entity. The runtime forwards the issuing decision's headers.
 
 ## Limits
 
 - The event stream is in memory and local to one node. If the process stops between the journal write and the collector, that row is lost. The collector also misses what happens while it is not running. If the trail must be complete, read the journal.
-- Headers are stored in the journal with each recorded effect. Do not put secrets or personal data in them. Use ids. This sample carries a short name so the output is easy to read; a real application carries the id of the person.
+- Headers are stored in the journal with each work request. Do not put secrets or personal data in them. Use ids. This sample carries a short name so the output is easy to read; a real application carries the id of the person.
 - A timer does not carry the headers of the command that set it. That is why the propagator marks the timer's decision itself, as the system.
 - The event stream publisher does not work with `akka.actor.serialize-messages = on`, because the observations are not serializable. Leave that setting off.

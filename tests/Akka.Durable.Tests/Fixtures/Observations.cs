@@ -11,7 +11,7 @@ public sealed class Observations
 
     public EventSaved[] Events => [.. _all.OfType<EventSaved>()];
 
-    public EffectObserved[] Effects => [.. _all.OfType<EffectObserved>()];
+    public WorkObserved[] Work => [.. _all.OfType<WorkObserved>()];
 
     public TimerObserved[] Timers => [.. _all.OfType<TimerObserved>()];
 
@@ -23,7 +23,7 @@ public sealed class RecordingObserver(Observations log) : IDurableObserver
 {
     public void EventSaved(in EventSaved saved) => log.Add(saved);
 
-    public void EffectMoved(in EffectObserved effect) => log.Add(effect);
+    public void WorkMoved(in WorkObserved effect) => log.Add(effect);
 
     public void TimerMoved(in TimerObserved timer) => log.Add(timer);
 }
@@ -33,7 +33,7 @@ public sealed class ThrowingObserver : IDurableObserver
 {
     public void EventSaved(in EventSaved saved) => throw new InvalidOperationException("observer failed");
 
-    public void EffectMoved(in EffectObserved effect) => throw new InvalidOperationException("observer failed");
+    public void WorkMoved(in WorkObserved effect) => throw new InvalidOperationException("observer failed");
 
     public void TimerMoved(in TimerObserved timer) => throw new InvalidOperationException("observer failed");
 }

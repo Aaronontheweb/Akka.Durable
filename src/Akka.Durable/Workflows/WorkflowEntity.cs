@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Akka.Serialization.V2;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Akka.Durable;
 
@@ -393,7 +394,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     /// </summary>
     private static Handled<WfCommand, WfEvent> CancelWakeFirst(Handled<WfCommand, WfEvent> handled)
     {
-        EntityEffect cancel = new CancelTimerEffect(WorkflowWake.Key, BestEffort: true);
+        EntityEffect cancel = new CancelTimerEffect(WorkflowWake.Key) { BestEffort = true };
         return handled with { Effects = handled.Effects.IsDefault ? [cancel] : handled.Effects.Insert(0, cancel) };
     }
 
@@ -470,7 +471,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         // retries. It is dropped, not decided and not held, so that a fact type several pieces of work share is not
         // taken as the answer to the current work.
         var (type, id, current) = (definition.TypeName.Value, ctx.EntityId.Value, running.Entry);
-        return ctx.None().Run<ILoggerFactory>((loggers, _) =>
+        return ctx.None().Log((loggers, _) =>
         {
             loggers.CreateLogger("Akka.Durable.Workflow").LogDebug(
                 "Workflow [{WorkflowType}/{WorkflowId}] dropped the answer {Fact} to work {Index} of entry {Entry}: " +
@@ -549,7 +550,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         {
             var nextAt = ctx.UtcNow + policy.WaitAfter(attempt);
             var record = new WfAttemptFailed(running.Entry, failed.Index, attempt, nextAt);
-            var logged = ctx.Persist(record).Run<ILoggerFactory>((loggers, _) =>
+            var logged = ctx.Persist(record).Log((loggers, _) =>
             {
                 loggers.CreateLogger("Akka.Durable.Workflow").LogWarning(
                     "Attempt {Attempt} of the work {Work} of workflow [{WorkflowType}/{WorkflowId}] failed ({Reason}: " +
@@ -562,7 +563,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
 
         var gaveUp = new WorkGaveUp(execute.Effect, policy is null ? reason : GaveUpReason.RetriesExhausted,
             failed.Error, attempt);
-        var told = ctx.None().Run<ILoggerFactory>((loggers, _) =>
+        var told = ctx.None().Log((loggers, _) =>
         {
             loggers.CreateLogger("Akka.Durable.Workflow").LogWarning(
                 "The work {Work} of workflow [{WorkflowType}/{WorkflowId}] gave up as {Reason} after {Attempts} " +
@@ -577,7 +578,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         Handled<WfCommand, WfEvent> handled, WfCancel cancel, DecisionContext<WfState, WfCommand, WfEvent> ctx)
     {
         var (type, id) = (definition.TypeName.Value, ctx.EntityId.Value);
-        return handled.Run<ILoggerFactory>((loggers, _) =>
+        return handled.Log((loggers, _) =>
         {
             loggers.CreateLogger("Akka.Durable.Workflow").LogInformation(
                 "Workflow [{WorkflowType}/{WorkflowId}] was asked to cancel by {By}. Reason: {Reason}",
@@ -854,7 +855,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
 
         var (type, id) = (definition.TypeName.Value, ctx.EntityId.Value);
         foreach (var (fact, inState) in unexpected)
-            handled = handled.Run<ILoggerFactory>((loggers, _) =>
+            handled = handled.Log((loggers, _) =>
             {
                 loggers.CreateLogger("Akka.Durable.Workflow").LogWarning(
                     "Workflow [{WorkflowType}/{WorkflowId}] received the fact {Fact} in the state {State}, " +
@@ -923,7 +924,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
 
         // Nothing runs: the notice comes back to the workflow through the path every answer takes.
         foreach (var (effect, answer) in answers)
-            handled = handled.Add(new ExecuteEffect(new InterruptedWork(effect))
+            handled = handled.Add(new WorkflowExecute(new InterruptedWork(effect))
             {
                 Resolve = _ => _ => Task.FromResult<object?>(answer),
             });
@@ -981,7 +982,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
     /// answer: the give-up fact. With one, it comes back as a <see cref="WfFailed"/>, and the workflow attempts the work
     /// again or gives up.
     /// </summary>
-    private ExecuteEffect Execute(
+    private WorkflowExecute Execute(
         ExecuteWork<TFact> work, int entry, int index, int attempt, DecisionContext<WfState, WfCommand, WfEvent> ctx)
     {
         if (work.Resolve is null)
@@ -990,7 +991,7 @@ internal sealed class WorkflowEntity<TInput, TState, TFact, TOutcome>(
         var delivery = DeliveryOf(entry, index, attempt, ctx);
         var retried = PolicyOf(work, ctx) is not null;
         var answered = retried ? attempt : 0;
-        return new ExecuteEffect(work.Effect)
+        return new WorkflowExecute(work.Effect)
         {
             // The handler returns one of the author's facts. The entity's command is the answer that carries it.
             Resolve = services =>
@@ -1168,3 +1169,30 @@ internal static class WorkflowEvolve
                 : running,
         };
 }
+
+internal static class WorkflowLogging
+{
+    public static Handled<TCommand, TEvent> Log<TCommand, TEvent>(this Handled<TCommand, TEvent> handled,
+        Func<ILoggerFactory, CancellationToken, Task> write) =>
+        handled.Add(new WorkflowLog((services, ct) => write(services.GetRequiredService<ILoggerFactory>(), ct)));
+}
+
+/// <summary>The request described by a workflow's <c>ctx.Send</c>.</summary>
+public sealed record SendEffect(Type CommandType, EntityId Target, object Command);
+
+/// <summary>An action of the workflow engine.</summary>
+public abstract record WorkflowAction
+{
+    private protected WorkflowAction() { }
+}
+
+internal sealed record WorkflowExecute(object Effect) : WorkflowAction
+{
+    internal Func<IServiceProvider, Func<CancellationToken, Task<object?>>>? Resolve { get; init; }
+    internal Func<Exception, object?>? Failed { get; init; }
+
+    public bool Equals(WorkflowExecute? other) => other is not null && Equals(Effect, other.Effect);
+    public override int GetHashCode() => Effect.GetHashCode();
+}
+
+internal sealed record WorkflowLog(Func<IServiceProvider, CancellationToken, Task> Write) : WorkflowAction;

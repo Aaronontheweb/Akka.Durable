@@ -27,23 +27,29 @@ public abstract class OutboxHostingSpec(ITestOutputHelper output) : CounterHosti
 
     protected virtual RetryPolicy? NotePolicy => null;
 
-    protected virtual RetryPolicy? ComputePolicy => null;
+    protected virtual BoundedRetry? ComputePolicy => null;
 
     protected virtual EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(500) };
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
-        ProbeEntity.Definition(World, Options);
+        ProbeEntity.Definition(World, Options) with
+        {
+            Decide = (state, command, ctx) => command is IncrementViaService request && state.Pending is null
+                ? ctx.Persist(new ServiceIncrementStarted(request)).Then(Counter.Compute(request, ComputePolicy))
+                : ProbeEntity.Definition(World, Options).Decide(state, command, ctx),
+        };
 
     protected override IReminderStorage CreateReminderStorage(ActorSystem system) => Reminders;
 
     protected abstract string EntityPath(string id);
 
-    protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
-            .AddSingleton(World)
-            .AddEffectHandler<Compute, CounterCommand, ComputeHandler>(ComputePolicy)
-            .AddEffectHandler<Probe, CounterCommand, ProbeHandler>(ProbePolicy)
-            .AddEffectHandler<Note, NoteHandler>(NotePolicy);
+    protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
+    {
+        base.ConfigureTestServices(context, services);
+        World.ProbePolicy = probe => probe.Name == "short" ? Retry.Once : ProbePolicy ?? Retry.Once;
+        World.NotePolicy = NotePolicy ?? Retry.Once;
+        services.AddProbe(World);
+    }
 
     protected override void ConfigureCluster(AkkaConfigurationBuilder builder)
     {
@@ -111,7 +117,7 @@ public abstract class OutboxHostingSpec(ITestOutputHelper output) : CounterHosti
 
         Reminders.Failing = false;
         Assert.Equal(0, handlerCalls());
-        Assert.Empty(await PendingEffects<CounterCommand>(id));
+        Assert.Empty(await PendingWork<CounterCommand>(id));
         Assert.Equal(new CounterState(0, false), await StateOf(id));
         Assert.Empty(await RemindersOf(id));
 
@@ -149,7 +155,7 @@ public abstract class UntilAcknowledgedHostingSpec(ITestOutputHelper output) : O
 
         Assert.Equal([1, 2], Attempts);
         Assert.Single(World.ProbeCalls.Select(c => c.Delivery.Id).Distinct());
-        Assert.StartsWith("counter/woken/", World.ProbeCalls.First().Delivery.Id.Value);
+        Assert.StartsWith("counter/woken/", World.ProbeCalls.First().Delivery.Id);
         await AwaitCount("woken", 101);
         Assert.Single(World.Decided, d => d == "answer:a");
         await AwaitNoReminders("woken");
@@ -220,7 +226,7 @@ public abstract class UntilAcknowledgedHostingSpec(ITestOutputHelper output) : O
         // The wake is due after the effect time-out plus a margin. Nobody sends a message: the entity starts by itself.
         await AwaitRunning("plain");
 
-        await Eventually(async () => Assert.Equal("b:Interrupted:1:True", (await StateOf("plain")).LastGaveUp));
+        await Eventually(async () => Assert.Equal("b:gave up", (await StateOf("plain")).LastGaveUp));
         Assert.Single(World.NoteCalls);
         Assert.Single(GaveUpDecisions);
     }
@@ -237,7 +243,7 @@ public abstract class UntilAcknowledgedHostingSpec(ITestOutputHelper output) : O
         await AwaitNoteCalls(1);
 
         var wake = Assert.Single(await RemindersOf("one-wake"));
-        Assert.Equal(new ReminderKey("durable-effects-wake"), wake.Key);
+        Assert.Equal(new ReminderKey(WorkWake.Key), wake.Key);
         World.OnProbe = (probe, _) => Answer(probe.Name);
         World.Release("a");
         await AwaitCount("one-wake", 201); // issue:a, issue:b, answer a
@@ -248,7 +254,7 @@ public abstract class UntilAcknowledgedHostingSpec(ITestOutputHelper output) : O
         await AwaitCount("one-wake", 202);
 
         await AwaitNoReminders("one-wake");
-        Assert.Empty(await PendingEffects<CounterCommand>("one-wake"));
+        Assert.Empty(await PendingWork<CounterCommand>("one-wake"));
     }
 
     [Fact]
@@ -261,7 +267,7 @@ public abstract class UntilAcknowledgedHostingSpec(ITestOutputHelper output) : O
         await Kill("left-behind");
 
         // The first message starts the entity: it gives the effect up as interrupted, so nothing is pending.
-        await Eventually(async () => Assert.Equal("b:Interrupted:1:True", (await StateOf("left-behind")).LastGaveUp));
+        await Eventually(async () => Assert.Equal("b:gave up", (await StateOf("left-behind")).LastGaveUp));
 
         // The wake of the incarnation that crashed would only fire after its margin of seconds, and do nothing.
         await AwaitAssertAsync(async () => Assert.Empty(await RemindersOf("left-behind")),
@@ -303,7 +309,7 @@ public abstract class LimitedHostingSpec(ITestOutputHelper output) : OutboxHosti
 
     protected override RetryPolicy? NotePolicy => Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200));
 
-    protected override RetryPolicy? ComputePolicy => Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 3);
+    protected override BoundedRetry? ComputePolicy => Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 3);
 
     [Theory]
     [InlineData(0)]
@@ -320,10 +326,10 @@ public abstract class LimitedHostingSpec(ITestOutputHelper output) : OutboxHosti
         await ExpectNoMsgAsync(NoMsgWindow, TestCancellation);
         Assert.Equal(Enumerable.Range(1, failures + 1), Attempts);
         Assert.Single(World.ProbeCalls.Select(c => c.Delivery.Id).Distinct());
-        Assert.StartsWith("counter/fails-n/", World.ProbeCalls.First().Delivery.Id.Value);
+        Assert.StartsWith("counter/fails-n/", World.ProbeCalls.First().Delivery.Id);
         Assert.Single(World.Decided, d => d == "answer:a");
         Assert.Empty(GaveUpDecisions);
-        Assert.Empty(await PendingEffects<CounterCommand>("fails-n"));
+        Assert.Empty(await PendingWork<CounterCommand>("fails-n"));
         await AwaitNoReminders("fails-n");
     }
 
@@ -335,12 +341,12 @@ public abstract class LimitedHostingSpec(ITestOutputHelper output) : OutboxHosti
 
         Say("exhausted", "issue:a");
 
-        await Eventually(async () => Assert.Equal("a:RetriesExhausted:3:True", (await StateOf("exhausted")).LastGaveUp));
+        await Eventually(async () => Assert.Equal("a:gave up", (await StateOf("exhausted")).LastGaveUp));
         await ExpectNoMsgAsync(NoMsgWindow, TestCancellation);
         Assert.Equal(3, World.ProbeCalls.Count);
         Assert.Single(GaveUpDecisions);
-        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:RetriesExhausted:3:True"), await StateOf("exhausted"));
-        Assert.Empty(await PendingEffects<CounterCommand>("exhausted"));
+        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:gave up"), await StateOf("exhausted"));
+        Assert.Empty(await PendingWork<CounterCommand>("exhausted"));
         await AwaitNoReminders("exhausted");
     }
 
@@ -363,13 +369,13 @@ public abstract class LimitedHostingSpec(ITestOutputHelper output) : OutboxHosti
         // Attempt 3 was the last one. The wake starts the entity once more and it decides the give-up.
         await Eventually(() =>
         {
-            Assert.Equal(["gaveup:a:RetriesExhausted:3:True"], GaveUpDecisions);
+            Assert.Equal(["gaveup:a:gave up"], GaveUpDecisions);
             return Task.CompletedTask;
         });
         Assert.Equal([1, 2, 3], Attempts);
         Assert.Single(World.ProbeCalls.Select(c => c.Delivery.Id).Distinct());
         await AwaitNoReminders("crashes");
-        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:RetriesExhausted:3:True"), await StateOf("crashes"));
+        Assert.Equal(new CounterState(100, false, LastGaveUp: "a:gave up"), await StateOf("crashes"));
     }
 
     [Fact]
@@ -383,8 +389,8 @@ public abstract class LimitedHostingSpec(ITestOutputHelper output) : OutboxHosti
         Say("two-policies", "issue:a");
         Say("two-policies", "note:b");
 
-        await Eventually(async () => Assert.Equal("a:RetriesExhausted:3:True", (await StateOf("two-policies")).LastGaveUp));
-        await Eventually(async () => Assert.Empty(await PendingEffects<CounterCommand>("two-policies")));
+        await Eventually(async () => Assert.Equal("a:gave up", (await StateOf("two-policies")).LastGaveUp));
+        await Eventually(async () => Assert.Empty(await PendingWork<CounterCommand>("two-policies")));
         Assert.Equal(3, World.ProbeCalls.Count);
         Assert.Equal([1, 2, 3, 4, 5], World.NoteCalls.Select(c => c.Delivery.Attempt));
         Assert.Single(GaveUpDecisions);

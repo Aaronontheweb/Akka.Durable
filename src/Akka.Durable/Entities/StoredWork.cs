@@ -123,3 +123,27 @@ internal sealed record GetPendingWork : IDurableEntityProtocol
 [AkkaSerializable(Manifest = "durable-pending-work-reply-v1")]
 internal sealed record PendingWorkReply(
     [property: AkkaField(0)] ImmutableArray<PendingWorkGroup> Groups) : IDurableEntityProtocol;
+
+
+// A retry's due time is derived from the last attempt start and policy after recovery.
+[AkkaSerializable(Manifest = "durable-pending-work-v1")]
+internal sealed record PendingWork(
+    [property: AkkaField(0)] long Sequence,
+    [property: AkkaField(1)] object Request,
+    [property: AkkaField(2)] int Attempt,
+    [property: AkkaField(3)] DateTimeOffset StartedAt) : IDurableEntityProtocol
+{
+    internal IStoredWork Work => (IStoredWork)Request;
+    internal ImmutableDictionary<string, string>? Headers => Work.Options.Headers;
+}
+
+[AkkaSerializable(Manifest = "durable-work-wake-v1", AllowEmpty = true)]
+internal sealed record WorkWake([property: AkkaField(0)] DateTimeOffset? At = null) : IDurableEntityProtocol
+{
+    public const string Key = "durable-work-wake";
+}
+
+[AkkaSerializable(Manifest = "durable-entity-work-snapshot-v1")]
+internal sealed record EntitySnapshot(
+    [property: AkkaField(0)] object State,
+    [property: AkkaField(1)] ImmutableArray<PendingWork> Pending) : IDurableEntityProtocol, IDurableJournalRecord;

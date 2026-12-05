@@ -15,6 +15,34 @@ internal static class WorkRuntime
     private static readonly ConcurrentDictionary<StoredMethod, MethodInfo> Operations = new();
     private static readonly ConcurrentDictionary<StoredMethod, MethodInfo> Continuations = new();
 
+    internal static IStoredWork Store(WorkItem item, DateTimeOffset now, ImmutableDictionary<string, string>? headers)
+    {
+        var continuation = item.Continuations;
+        var options = new StoredWorkOptions(now, item.Policy.First, item.Policy.Max, item.Policy.Attempts ?? 0,
+            continuation.Context, RememberContinuation(continuation.Then),
+            RememberContinuation(continuation.GaveUp), RememberContinuation(continuation.Guard),
+            continuation.NotAfter, item.Description, headers, continuation.HasAnswer);
+
+        return item.Request switch
+        {
+            CallRequest request => new StoredCall(RememberOperation(request.Call),
+                [.. request.Call.Arguments.Select(ToStoredArgument)], options),
+            AskRequest request => new StoredAsk(request.Type.Value, request.Id.Value, request.Command,
+                request.ReplyType.ToString(), options),
+            SignalRequest request => new StoredSignal(request.Type.Value, request.Id.Value, request.Signal, options),
+            StartRequest request => new StoredStart(request.Type.Value, request.Id.Value, request.Input, options),
+            _ => throw new InvalidOperationException("Unknown durable work request."),
+        };
+    }
+
+    private static StoredArgument ToStoredArgument(CallArgument argument) => argument.Kind switch
+    {
+        CallArgumentKind.Value => new StoredArgument((int)StoredArgumentKind.Value, argument.Value),
+        CallArgumentKind.Token => new StoredArgument((int)StoredArgumentKind.CancellationToken),
+        CallArgumentKind.Delivery => new StoredArgument((int)StoredArgumentKind.Delivery),
+        _ => throw new InvalidOperationException("Unknown service argument kind."),
+    };
+
     public static StoredMethod RememberOperation(ServiceCall call)
     {
         var reference = Reference(call.ServiceType, call.Method, call.Operation);
@@ -77,7 +105,10 @@ internal static class WorkRuntime
         var task = (Task?)Invoke(method, service, arguments)
             ?? throw new InvalidOperationException($"Durable operation {call.Operation} returned a null task.");
         await task.ConfigureAwait(false);
-        return call.Options.HasAnswer ? TaskResult(method, task) : null;
+        var answer = call.Options.HasAnswer ? TaskResult(method, task) : null;
+        if (answer is System.Runtime.CompilerServices.IUnion { Value: null })
+            throw new InvalidOperationException($"Durable operation {call.Operation} returned an uninitialized reply union.");
+        return answer;
     }
 
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(Task<>))]

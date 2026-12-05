@@ -339,7 +339,7 @@ internal sealed class WorkflowRef<TInput, TState, TFact, TOutcome>(
 
 }
 
-public static class DurableWorkflowHostingExtensions
+public static partial class DurableWorkflowHostingExtensions
 {
     /// <summary>
     /// Hosts a workflow type: in a shard region when <paramref name="sharding"/> is given, otherwise in a

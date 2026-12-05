@@ -70,8 +70,8 @@ public class WorkflowEngineSpecs
 
     private static WfRunning RunningState(WfState state) => Assert.IsType<WfRunning>(state.Value);
 
-    private static List<ExecuteEffect> IssuedWork(DeciderOutcome<WfState, WfCommand, WfEvent> outcome) =>
-        [.. outcome.Effects.Select(e => e.Value).OfType<ExecuteEffect>()];
+    private static List<WorkflowExecute> IssuedWork(DeciderOutcome<WfState, WfCommand, WfEvent> outcome) =>
+        [.. outcome.Effects.Select(e => e.Value).OfType<WorkflowExecute>()];
 
     // ---- Answers that are not for the current entry ----
 
@@ -95,8 +95,8 @@ public class WorkflowEngineSpecs
 
         var loggers = new RecordingLoggers();
         using var services = new ServiceCollection().AddSingleton<ILoggerFactory>(loggers).BuildServiceProvider();
-        var log = Assert.Single(outcome.Effects.Select(e => e.Value).OfType<RunEffect>());
-        await log.ExecuteAsync(services, TestContext.Current.CancellationToken);
+        var log = Assert.Single(outcome.Effects.Select(e => e.Value).OfType<WorkflowLog>());
+        await log.Write(services, TestContext.Current.CancellationToken);
 
         var (level, message) = Assert.Single(loggers.Lines);
         Assert.Equal(LogLevel.Debug, level);
@@ -121,7 +121,7 @@ public class WorkflowEngineSpecs
 
         // The only effect is the debug log line.
         Assert.Empty(IssuedWork(outcome));
-        Assert.IsType<RunEffect>(Assert.Single(outcome.Effects).Value);
+        Assert.IsType<WorkflowLog>(Assert.Single(outcome.Effects).Value);
     }
 
     [Fact]
@@ -231,8 +231,8 @@ public class WorkflowEngineSpecs
 
         var loggers = new RecordingLoggers();
         using var services = new ServiceCollection().AddSingleton<ILoggerFactory>(loggers).BuildServiceProvider();
-        var log = Assert.Single(outcome.Effects.Select(e => e.Value).OfType<RunEffect>());
-        await log.ExecuteAsync(services, TestContext.Current.CancellationToken);
+        var log = Assert.Single(outcome.Effects.Select(e => e.Value).OfType<WorkflowLog>());
+        await log.Write(services, TestContext.Current.CancellationToken);
 
         var (level, message) = Assert.Single(loggers.Lines);
         Assert.Equal(LogLevel.Information, level);
