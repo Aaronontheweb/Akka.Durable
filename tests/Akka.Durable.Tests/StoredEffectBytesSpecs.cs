@@ -71,6 +71,7 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
             long.MinValue, ulong.MaxValue, 1.25f, -1.25d, 123.456m, 'Ω', "test",
             Guid.Parse("747fe18a-c533-42e1-a1eb-a8fb0ba3927f"), DateTime.UnixEpoch.AddTicks(7),
             DateTimeOffset.UnixEpoch.ToOffset(TimeSpan.FromHours(5)).AddTicks(7), TimeSpan.FromTicks(-7),
+            SignedMode.Reverse, WideMode.Maximum, Options.First | Options.Second,
         ];
 
         foreach (var value in values)
@@ -86,6 +87,26 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
             Assert.True(readOpts.GiveUpHasReason);
         }
     }
+
+    [Fact]
+    public void A_removed_enum_value_fails_while_reading_the_stored_argument()
+    {
+        var type = typeof(SignedMode);
+        var removed = new WorkEnum(type.FullName!, type.Assembly.GetName().Name!, 7);
+        var argument = new StoredArgument((int)StoredArgumentKind.Value, removed);
+        var serializer = _system.Serialization.FindSerializerFor(argument);
+        var bytes = serializer.ToBinary(argument);
+
+        var failure = Assert.ThrowsAny<Exception>(() =>
+            _system.Serialization.Deserialize(bytes, serializer.Identifier, "durable-work-argument-v2"));
+        Assert.Contains(type.FullName!, failure.ToString());
+        Assert.Contains("0x7", failure.ToString());
+    }
+
+    private enum SignedMode : sbyte { Reverse = -1 }
+    private enum WideMode : ulong { Maximum = ulong.MaxValue }
+    [Flags]
+    private enum Options : uint { First = 1, Second = 2 }
 
     [Fact]
     public void A_plain_application_value_can_use_an_existing_serializer_binding()

@@ -85,6 +85,10 @@ public sealed record StoredCall(
     [property: AkkaField(2)] StoredWorkOptions Options) : IStoredWork, IDurableEntityProtocol
 {
     public string Operation => Method.Name;
+
+    /// <summary>The supplied business values in parameter order. <see cref="Arguments"/> also includes delivery placeholders.</summary>
+    public ImmutableArray<object?> BusinessArguments =>
+        [.. Arguments.Where(argument => argument.Kind == (int)StoredArgumentKind.Value).Select(argument => argument.Value)];
 }
 
 /// <summary>A request to another entity, with the target's typed command as its payload.</summary>
