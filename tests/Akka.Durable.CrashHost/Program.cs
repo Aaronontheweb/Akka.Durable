@@ -11,8 +11,9 @@ using LinqToDB;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-var provider = new CrashProvider(args[1], args[2] == "block-provider", args[2] == "block-final-retry");
+var provider = new CrashProvider(args[1], args[2] is "block-provider" or "before-race-answer", args[2] == "block-final-retry");
 CrashChildInboxGate.Path = args[1] + ".child-delivery";
+CrashRaceAnswerGate.Path = args[1] + ".race-answer";
 using var host = new HostBuilder().ConfigureServices(services =>
 {
     services.AddDurableEntities();
@@ -22,6 +23,8 @@ using var host = new HostBuilder().ConfigureServices(services =>
             journalBuilder: journal =>
             {
                 if (args[2] == "block-child") journal.AddWriteEventAdapter<CrashChildInboxGate>("block-child-inbox", [typeof(RunChildFinished)]);
+                if (args[2] == "before-race-answer")
+                    journal.AddWriteEventAdapter<CrashRaceAnswerGate>("block-race-answer", [typeof(StoredWorkflowStep)]);
             })
         .WithLocalReminders(reminders => reminders.WithResolver(system => new DurableEntityReminderResolver(system)))
         .WithCustomSerializer(CrashSerializer.CreateSerializerDetails)
@@ -30,6 +33,7 @@ using var host = new HostBuilder().ConfigureServices(services =>
         .WithDurableWorkflow(CrashParent.Definition)
         .WithDurableWorkflow(CrashChild.Definition)
         .WithDurableWorkflow(CrashBoundedCall.Definition)
+        .WithDurableWorkflow(CrashCallRace.Definition)
         .WithDurableWorkflow(CrashDeadline.Definition));
 }).Build();
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -41,6 +45,7 @@ var run = CrashWorkflow.Definition.Ref(system, runId);
 var parent = CrashParent.Definition.Ref(system, runId);
 var bounded = CrashBoundedCall.Definition.Ref(system, runId);
 var deadline = CrashDeadline.Definition.Ref(system, runId);
+var race = CrashCallRace.Definition.Ref(system, runId);
 var child = CrashChild.Definition.Ref(system, new WorkflowId(ChildAddress.IdFor(CrashParent.Definition.Name.Value, runId.Value, 1)));
 var entity = host.Services.GetRequiredService<IDurableEntityRefs<CrashCommand, ReplyCount, Replied>>().Get(new EntityId(runId.Value));
 
@@ -50,6 +55,12 @@ while (await Console.In.ReadLineAsync(ct) is { } command)
     object? reply = command switch
     {
         "start" => (await run.Start(runId.Value, ct)).Value?.GetType().Name,
+        "start-race" => (await race.Start(runId.Value, ct)).Value?.GetType().Name,
+        "stop-race" => await race.Signal(new Approve("stop"), "stop-once", ct),
+        "finish-race" => await race.Signal(new Approve("reviewed"), "reviewed-once", ct),
+        "race-step" => (await race.GetStatusAsync(ct)).History.Single().AnswerKind,
+        "race-outcome" => await race.WaitForOutcome(ct),
+        "race-outcomes" => await CountOutcomes(CrashCallRace.Definition.Name, runId),
         "start-bounded" => (await bounded.Start(runId.Value, ct)).Value?.GetType().Name,
         "final-attempt-called" => await Called(provider.FinalAttemptCalled),
         "bounded-outcome" => await bounded.WaitForOutcome(ct),
@@ -130,5 +141,20 @@ public sealed class CrashChildInboxGate : IWriteEventAdapter
         using var block = new ManualResetEventSlim();
         block.Wait(TimeSpan.FromMinutes(2));
         throw new InvalidOperationException("The test must kill the writer while the child outcome is in flight.");
+    }
+}
+
+public sealed class CrashRaceAnswerGate : IWriteEventAdapter
+{
+    public static string Path { get; set; } = "";
+    public string Manifest(object evt) => "";
+
+    public object ToJournal(object evt)
+    {
+        if (evt is not StoredWorkflowStep { AnswerKind: WorkflowAnswerKind.CallSignal }) return evt;
+        File.WriteAllText(Path, "signal held, race answer entering the journal");
+        using var block = new ManualResetEventSlim();
+        block.Wait(TimeSpan.FromMinutes(2));
+        throw new InvalidOperationException("The test must kill the writer before its race answer is committed.");
     }
 }

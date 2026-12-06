@@ -37,6 +37,12 @@ type ChildWaitResult<'Signal, 'Outcome> =
     | Signal of 'Signal
     | Deadline of DateTimeOffset
 
+[<RequireQualifiedAccess>]
+type CallWaitResult<'Signal, 'Answer> =
+    | Answered of 'Answer
+    | Signal of 'Signal
+    | Deadline of DateTimeOffset
+
 /// Typed operations for an F# workflow. Wait results are ordinary F# discriminated unions.
 type FSharpWorkflowContext<'Signal when 'Signal : not null> internal (context: WorkflowContext<'Signal>) =
     member _.Id = context.Id
@@ -59,11 +65,37 @@ type FSharpWorkflowContext<'Signal when 'Signal : not null> internal (context: W
             | :? WorkflowDeadline as deadline -> ChildWaitResult.Deadline deadline.At
             | _ -> invalidOp "The runtime returned an invalid workflow child wait result.")
 
+    member _.Wait(call: WorkflowCallHandle<'Answer>, ?until: DateTimeOffset) =
+        context.Wait(call, Option.toNullable until).Map(fun result ->
+            match result.Value with
+            | :? WorkflowCallAnswered<'Answer> as answered -> CallWaitResult.Answered answered.Answer
+            | :? WorkflowSignal<'Signal> as signal -> CallWaitResult.Signal signal.Signal
+            | :? WorkflowDeadline as deadline -> CallWaitResult.Deadline deadline.At
+            | _ -> invalidOp "The runtime returned an invalid workflow call wait result.")
+
     member _.WhenAll([<ParamArray>] children: WorkflowHandle<'ChildSignal, 'Outcome> array) =
         context.WhenAll(children)
 
     member _.Start(workflow: WorkflowType<'Input, 'ChildSignal, 'Outcome>, input: 'Input) =
         context.Start(workflow, input)
+
+    member _.Start([<ReflectedDefinition>] call: Expr<unit -> Task<'T>>, ?policy: UnboundedRetry) =
+        let expression, identity = CallExpression.capture<Func<Task<'T>>, Task<'T>> call
+        context.Start(expression, Option.toObj policy, identity)
+
+    member _.Start([<ReflectedDefinition>] call: Expr<unit -> Task<'T>>, policy: BoundedRetry,
+                   gaveUp: Func<WorkflowCallFailure, 'T>) =
+        let expression, identity = CallExpression.capture<Func<Task<'T>>, Task<'T>> call
+        context.Start(expression, policy, gaveUp, identity)
+
+    member _.Start([<ReflectedDefinition>] call: Expr<unit -> Task>, ?policy: UnboundedRetry) =
+        let expression, identity = CallExpression.capture<Func<Task>, Task> call
+        context.Start(expression, Option.toObj policy, identity)
+
+    member _.Start([<ReflectedDefinition>] call: Expr<unit -> Task>, policy: BoundedRetry,
+                   gaveUp: Func<WorkflowCallFailure, Done>) =
+        let expression, identity = CallExpression.capture<Func<Task>, Task> call
+        context.Start(expression, policy, gaveUp, identity)
 
     member _.Entity(entity: EntityTarget<'Command>) = context.Entity(entity)
 

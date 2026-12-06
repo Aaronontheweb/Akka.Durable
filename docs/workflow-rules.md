@@ -20,9 +20,15 @@ Use a bounded retry with `gaveUp:` when the workflow has a decision to make afte
 
 ## Signals and deadlines
 
-A signal waits in the inbox until a `Wait` consumes it. It does not interrupt a call. To check for a held signal at a decision point, use `await ctx.Wait(until: ctx.Now)` and handle the deadline as well. Add cancellation as a case in your own signal union. Include the reason and who requested it in the signal.
+A signal waits in the inbox until a `Wait` consumes it. A plain `await ctx.Call(...)` lets signals queue until the next wait. To check for a held signal at a decision point, use `await ctx.Wait(until: ctx.Now)` and handle the deadline as well. Add cancellation as a case in your own signal union. Include the reason and who requested it in the signal.
 
 A future deadline lives in Akka.Reminders under the run and step. The journal holds the answer when a wait settles. A refused reminder write fails the operation. There is no fallback timer. Once a step settles, a late wake for that step cannot answer another wait.
+
+## Raced calls
+
+`ctx.Start(() => service.Method(...), policy)` creates a handle. Pass it to `ctx.Wait(handle)` or `ctx.Wait(handle, until: deadline)`. The race uses one step for the call and its answer. The first answer, signal or deadline to commit wins.
+
+If a call loses, the runtime stops its retries and removes its wakes. A retry wake that still arrives is harmless. A late answer is dropped. A bounded call still needs `gaveUp:`. When the call exhausts its retries first, the wait returns the mapped give-up value as `WorkflowCallAnswered<T>`, the same value a plain call returns.
 
 ## Children
 

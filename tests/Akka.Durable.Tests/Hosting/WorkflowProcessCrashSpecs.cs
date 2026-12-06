@@ -71,6 +71,42 @@ public sealed class WorkflowProcessCrashSpecs : IDisposable
         await reader.Stop(ct);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_signal_wins_once_across_a_process_kill_on_either_side_of_the_race_answer(bool committed)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        var mode = committed ? "block-provider" : "before-race-answer";
+        using (var writer = await CrashProcess.Start(Database, Calls, mode, ct))
+        {
+            Assert.Equal("Started", await writer.Send("start-race", ct));
+            Assert.Equal("called", await writer.Send("provider-called", ct));
+            if (committed)
+            {
+                Assert.Equal("Accepted", await writer.Send("stop-race", ct));
+                Assert.Equal("CallSignal", await writer.Send("race-step", ct));
+            }
+            else
+            {
+                await writer.Write("stop-race", ct);
+                await WaitForDelivery(Calls + ".race-answer", ct);
+            }
+            await writer.Kill(ct);
+        }
+
+        using var reader = await CrashProcess.Start(Database, Calls, "normal", ct);
+        Assert.Equal("CallSignal", await reader.Send("race-step", ct));
+        Assert.Equal("Duplicate", await reader.Send("stop-race", ct));
+        Assert.Equal("Accepted", await reader.Send("finish-race", ct));
+        Assert.Equal("stop/reviewed", await reader.Send("race-outcome", ct));
+        Assert.Equal("1", await reader.Send("race-outcomes", ct));
+        Assert.Single(await File.ReadAllLinesAsync(Calls, ct));
+        await reader.Stop(ct);
+    }
+
     [Fact]
     public async Task Killing_the_last_bounded_attempt_gives_up_once_with_the_attempt_count_and_last_error()
     {
@@ -166,9 +202,11 @@ public sealed class WorkflowProcessCrashSpecs : IDisposable
 
         public async Task<string> Send(string command, CancellationToken ct)
         {
-            await process.StandardInput.WriteLineAsync(command.AsMemory(), ct);
+            await Write(command, ct);
             return await Receive("REPLY ", ct);
         }
+
+        public Task Write(string command, CancellationToken ct) => process.StandardInput.WriteLineAsync(command.AsMemory(), ct);
 
         private async Task<string> Receive(string prefix, CancellationToken ct)
         {

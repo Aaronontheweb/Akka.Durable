@@ -57,7 +57,19 @@ if (!workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkfl
     || outcome != 6)
     throw new InvalidOperationException("The workflow did not replay its committed answer.");
 
-Console.WriteLine("Native AOT smoke passed: typed work, enum arguments, pinned dispatch, continuation lookup and workflow replay.");
+var raced = SmokeRacedWorkflow.Definition.Activate(provider);
+var racedReplay = new WorkflowReplay(journal);
+if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", racedReplay), out var racedOutcome)
+    || racedOutcome != 6)
+    throw new InvalidOperationException("The raced workflow did not replay the plain call answer.");
+journal.Append(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.CallSignal)
+    .WithAnswer((SmokeSignal)new SmokeCancel()), static () => { });
+var stoppedReplay = new WorkflowReplay(journal);
+if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", stoppedReplay), out var stoppedOutcome)
+    || stoppedOutcome != -1)
+    throw new InvalidOperationException("The raced workflow did not replay the signal winner.");
+
+Console.WriteLine("Native AOT smoke passed: typed work, enum arguments, pinned dispatch, continuation lookup, plain and raced workflow replay.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>
 {
@@ -96,6 +108,22 @@ public sealed class SmokeWorkflow(Calculator calculator) : Workflow<int, SmokeSi
 
     protected override async Durable<int> Run(int input, WorkflowContext<SmokeSignal> ctx) =>
         input + await ctx.Call(() => calculator.CalculateAsync(input, SmokeMode.Calculate, Durable.Token));
+}
+
+public sealed class SmokeRacedWorkflow(Calculator calculator) : Workflow<int, SmokeSignal, int>
+{
+    public static readonly WorkflowType<int, SmokeSignal, int> Definition = Define<SmokeRacedWorkflow>();
+
+    protected override async Durable<int> Run(int input, WorkflowContext<SmokeSignal> ctx)
+    {
+        var h = ctx.Start(() => calculator.CalculateAsync(input, SmokeMode.Calculate, Durable.Token));
+        return (await ctx.Wait(h)) switch
+        {
+            WorkflowCallAnswered<int> answer => input + answer.Answer,
+            WorkflowSignal<SmokeSignal> stopped => stopped.Signal switch { SmokeCancel => -1 },
+            WorkflowDeadline => -2,
+        };
+    }
 }
 
 internal sealed class SmokeJournal : IWorkflowJournal

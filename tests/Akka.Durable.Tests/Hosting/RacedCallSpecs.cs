@@ -1,0 +1,473 @@
+using Akka.Actor;
+using Akka.Durable.TestKit;
+using Akka.Persistence.Journal;
+using Akka.Reminders;
+using Microsoft.Extensions.Hosting;
+using Xunit;
+
+namespace Akka.Durable.Tests.Hosting;
+
+public sealed partial class DurableAwaitSpecs
+{
+    private static readonly WorkflowId PastCharge = new("past-charge");
+    private static readonly WorkflowId RetryingCharge = new("retrying-charge");
+    private static AwaitInvoice Invoice(string id) => new(id, ReviewAt: DateTimeOffset.UtcNow.AddDays(1));
+
+    [Fact]
+    public async Task Adding_a_race_keeps_the_old_answer_and_allows_cancelling_an_old_retry_and_racing_a_new_call()
+    {
+        await JournalFixture.CaptureAsync(_path, async (database, ct) =>
+        {
+            var failed = Task.FromException<int>(new InvalidOperationException("provider unavailable"));
+            var service = new AwaitPriceService(Task.FromResult(17))
+            {
+                Answer = id => id == RetryingCharge.Value ? failed : Task.FromResult(17),
+            };
+            var reminders = new SwitchableReminderStorage();
+            using var writer = await Host(PlainCardCharge.Definition, service, database, reminders: reminders);
+            var past = Card(writer, PlainCardCharge.Definition, PastCharge);
+            await past.Start(Invoice(PastCharge.Value), ct);
+            Assert.Equal(17, Assert.Single((await Until(past, WorkflowRunState.Running, step: 2)).History).ReadAnswer());
+
+            var retrying = Card(writer, PlainCardCharge.Definition, RetryingCharge);
+            await retrying.Start(Invoice(RetryingCharge.Value), ct);
+            // Initial recovery wake, then the wake for the failed attempt's backoff.
+            await Until(retrying, WorkflowRunState.Running, step: 1, until: _ => reminders.Writes(RetryingCharge.Value) == 2);
+            Assert.Empty((await retrying.GetStatusAsync(ct)).History);
+            Assert.Equal([PastCharge.Value, RetryingCharge.Value], service.Requests);
+            await writer.StopAsync(ct);
+        }, Ct);
+
+        await JournalFixture.RecoverAsync(_path, async (database, ct) =>
+        {
+            var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var service = new AwaitPriceService(answer.Task);
+            using var reader = await Host(RacedCardCharge.Definition, service, database);
+            var past = Card(reader, RacedCardCharge.Definition, PastCharge);
+            await past.Signal(new AwaitVoid("settled", "billing"), "after-charge", ct);
+            Assert.Equal("charged/17/settled", await past.WaitForOutcome(ct));
+            Assert.Equal([WorkflowAnswerKind.Value, WorkflowAnswerKind.Signal],
+                (await past.GetStatusAsync(ct)).History.Select(step => step.AnswerKind));
+
+            var retrying = Card(reader, RacedCardCharge.Definition, RetryingCharge);
+            await retrying.Signal(new AwaitVoid("duplicate", "billing"), "cancel", ct);
+            await Until(retrying, WorkflowRunState.Running, step: 2);
+            Assert.Equal(WorkflowAnswerKind.CallSignal, Assert.Single((await retrying.GetStatusAsync(ct)).History).AnswerKind);
+            await retrying.Signal(new AwaitVoid("settled", "billing"), "after-cancel", ct);
+            Assert.Equal("cancelled/duplicate/settled", await retrying.WaitForOutcome(ct));
+            Assert.Empty(service.Deliveries);
+
+            var fresh = Card(reader, RacedCardCharge.Definition, new WorkflowId("fresh"));
+            await fresh.Start(Invoice("fresh"), ct);
+            await service.Called.Task.WaitAsync(ct);
+            answer.SetResult(23);
+            await Until(fresh, WorkflowRunState.Running, step: 2);
+            await fresh.Signal(new AwaitVoid("settled", "billing"), "after-fresh", ct);
+            Assert.Equal("charged/23/settled", await fresh.WaitForOutcome(ct));
+            Assert.Equal("fresh", Assert.Single(service.Requests));
+            Assert.Equal([1, 2], (await fresh.GetStatusAsync(ct)).History.Select(step => step.Step));
+            await reader.StopAsync(ct);
+        }, Ct);
+    }
+
+    [Fact]
+    public async Task A_renamed_call_key_parks_both_runs_and_an_adapter_or_a_single_acceptance_releases_them()
+    {
+        var ids = new[] { new WorkflowId("invoice-a"), new WorkflowId("invoice-b") };
+        await JournalFixture.CaptureAsync(_path, async (database, ct) =>
+        {
+            var service = new AwaitPriceService(Task.FromResult(17));
+            using var writer = await Host(InvoiceChargeOriginal.Definition, service, database);
+            foreach (var id in ids)
+            {
+                var run = Card(writer, InvoiceChargeOriginal.Definition, id);
+                await run.Start(Invoice(id.Value), ct);
+                await Until(run, WorkflowRunState.Running, step: 2);
+            }
+            Assert.Equal(2, service.Deliveries.Count);
+            await writer.StopAsync(ct);
+        }, Ct);
+
+        await JournalFixture.RecoverAsync(_path, async (database, ct) =>
+        {
+            var service = new AwaitPriceService(Task.FromResult(99));
+            using (var reader = await Host(InvoiceChargeRenamed.Definition, service, database))
+            {
+                foreach (var id in ids)
+                {
+                    var parked = await Until(Card(reader, InvoiceChargeRenamed.Definition, id), WorkflowRunState.Parked, step: 1);
+                    Assert.Contains(RenameChargeKey.Old, parked.Error);
+                    Assert.Contains(RenameChargeKey.New, parked.Error);
+                }
+
+                var first = Card(reader, InvoiceChargeRenamed.Definition, ids[0]);
+                var proposed = (await first.GetStatusAsync(ct)).Operation!;
+                await Assert.ThrowsAsync<InvalidOperationException>(() => first.AcceptStepKeyAsync(2, proposed, ct));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => first.AcceptStepKeyAsync(1, proposed with { Expression = "other" }, ct));
+                await first.AcceptStepKeyAsync(1, proposed, ct);
+                await first.AcceptStepKeyAsync(1, proposed, ct);
+                Assert.Equal(2, (await first.GetStatusAsync(ct)).Step);
+                Assert.Equal(WorkflowRunState.Parked,
+                    (await Card(reader, InvoiceChargeRenamed.Definition, ids[1]).GetStatusAsync(ct)).State);
+                await reader.StopAsync(ct);
+            }
+
+            using var restarted = await Host(InvoiceChargeRenamed.Definition, service, database);
+            var accepted = Card(restarted, InvoiceChargeRenamed.Definition, ids[0]);
+            Assert.Equal(2, (await accepted.GetStatusAsync(ct)).Step);
+            await accepted.Signal(new AwaitVoid("settled", "billing"), "settle", ct);
+            Assert.Equal("charged/17/settled", await accepted.WaitForOutcome(ct));
+            Assert.Equal(RenameChargeKey.Old, (await accepted.GetStatusAsync(ct)).History[0].Key.Expression);
+            Assert.Equal(WorkflowRunState.Parked,
+                (await Card(restarted, InvoiceChargeRenamed.Definition, ids[1]).GetStatusAsync(ct)).State);
+            Assert.Empty(service.Deliveries);
+            await restarted.StopAsync(ct);
+        }, Ct);
+
+        await JournalFixture.RecoverAsync(_path, async (database, ct) =>
+        {
+            var service = new AwaitPriceService(Task.FromResult(99));
+            using var reader = await Host(InvoiceChargeRenamed.Definition, service, database, adaptChargeKey: true);
+            foreach (var id in ids)
+            {
+                var run = Card(reader, InvoiceChargeRenamed.Definition, id);
+                await run.Signal(new AwaitVoid("settled", "billing"), "settle", ct);
+                Assert.Equal("charged/17/settled", await run.WaitForOutcome(ct));
+                Assert.Equal(RenameChargeKey.New, (await run.GetStatusAsync(ct)).History[0].Key.Expression);
+            }
+            Assert.Empty(service.Deliveries);
+            await reader.StopAsync(ct);
+        }, Ct);
+    }
+
+    [Theory]
+    [InlineData(WorkflowAnswerKind.Value)]
+    [InlineData(WorkflowAnswerKind.CallSignal)]
+    [InlineData(WorkflowAnswerKind.CallDeadline)]
+    public async Task Removing_a_race_parks_only_when_the_call_did_not_answer(WorkflowAnswerKind winner)
+    {
+        var providerAnswer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new AwaitPriceService(providerAnswer.Task);
+        using (var writer = await Host(RacedCardCharge.Definition, service))
+        {
+            var run = Card(writer, RacedCardCharge.Definition, Id);
+            var input = winner == WorkflowAnswerKind.CallDeadline ? new AwaitInvoice(Id.Value) : Invoice(Id.Value);
+            await run.Start(input, Ct);
+            if (winner == WorkflowAnswerKind.CallSignal)
+                await run.Signal(new AwaitVoid("duplicate", "operator"), "cancel", Ct);
+            else if (winner == WorkflowAnswerKind.Value)
+                providerAnswer.SetResult(17);
+            var recorded = await Until(run, WorkflowRunState.Running, step: 2);
+            Assert.Equal(winner, Assert.Single(recorded.History).AnswerKind);
+            await writer.StopAsync(Ct);
+        }
+
+        var readerService = new AwaitPriceService(Task.FromResult(99));
+        using var reader = await Host(PlainCardCharge.Definition, readerService);
+        var recovered = Card(reader, PlainCardCharge.Definition, Id);
+        if (winner == WorkflowAnswerKind.Value)
+        {
+            await recovered.Signal(new AwaitVoid("settled", "billing"), "settle", Ct);
+            Assert.Equal("charged/17/settled", await recovered.WaitForOutcome(Ct));
+        }
+        else
+        {
+            var parked = await Until(recovered, WorkflowRunState.Parked, step: 1);
+            Assert.Contains(winner.ToString(), parked.Error);
+        }
+        Assert.Empty(readerService.Deliveries);
+        await reader.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Accepting_the_new_call_key_cannot_change_its_recorded_answer_type()
+    {
+        using (var writer = await Host(InvoiceChargeOriginal.Definition, new AwaitPriceService(Task.FromResult(17))))
+        {
+            var run = Card(writer, InvoiceChargeOriginal.Definition, Id);
+            await run.Start(Invoice(Id.Value), Ct);
+            await Until(run, WorkflowRunState.Running, step: 2);
+            await writer.StopAsync(Ct);
+        }
+
+        var service = new AwaitPriceService(Task.FromResult(99));
+        using var reader = await Host(InvoiceChargeRetyped.Definition, service);
+        var recovered = Card(reader, InvoiceChargeRetyped.Definition, Id);
+        var mismatch = await Until(recovered, WorkflowRunState.Parked, step: 1);
+        await recovered.AcceptStepKeyAsync(1, mismatch.Operation!, Ct);
+        var parked = await Until(recovered, WorkflowRunState.Parked, step: 1);
+        Assert.Contains("System.Int32", parked.Error);
+        Assert.Contains("expected System.String", parked.Error);
+        Assert.Equal(17, Assert.Single(parked.History).ReadAnswer());
+        Assert.Empty(service.Deliveries);
+        await reader.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData("operation", "step kind")]
+    [InlineData("answer", "answer kind")]
+    [InlineData("change", "step change")]
+    public async Task A_new_writer_kind_parks_the_old_reader_at_the_steps_number(string future, string diagnostic)
+    {
+        await JournalFixture.CaptureAsync(_path, async (database, ct) =>
+        {
+            using var host = await Host(PlainCardCharge.Definition, new AwaitPriceService(Task.FromResult(17)), database);
+            var writer = SystemOf(host).ActorOf(Props.Create(() => new JournalScript($"workflow/card-charge/{Id.Value}")));
+            var key = new WorkflowStepKey("Call", Expression: "future");
+            object newer = future switch
+            {
+                "operation" => new StoredWorkflowStep(1, key with { Kind = "FutureStep" }, WorkflowAnswerKind.Value),
+                "answer" => new StoredWorkflowStep(1, key, (WorkflowAnswerKind)100),
+                "change" => new RunStepChange(1, "FutureChange", key),
+                string invalid => throw new ArgumentException(invalid),
+            };
+            await writer.Ask<JournalScript.Done>(new JournalScript.Append([new RunStarted(Invoice(Id.Value), null), newer,
+                new RunFinished(WorkValues.Encode("future outcome")!, DateTimeOffset.UtcNow)]), ct);
+            await host.StopAsync(ct);
+        }, Ct);
+
+        await JournalFixture.RecoverAsync(_path, async (database, ct) =>
+        {
+            var service = new AwaitPriceService(Task.FromResult(17));
+            using var reader = await Host(PlainCardCharge.Definition, service, database);
+            var run = Card(reader, PlainCardCharge.Definition, Id);
+            var parked = await run.GetStatusAsync(ct);
+            Assert.Equal(WorkflowRunState.Parked, parked.State);
+            Assert.Equal(1, parked.Step);
+            Assert.Contains($"unknown {diagnostic}", parked.Error);
+            Assert.Null(parked.Outcome);
+            Assert.Empty(service.Deliveries);
+            await reader.StopAsync(ct);
+        }, Ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_changed_deadline_uses_the_stored_date_until_a_missing_reminder_is_recreated(bool keepReminder)
+    {
+        var reminders = new SwitchableReminderStorage();
+        var input = new AwaitInvoice(Id.Value, ReviewAt: DateTimeOffset.UtcNow.AddMinutes(5));
+        var old = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var writer = await Host(RacedCardCharge.Definition, new AwaitPriceService(old.Task), reminders: reminders))
+        {
+            var run = Card(writer, RacedCardCharge.Definition, Id);
+            await run.Start(input, Ct);
+            Assert.Equal(input.ReviewAt, (await run.GetStatusAsync(Ct)).NextWake);
+            await writer.StopAsync(Ct);
+        }
+
+        var service = new AwaitPriceService(old.Task);
+        using var reader = await Host(LaterRacedCardCharge.Definition, service, reminders: keepReminder ? reminders : null);
+        var recovered = Card(reader, LaterRacedCardCharge.Definition, Id);
+        var waiting = await Until(recovered, WorkflowRunState.Running, step: 1, until: s => s.NextWake.HasValue);
+        var expected = keepReminder ? input.ReviewAt : input.ReviewAt.AddMinutes(5);
+        Assert.Equal(expected, waiting.NextWake);
+        var stored = (await SystemOf(reader).ReminderClient().CreateClient("card-charge", Id.Value).ListRemindersAsync(Ct)).Reminders;
+        var deadline = Assert.Single(stored, item => item.Key.Name == "durable-run-1-call-deadline");
+        Assert.Equal(expected, deadline.When);
+        deadline.Deliver(SystemOf(reader));
+        Assert.Equal($"deadline/{expected.UtcTicks}", await recovered.WaitForOutcome(Ct));
+        var step = Assert.Single((await recovered.GetStatusAsync(Ct)).History);
+        Assert.Equal(expected, step.At);
+        Assert.Equal(WorkflowAnswerKind.CallDeadline, step.AnswerKind);
+        await reader.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_call_that_loses_drops_a_late_answer_and_its_leftover_wake_cannot_affect_the_next_step(bool refuseRemoval)
+    {
+        var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new AwaitPriceService(answer.Task);
+        var reminders = new SwitchableReminderStorage { RefuseRemovalOf = refuseRemoval ? "durable-run-1" : null };
+        using var host = await Host(RacedCardCharge.Definition, service, reminders: reminders);
+        var run = Card(host, RacedCardCharge.Definition, Id);
+        await run.Start(Invoice(Id.Value), Ct);
+        await service.Called.Task.WaitAsync(Ct);
+        var client = SystemOf(host).ReminderClient().CreateClient("card-charge", Id.Value);
+        Assert.Equal(2, (await client.ListRemindersAsync(Ct)).Reminders.Count);
+
+        await run.Signal(new AwaitVoid("cancelled", "billing"), "cancel", Ct);
+        var waiting = await Until(run, WorkflowRunState.Running, step: 2);
+        Assert.Equal(WorkflowAnswerKind.CallSignal, Assert.Single(waiting.History).AnswerKind);
+        Assert.Null(waiting.NextWake);
+        var left = (await client.ListRemindersAsync(Ct)).Reminders;
+        if (refuseRemoval)
+        {
+            Assert.Equal(1, reminders.FailedRemovals);
+            Assert.Single(left).Deliver(SystemOf(host));
+        }
+        else Assert.Empty(left);
+
+        answer.SetResult(99);
+        await run.Signal(new AwaitVoid("settled", "billing"), "settle", Ct);
+        Assert.Equal("cancelled/cancelled/settled", await run.WaitForOutcome(Ct));
+        var finished = await run.GetStatusAsync(Ct);
+        Assert.Equal(["cancel", "settle"], finished.ConsumedSignals);
+        Assert.Equal([WorkflowAnswerKind.CallSignal, WorkflowAnswerKind.Signal], finished.History.Select(step => step.AnswerKind));
+        Assert.Single(service.Deliveries);
+        await host.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task A_bounded_raced_call_returns_the_mapped_give_up_as_its_answer()
+    {
+        var service = new AwaitPriceService(Task.FromException<int>(new InvalidOperationException("provider unavailable")));
+        using var host = await Host(BoundedRacedCardCharge.Definition, service);
+        var run = Card(host, BoundedRacedCardCharge.Definition, Id);
+        await run.Start(Invoice(Id.Value), Ct);
+        Assert.Equal("-1", await run.WaitForOutcome(Ct));
+        var step = Assert.Single((await run.GetStatusAsync(Ct)).History);
+        Assert.Equal(WorkflowAnswerKind.GaveUp, step.AnswerKind);
+        Assert.Equal(1, step.Attempts);
+        Assert.Equal("provider unavailable", step.ReadAnswer());
+        Assert.Single(service.Deliveries);
+        await host.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task A_refused_race_deadline_nacks_before_dispatch()
+    {
+        var service = new AwaitPriceService(Task.FromResult(17));
+        var reminders = new SwitchableReminderStorage { Failing = true };
+        using var host = await Host(RacedCardCharge.Definition, service, reminders: reminders);
+        var run = Card(host, RacedCardCharge.Definition, Id);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => run.Start(Invoice(Id.Value), Ct));
+        Assert.Contains("Unable to store reminder", error.Message);
+        Assert.Empty(service.Deliveries);
+        Assert.Empty((await run.GetStatusAsync(Ct)).History);
+        Assert.Equal(1, reminders.FailedWrites);
+        await host.StopAsync(Ct);
+    }
+
+    private static WorkflowRunRef<AwaitInvoice, AwaitInvoiceSignal, string> Card(IHost host,
+        WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> definition, WorkflowId id) => definition.Ref(SystemOf(host), id);
+
+    public sealed class RenameChargeKey : IReadEventAdapter
+    {
+        public const string Old = "() => charges.StartCharge(invoiceNumber, Durable.Delivery, Durable.Token)";
+        public const string New = "() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token)";
+
+        public IEventSequence FromJournal(object evt, string manifest) => EventSequence.Single(
+            evt is StoredWorkflowStep { Key.Kind: "Call", Key.Expression: Old } step
+                && step.Key.Operation?.StartsWith(typeof(IInvoiceCharges).FullName + ".StartCharge ", StringComparison.Ordinal) == true
+                ? step with { Key = step.Key with { Expression = New } }
+                : evt);
+    }
+}
+
+public interface IInvoiceCharges
+{
+    Task<int> StartCharge(string invoice, WorkDelivery delivery, CancellationToken cancellationToken);
+    Task<string> StartChargeText(string invoice, WorkDelivery delivery, CancellationToken cancellationToken);
+}
+
+public sealed class PlainCardCharge(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<PlainCardCharge>("card-charge");
+    internal static readonly UnboundedRetry ChargePolicy = Retry.UntilAcknowledged(TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var charge = await ctx.Call(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), ChargePolicy);
+        return ChargeStep.Finished(await ctx.Wait(), charge);
+    }
+}
+
+public sealed class RacedCardCharge(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<RacedCardCharge>("card-charge");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var h = ctx.Start(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), PlainCardCharge.ChargePolicy);
+        var result = (await ctx.Wait(h, until: input.ReviewAt)) switch
+        {
+            WorkflowCallAnswered<int> answered => $"charged/{answered.Answer}",
+            WorkflowSignal<AwaitInvoiceSignal> stopped => stopped.Signal switch
+            {
+                AwaitVoid cancel => $"cancelled/{cancel.Reason}",
+            },
+            WorkflowDeadline => "deadline",
+        };
+        return (await ctx.Wait()) switch
+        {
+            AwaitVoid settled => $"{result}/{settled.Reason}",
+        };
+    }
+}
+
+public sealed class InvoiceChargeOriginal(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<InvoiceChargeOriginal>("rename-charge");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var invoiceNumber = input.Id;
+        var charge = await ctx.Call(() => charges.StartCharge(invoiceNumber, Durable.Delivery, Durable.Token));
+        return ChargeStep.Finished(await ctx.Wait(), charge);
+    }
+}
+
+public sealed class InvoiceChargeRenamed(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<InvoiceChargeRenamed>("rename-charge");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var invoiceId = input.Id;
+        var charge = await ctx.Call(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
+        return ChargeStep.Finished(await ctx.Wait(), charge);
+    }
+}
+
+public sealed class InvoiceChargeRetyped(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<InvoiceChargeRetyped>("rename-charge");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx) =>
+        await ctx.Call(() => charges.StartChargeText(input.Id, Durable.Delivery, Durable.Token));
+}
+
+internal static class ChargeStep
+{
+    internal static string Finished(AwaitInvoiceSignal signal, int charge) => signal switch
+    {
+        AwaitVoid closed => $"charged/{charge}/{closed.Reason}",
+    };
+}
+
+public sealed class LaterRacedCardCharge(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<LaterRacedCardCharge>("card-charge");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var h = ctx.Start(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), PlainCardCharge.ChargePolicy);
+        return (await ctx.Wait(h, until: input.ReviewAt.AddMinutes(5))) switch
+        {
+            WorkflowCallAnswered<int> answered => $"charged/{answered.Answer}",
+            WorkflowSignal<AwaitInvoiceSignal> => "cancelled",
+            WorkflowDeadline deadline => $"deadline/{deadline.At.UtcTicks}",
+        };
+    }
+}
+
+public sealed class BoundedRacedCardCharge(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<BoundedRacedCardCharge>("bounded-card-charge");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var h = ctx.Start(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), Retry.Once,
+            gaveUp: failure => -failure.Attempts!.Value);
+        return (await ctx.Wait(h)) switch
+        {
+            WorkflowCallAnswered<int> answered => answered.Answer.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            WorkflowSignal<AwaitInvoiceSignal> => "cancelled",
+            WorkflowDeadline => "deadline",
+        };
+    }
+}
