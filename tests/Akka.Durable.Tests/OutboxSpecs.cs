@@ -47,10 +47,10 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
             .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
             .WithLocalReminders(reminders => reminders
             .WithStorage(_ => _reminders)
-            .WithResolver(_ => new SpawnedEntityResolver(_spawned)));
+            .WithResolver(_ => _resolver));
     }
 
-    private readonly ConcurrentDictionary<string, IActorRef> _spawned = new();
+    private readonly SpawnedEntityResolver _resolver = new();
 
     private StoredCall Stored(string name, RetryPolicy? policy = null) =>
         (StoredCall)WorkRuntime.Store(ProbeEntity.CallProbe(_world, name, policy), DateTimeOffset.UnixEpoch, headers: null);
@@ -65,7 +65,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var definition = ProbeEntity.Definition(_world, Options);
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
+        return _resolver.Spawn(Sys, id, Props.Create(() =>
             new EntityActor<CounterState, CounterCommand, CounterEvent>(entityId, definition, services, time)));
     }
 
@@ -75,7 +75,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var definition = Outbox.Definition with { Options = Options };
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
+        return _resolver.Spawn(Sys, id, Props.Create(() =>
             new EntityActor<OutboxState, OutboxCommand, OutboxEvent>(entityId, definition, services, time)));
     }
 

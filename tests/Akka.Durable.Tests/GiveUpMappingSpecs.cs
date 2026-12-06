@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
@@ -29,13 +28,13 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
     protected override void ConfigureServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddSingleton(World).AddScoped<BellService>();
 
-    private readonly ConcurrentDictionary<string, IActorRef> _spawned = new();
+    private readonly SpawnedEntityResolver _resolver = new();
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
         builder.WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
-            .WithResolver(_ => new SpawnedEntityResolver(_spawned)));
+            .WithResolver(_ => _resolver));
     }
 
     /// <summary>The definition the entity runs with.</summary>
@@ -48,7 +47,7 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
         var definition = Definition(options);
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
+        return _resolver.Spawn(Sys, id, Props.Create(() =>
             new EntityActor<BellState, BellCommand, BellEvent>(entityId, definition, services, time)));
     }
 
