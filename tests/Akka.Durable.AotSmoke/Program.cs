@@ -51,7 +51,7 @@ if (workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflo
     throw new InvalidOperationException("The workflow did not suspend at its durable call.");
 var answer = await WorkRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, provider,
     new WorkDelivery("smoke/1", 1), CancellationToken.None);
-journal.Append(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.Value).WithAnswer(answer), static () => { });
+journal.Add(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.Value).WithAnswer(answer));
 var secondReplay = new WorkflowReplay(journal);
 if (!workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflow.Definition.Name, "smoke", secondReplay), out var outcome)
     || outcome != 6)
@@ -62,14 +62,20 @@ var racedReplay = new WorkflowReplay(journal);
 if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", racedReplay), out var racedOutcome)
     || racedOutcome != 6)
     throw new InvalidOperationException("The raced workflow did not replay the plain call answer.");
-journal.Append(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.CallSignal)
-    .WithAnswer((SmokeSignal)new SmokeCancel()), static () => { });
-var stoppedReplay = new WorkflowReplay(journal);
+var signaled = new SmokeJournal();
+signaled.Add(new StoredWorkflowStep(2, new WorkflowStepKey("WaitCall", "1"), WorkflowAnswerKind.Signal)
+    .WithAnswer((SmokeSignal)new SmokeCancel()));
+var stoppingReplay = new WorkflowReplay(signaled);
+if (raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", stoppingReplay), out _)
+    || stoppingReplay.Pending is not { Step: 1, Request: WorkflowCallStop })
+    throw new InvalidOperationException("The handle did not replay the signal and suspend at Stop.");
+signaled.Stop = new RunStepChange(1, RunStepChange.StopCall, pending.Key);
+var stoppedReplay = new WorkflowReplay(signaled);
 if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", stoppedReplay), out var stoppedOutcome)
     || stoppedOutcome != -1)
-    throw new InvalidOperationException("The raced workflow did not replay the signal winner.");
+    throw new InvalidOperationException("The handle did not replay the stopped call.");
 
-Console.WriteLine("Native AOT smoke passed: typed work, enum arguments, pinned dispatch, continuation lookup, plain and raced workflow replay.");
+Console.WriteLine("Native AOT smoke passed: typed work, enum arguments, pinned dispatch, continuation lookup, plain call and call handle replay.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>
 {
@@ -117,7 +123,10 @@ public sealed class SmokeRacedWorkflow(Calculator calculator) : Workflow<int, Sm
     protected override async Durable<int> Run(int input, WorkflowContext<SmokeSignal> ctx)
     {
         var h = ctx.Start(() => calculator.CalculateAsync(input, SmokeMode.Calculate, Durable.Token));
-        return (await ctx.Wait(h)) switch
+        var waited = await ctx.Wait(h);
+        if (waited is WorkflowSignal<SmokeSignal> or WorkflowDeadline)
+            await h.Stop();
+        return waited switch
         {
             WorkflowCallAnswered<int> answer => input + answer.Answer,
             WorkflowSignal<SmokeSignal> stopped => stopped.Signal switch { SmokeCancel => -1 },
@@ -128,13 +137,13 @@ public sealed class SmokeRacedWorkflow(Calculator calculator) : Workflow<int, Sm
 
 internal sealed class SmokeJournal : IWorkflowJournal
 {
-    private StoredWorkflowStep? _step;
+    private readonly SortedDictionary<int, StoredWorkflowStep> _steps = [];
+    internal RunStepChange? Stop { get; set; }
 
-    public StoredWorkflowStep? Read(int step) => _step?.Step == step ? _step : null;
+    public StoredWorkflowStep? Read(int step) => _steps.GetValueOrDefault(step);
+    public RunStepChange? ReadStop(int step) => Stop?.Step == step ? Stop : null;
+    public (int Step, WorkflowStepKey Key)? NextRecordedAfter(int step) =>
+        _steps.Values.FirstOrDefault(answer => answer.Step > step) is { } next ? (next.Step, next.Key) : null;
 
-    public void Append(IDurableJournalRecord record, Action committed)
-    {
-        _step = (StoredWorkflowStep)record;
-        committed();
-    }
+    internal void Add(StoredWorkflowStep step) => _steps.Add(step.Step, step);
 }

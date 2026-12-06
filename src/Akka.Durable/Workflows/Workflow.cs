@@ -162,15 +162,18 @@ public sealed class WorkflowCall<TResult>
         return new(_replay, _call, _policy, _hasAnswer, _gaveUp, _expression, description);
     }
 
-    public WorkflowAwait<TResult> GetAwaiter() => Await(Read);
+    public WorkflowAwait<TResult> GetAwaiter()
+    {
+        var (key, request, description) = Operation();
+        return _replay.Await(key, Read, request, description);
+    }
 
-    internal WorkflowAwait<T> Await<T>(Func<StoredWorkflowStep, T> read, WorkflowCallRace? race = null)
+    internal (WorkflowStepKey Key, WorkflowCallRequest Request, string? Description) Operation()
     {
         var stored = WorkRuntime.DescribeCall(_call, _policy, _hasAnswer, _description);
         var key = new WorkflowStepKey("Call", WorkflowIdentity.TypeName(_call.ServiceType),
             $"{stored.Operation} {WorkRuntime.Signature(_call.Method, pinned: true)}", _expression);
-        return _replay.Await(key, read, new WorkflowCallRequest(_call, stored, _hasAnswer ? typeof(TResult) : null, race),
-            _description);
+        return (key, new WorkflowCallRequest(_call, stored, _hasAnswer ? typeof(TResult) : null), _description);
     }
 
     internal TResult Read(StoredWorkflowStep step)
@@ -208,8 +211,9 @@ internal static class WorkflowIdentity
 }
 
 internal sealed record WorkflowWait(DateTimeOffset Until, ChildAddress? Child = null);
-internal sealed record WorkflowCallRequest(ServiceCall Call, StoredCall Stored, Type? AnswerType, WorkflowCallRace? Race);
-internal sealed record WorkflowCallRace(DateTimeOffset? Until);
+internal sealed record WorkflowCallRequest(ServiceCall Call, StoredCall Stored, Type? AnswerType);
+internal sealed record WorkflowCallWait(int CallStep, DateTimeOffset? Until);
+internal sealed record WorkflowCallStop;
 
 internal static class WorkflowAnswers
 {

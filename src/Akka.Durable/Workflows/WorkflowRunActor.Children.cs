@@ -81,7 +81,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome>
         });
     }
 
-    private void Join(WorkflowOperation operation, Action<Exception?>? reply)
+    private void Join(WorkflowOperation operation, Action<Exception?>? reply, Action ready)
     {
         if (operation.Request is ChildAddress child)
         {
@@ -107,7 +107,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome>
                 return;
             }
         }
-        reply?.Invoke(null);
+        ready();
     }
 
     private void EnsureUnconsumed(ChildAddress child)
@@ -170,7 +170,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome>
         _sendingOutcome = false;
         if (result.Error is null)
         {
-            Append(RunChildAck.Instance, static () => { }, settledWake: 0);
+            Append(RunChildAck.Instance, static () => { }, settledWake: WakeKey(0));
             return;
         }
         _log.Warning(result.Error, "Workflow {0} could not deliver its outcome to its parent", PersistenceId);

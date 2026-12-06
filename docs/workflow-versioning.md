@@ -32,7 +32,7 @@ public sealed class TranslateChargeReply : IReadEventAdapter
 
 Retain the old serializer while any journal still carries the old payload.
 
-## Add a race to a card charge
+## Change a card charge to use a handle
 
 The first version waits for the charge service. The retry policy uses `Retry.UntilAcknowledged`.
 
@@ -44,7 +44,11 @@ The next version also waits for the invoice to be voided or reach its review dat
 
 ```csharp
 var h = ctx.Start(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), ChargePolicy);
-var result = (await ctx.Wait(h, until: input.ReviewAt)) switch
+var waited = await ctx.Wait(h, until: input.ReviewAt);
+if (waited is WorkflowSignal<InvoiceSignal> or WorkflowDeadline)
+    await h.Stop();
+
+var result = waited switch
 {
     WorkflowCallAnswered<int> answered => $"charged/{answered.Answer}",
     WorkflowSignal<InvoiceSignal> stopped => stopped.Signal switch
@@ -55,9 +59,11 @@ var result = (await ctx.Wait(h, until: input.ReviewAt)) switch
 };
 ```
 
-A run past the call gets its recorded charge answer and continues. A run still retrying can now consume a void signal and stop retrying. A new run uses the same race from its first attempt. The call keeps its step number and expression. The handle wait uses that same step. Use a deadline from the input or an earlier step to keep the step order.
+A run past the call gets its recorded answer. It keeps the same next step. A run still retrying keeps the call's step, delivery ID and attempt count. It can now take a void signal and stop the charge. It can also keep retrying. A new run can read signals from its first wait.
 
-When you remove a race, a recorded call answer still works. A run that needs to replay a signal or deadline winner parks at that step. Keep the race until those runs finish.
+When a signal or deadline wins, the wait uses the next step. Only runs that record such a winner have this extra step. This example stops the call. To keep it running, leave out the stop and wait again on the same handle. Use a deadline from the input or a step that the old path already runs.
+
+A plain call can read a handle's answer or resume its pending retry if the handle recorded no signal, deadline or stop. A stopped call parks at the call step. A run with a recorded handle wait parks when the plain path skips it, even if the call answered. Keep the handle path for these inputs until their runs finish.
 
 ## Rename a variable in a recorded call
 
@@ -68,10 +74,11 @@ var charge = await ctx.Call(() => charges.StartCharge(invoiceNumber, Durable.Del
 
 ```csharp
 var invoiceId = input.Id;
-var charge = await ctx.Call(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
+var charge = ctx.Start(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
+var result = await ctx.Wait(charge);
 ```
 
-The two expressions have the same meaning. Their text differs, so runs past the call park at that step. Status shows both texts. An adapter can release every affected run. Bind it to `StoredWorkflowStep` under the journal plugin.
+The call still uses the original step. The new variable changes the expression text, so runs past the call park at that step. Status shows both texts. An adapter can release every affected run. Bind it to `StoredWorkflowStep` under the journal plugin.
 
 ```csharp
 public sealed class RenameChargeKey : IReadEventAdapter
@@ -99,14 +106,14 @@ The journal keeps the approval. Replay checks the approved key and still checks 
 
 ## Change a signal or deadline
 
-Update exhaustive switches over the workflow signal when you add a case. This includes switches inside a call or child race.
+Update exhaustive switches over the workflow signal when you add a case. This includes switches over signals returned from call and child waits.
 
 A pending wait keeps the deadline in its reminder row. If the row is missing when the run activates, it uses the current deadline expression. A deadline that already won keeps the time in its recorded answer.
 
 ## Check an upgrade
 
-Use `JournalFixture.CaptureAsync` to save a SQLite journal from a host with the old writer. Stop it after it commits an answer and before the next wait settles. Use `JournalFixture.RecoverAsync` to open a copy from the new reader. Bind its adapter if you changed the stored shape. Assert the old path, the outcome, and the number of service calls. Start a new run with the new input version and assert its path too.
+Use `JournalFixture.CaptureAsync` to save a SQLite journal from a host with the old writer. Keep one run past the call and one in its retry wait. Use `JournalFixture.RecoverAsync` to open a copy from the new reader. Bind its adapter if you changed the stored shape. Assert the old path, the outcome, and the number of service calls. Start a new run with the new input version and assert its path too.
 
 When replay finds a mismatch, `GetStatusAsync` shows `Parked`, the step number, and both step identities. When a reader meets an unknown step or answer kind in a workflow record, it parks at that step. A reader that knows that kind can activate the run and replay it.
 
-Upgrade workflow hosts to alpha.5 before writing alpha.5 race winners or key approvals. Alpha.5 introduces the record format that lets readers identify future kinds by step.
+Upgrade all workflow hosts to alpha.6 before new code writes handle waits or stops. Alpha.5's `CallSignal` and `CallDeadline` answer kinds never reached production. Alpha.6 removes them and parks any run that still has one. The status names the retired kind. Start test runs with a fresh journal if they carry those alpha.5 answers.

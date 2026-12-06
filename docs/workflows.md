@@ -38,26 +38,48 @@ Pass the same signal ID if you retry delivery. The run stores accepted signals i
 
 ## Read progress
 
-`GetStatusAsync` reports the current step, operation and description. `PendingCall` names the outstanding service call. `NextWake` gives the earliest active reminder time. `History` contains committed answers in step order. `ConsumedSignals` lists the IDs of the signals a step consumed. A finished run reports its outcome. A parked run reports the replay error and its step. `WaitForStatusAsync` waits for a matching live status. `WatchStatusAsync` streams snapshots through the finished snapshot. `WaitForOutcome` returns the finished outcome. Use `AcceptStepKeyAsync` when an operator verifies a key mismatch for one run. See [Workflow versioning](workflow-versioning.md).
+`GetStatusAsync` reports the current step, operation and description. `PendingCall` names the call at the current step, including when `Wait(handle)` is waiting for its answer. `NextWake` gives the earliest active reminder time. `History` contains committed answers in step order. `ConsumedSignals` lists the IDs of the signals a step consumed. A finished run reports its outcome. A parked run reports the replay error and its step. `WaitForStatusAsync` waits for a matching live status. `WatchStatusAsync` streams snapshots through the finished snapshot. `WaitForOutcome` returns the finished outcome. Use `AcceptStepKeyAsync` when an operator verifies a key mismatch for one run. See [Workflow versioning](workflow-versioning.md).
 
-## Race a service call
+## Wait on a service call
 
-Use `ctx.Start` and `ctx.Wait` when a signal must reach the workflow during a call or its retry wait.
+Use `ctx.Start` when the workflow needs to read signals while a call runs or retries. Keep the handle and wait on it again after a signal or deadline.
 
 ```csharp
-var charge = ctx.Start(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), ChargePolicy);
-return (await ctx.Wait(charge, until: input.ReviewAt)) switch
+var report = ctx.Start(() => reports.SendFailure(input.Invoice, Durable.Delivery, Durable.Token), ReportPolicy);
+var paid = false;
+while (true)
 {
-    WorkflowCallAnswered<int> answered => new ChargeStarted(answered.Answer),
-    WorkflowSignal<InvoiceSignal> stopped => stopped.Signal switch
+    switch (await ctx.Wait(report))
     {
-        VoidRequested cancel => new CollectionCancelled(cancel.Reason),
-    },
-    WorkflowDeadline => new ReviewNeeded(),
-};
+        case WorkflowCallAnswered<Done>:
+            return paid ? (InvoiceOutcome)new InvoicePaid() : new FailureReported();
+        case WorkflowSignal<InvoiceSignal> signal:
+            paid |= signal.Signal switch
+            {
+                PaymentSucceeded => true,
+                VoidRequested => false,
+            };
+            if (paid && !input.IsFinalReport)
+            {
+                await report.Stop();
+                return new InvoicePaid();
+            }
+            break;
+        case WorkflowDeadline:
+            break;
+    }
+}
 ```
 
-Omit `until:` to race only the call and a signal. The wait runs the call and records the first winner. If a signal or deadline wins, the call stops retrying. An attempt already sent may still do its work. Handle that possibility in the signal or deadline branch.
+In this slice the workflow keeps a final report running until delivery succeeds. It stops a report for an intermediate failure after a payment succeeds.
+
+Use `ctx.Wait(report, until: deadline)` to wait for a date as well. A signal or deadline leaves the call running. The call answer stays at the step where `ctx.Start` ran. A signal or deadline that wins takes its own step. An answer returned by `Wait` takes no extra step.
+
+Await `report.Stop()` to stop retries. For a pending call, the workflow removes the call's wake and records the stop. If the call already answered, the stop completes immediately. An attempt already sent can still do its work. The workflow drops its late answer. A wait after an explicit stop fails with the call's step number.
+
+When `Run` returns, the workflow stops any unanswered call that it waited on and still holds open. A refused removal fails the operation. Await a wait on each handle before returning from `Run`.
+
+In F#, use `let handle = ctx.Start(fun () -> ...)` and `match! ctx.Wait(handle) with` inside `durable { }`. The cases are `CallWaitResult.Answered`, `CallWaitResult.Signal` and `CallWaitResult.Deadline`. Use `let! _ = handle.Stop()` to stop retries.
 
 See [Migrate to 0.2](migrating-to-0.2.md#move-an-alpha2-workflow-to-durable-await) to move an alpha.2 workflow.
 

@@ -14,7 +14,7 @@ public sealed partial class DurableAwaitSpecs
     private static AwaitInvoice Invoice(string id) => new(id, ReviewAt: DateTimeOffset.UtcNow.AddDays(1));
 
     [Fact]
-    public async Task Adding_a_race_keeps_the_old_answer_and_allows_cancelling_an_old_retry_and_racing_a_new_call()
+    public async Task Adding_a_handle_keeps_the_old_answer_and_allows_stopping_an_old_retry_and_awaiting_a_new_call()
     {
         await JournalFixture.CaptureAsync(_path, async (database, ct) =>
         {
@@ -51,8 +51,10 @@ public sealed partial class DurableAwaitSpecs
 
             var retrying = Card(reader, RacedCardCharge.Definition, RetryingCharge);
             await retrying.Signal(new AwaitVoid("duplicate", "billing"), "cancel", ct);
-            await Until(retrying, WorkflowRunState.Running, step: 2);
-            Assert.Equal(WorkflowAnswerKind.CallSignal, Assert.Single((await retrying.GetStatusAsync(ct)).History).AnswerKind);
+            var stopped = await Until(retrying, WorkflowRunState.Running, step: 3);
+            var consumed = Assert.Single(stopped.History);
+            Assert.Equal(2, consumed.Step);
+            Assert.Equal(WorkflowAnswerKind.Signal, consumed.AnswerKind);
             await retrying.Signal(new AwaitVoid("settled", "billing"), "after-cancel", ct);
             Assert.Equal("cancelled/duplicate/settled", await retrying.WaitForOutcome(ct));
             Assert.Empty(service.Deliveries);
@@ -142,23 +144,25 @@ public sealed partial class DurableAwaitSpecs
 
     [Theory]
     [InlineData(WorkflowAnswerKind.Value)]
-    [InlineData(WorkflowAnswerKind.CallSignal)]
-    [InlineData(WorkflowAnswerKind.CallDeadline)]
-    public async Task Removing_a_race_parks_only_when_the_call_did_not_answer(WorkflowAnswerKind winner)
+    [InlineData(WorkflowAnswerKind.Signal)]
+    [InlineData(WorkflowAnswerKind.Deadline)]
+    public async Task Removing_a_handle_parks_runs_that_stopped_the_call(WorkflowAnswerKind winner)
     {
         var providerAnswer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var service = new AwaitPriceService(providerAnswer.Task);
         using (var writer = await Host(RacedCardCharge.Definition, service))
         {
             var run = Card(writer, RacedCardCharge.Definition, Id);
-            var input = winner == WorkflowAnswerKind.CallDeadline ? new AwaitInvoice(Id.Value) : Invoice(Id.Value);
+            var input = winner == WorkflowAnswerKind.Deadline ? new AwaitInvoice(Id.Value) : Invoice(Id.Value);
             await run.Start(input, Ct);
-            if (winner == WorkflowAnswerKind.CallSignal)
+            if (winner == WorkflowAnswerKind.Signal)
                 await run.Signal(new AwaitVoid("duplicate", "operator"), "cancel", Ct);
             else if (winner == WorkflowAnswerKind.Value)
                 providerAnswer.SetResult(17);
-            var recorded = await Until(run, WorkflowRunState.Running, step: 2);
-            Assert.Equal(winner, Assert.Single(recorded.History).AnswerKind);
+            var recorded = await Until(run, WorkflowRunState.Running, step: winner == WorkflowAnswerKind.Value ? 2 : 3);
+            var answer = Assert.Single(recorded.History);
+            Assert.Equal(winner, answer.AnswerKind);
+            Assert.Equal(winner == WorkflowAnswerKind.Value ? 1 : 2, answer.Step);
             await writer.StopAsync(Ct);
         }
 
@@ -173,7 +177,7 @@ public sealed partial class DurableAwaitSpecs
         else
         {
             var parked = await Until(recovered, WorkflowRunState.Parked, step: 1);
-            Assert.Contains(winner.ToString(), parked.Error);
+            Assert.Contains("step 1 was stopped", parked.Error);
         }
         Assert.Empty(readerService.Deliveries);
         await reader.StopAsync(Ct);
@@ -204,10 +208,12 @@ public sealed partial class DurableAwaitSpecs
     }
 
     [Theory]
-    [InlineData("operation", "step kind")]
-    [InlineData("answer", "answer kind")]
-    [InlineData("change", "step change")]
-    public async Task A_new_writer_kind_parks_the_old_reader_at_the_steps_number(string future, string diagnostic)
+    [InlineData("operation", "step kind", "FutureStep")]
+    [InlineData("answer", "answer kind", "100")]
+    [InlineData("change", "step change", "FutureChange")]
+    [InlineData("call-signal", "answer kind", "CallSignal")]
+    [InlineData("call-deadline", "answer kind", "CallDeadline")]
+    public async Task An_unrecognized_writer_kind_parks_the_reader_at_the_steps_number(string future, string diagnostic, string name)
     {
         await JournalFixture.CaptureAsync(_path, async (database, ct) =>
         {
@@ -219,6 +225,9 @@ public sealed partial class DurableAwaitSpecs
                 "operation" => new StoredWorkflowStep(1, key with { Kind = "FutureStep" }, WorkflowAnswerKind.Value),
                 "answer" => new StoredWorkflowStep(1, key, (WorkflowAnswerKind)100),
                 "change" => new RunStepChange(1, "FutureChange", key),
+                "call-signal" => new StoredWorkflowStep(1, key, (WorkflowAnswerKind)5, SignalId: "old")
+                    .WithAnswer((AwaitInvoiceSignal)new AwaitVoid("obsolete", "billing")),
+                "call-deadline" => new StoredWorkflowStep(1, key, (WorkflowAnswerKind)6),
                 string invalid => throw new ArgumentException(invalid),
             };
             await writer.Ask<JournalScript.Done>(new JournalScript.Append([new RunStarted(Invoice(Id.Value), null), newer,
@@ -234,7 +243,7 @@ public sealed partial class DurableAwaitSpecs
             var parked = await run.GetStatusAsync(ct);
             Assert.Equal(WorkflowRunState.Parked, parked.State);
             Assert.Equal(1, parked.Step);
-            Assert.Contains($"unknown {diagnostic}", parked.Error);
+            Assert.Contains($"unknown {diagnostic} '{name}'", parked.Error);
             Assert.Null(parked.Outcome);
             Assert.Empty(service.Deliveries);
             await reader.StopAsync(ct);
@@ -264,20 +273,21 @@ public sealed partial class DurableAwaitSpecs
         var expected = keepReminder ? input.ReviewAt : input.ReviewAt.AddMinutes(5);
         Assert.Equal(expected, waiting.NextWake);
         var stored = (await SystemOf(reader).ReminderClient().CreateClient("card-charge", Id.Value).ListRemindersAsync(Ct)).Reminders;
-        var deadline = Assert.Single(stored, item => item.Key.Name == "durable-run-1-call-deadline");
+        var deadline = Assert.Single(stored, item => item.Key.Name == "durable-run-2-wait-call-1");
         Assert.Equal(expected, deadline.When);
         deadline.Deliver(SystemOf(reader));
         Assert.Equal($"deadline/{expected.UtcTicks}", await recovered.WaitForOutcome(Ct));
         var step = Assert.Single((await recovered.GetStatusAsync(Ct)).History);
         Assert.Equal(expected, step.At);
-        Assert.Equal(WorkflowAnswerKind.CallDeadline, step.AnswerKind);
+        Assert.Equal(2, step.Step);
+        Assert.Equal(WorkflowAnswerKind.Deadline, step.AnswerKind);
         await reader.StopAsync(Ct);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_call_that_loses_drops_a_late_answer_and_its_leftover_wake_cannot_affect_the_next_step(bool refuseRemoval)
+    public async Task An_explicit_stop_drops_a_late_answer_and_nacks_if_the_wake_cannot_be_removed(bool refuseRemoval)
     {
         var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var service = new AwaitPriceService(answer.Task);
@@ -289,24 +299,36 @@ public sealed partial class DurableAwaitSpecs
         var client = SystemOf(host).ReminderClient().CreateClient("card-charge", Id.Value);
         Assert.Equal(2, (await client.ListRemindersAsync(Ct)).Reminders.Count);
 
-        await run.Signal(new AwaitVoid("cancelled", "billing"), "cancel", Ct);
-        var waiting = await Until(run, WorkflowRunState.Running, step: 2);
-        Assert.Equal(WorkflowAnswerKind.CallSignal, Assert.Single(waiting.History).AnswerKind);
-        Assert.Null(waiting.NextWake);
-        var left = (await client.ListRemindersAsync(Ct)).Reminders;
         if (refuseRemoval)
         {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                run.Signal(new AwaitVoid("cancelled", "billing"), "cancel", Ct));
+            Assert.Contains("Unable to remove reminder durable-run-1", error.Message);
             Assert.Equal(1, reminders.FailedRemovals);
-            Assert.Single(left).Deliver(SystemOf(host));
+            var left = Assert.Single((await client.ListRemindersAsync(Ct)).Reminders);
+            left.Deliver(SystemOf(host));
+            answer.SetResult(99);
+            var parked = await run.GetStatusAsync(Ct);
+            Assert.Equal(WorkflowRunState.Parked, parked.State);
+            Assert.Equal(WorkflowAnswerKind.Signal, Assert.Single(parked.History).AnswerKind);
+            Assert.Null(parked.Outcome);
         }
-        else Assert.Empty(left);
+        else
+        {
+            await run.Signal(new AwaitVoid("cancelled", "billing"), "cancel", Ct);
+            var waiting = await Until(run, WorkflowRunState.Running, step: 3);
+            Assert.Equal(WorkflowAnswerKind.Signal, Assert.Single(waiting.History).AnswerKind);
+            Assert.Null(waiting.NextWake);
+            Assert.Empty((await client.ListRemindersAsync(Ct)).Reminders);
 
-        answer.SetResult(99);
-        await run.Signal(new AwaitVoid("settled", "billing"), "settle", Ct);
-        Assert.Equal("cancelled/cancelled/settled", await run.WaitForOutcome(Ct));
-        var finished = await run.GetStatusAsync(Ct);
-        Assert.Equal(["cancel", "settle"], finished.ConsumedSignals);
-        Assert.Equal([WorkflowAnswerKind.CallSignal, WorkflowAnswerKind.Signal], finished.History.Select(step => step.AnswerKind));
+            answer.SetResult(99);
+            await run.Signal(new AwaitVoid("settled", "billing"), "settle", Ct);
+            Assert.Equal("cancelled/cancelled/settled", await run.WaitForOutcome(Ct));
+            var finished = await run.GetStatusAsync(Ct);
+            Assert.Equal(["cancel", "settle"], finished.ConsumedSignals);
+            Assert.Equal([WorkflowAnswerKind.Signal, WorkflowAnswerKind.Signal], finished.History.Select(step => step.AnswerKind));
+            Assert.Equal([2, 3], finished.History.Select(step => step.Step));
+        }
         Assert.Single(service.Deliveries);
         await host.StopAsync(Ct);
     }
@@ -383,7 +405,10 @@ public sealed class RacedCardCharge(IInvoiceCharges charges) : Workflow<AwaitInv
     protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
     {
         var h = ctx.Start(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), PlainCardCharge.ChargePolicy);
-        var result = (await ctx.Wait(h, until: input.ReviewAt)) switch
+        var waited = await ctx.Wait(h, until: input.ReviewAt);
+        if (waited is WorkflowSignal<AwaitInvoiceSignal> or WorkflowDeadline)
+            await h.Stop();
+        var result = waited switch
         {
             WorkflowCallAnswered<int> answered => $"charged/{answered.Answer}",
             WorkflowSignal<AwaitInvoiceSignal> stopped => stopped.Signal switch
@@ -418,8 +443,11 @@ public sealed class InvoiceChargeRenamed(IInvoiceCharges charges) : Workflow<Awa
     protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
     {
         var invoiceId = input.Id;
-        var charge = await ctx.Call(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
-        return ChargeStep.Finished(await ctx.Wait(), charge);
+        var charge = ctx.Start(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
+        var result = await ctx.Wait(charge);
+        if (result is WorkflowCallAnswered<int> answer)
+            return ChargeStep.Finished(await ctx.Wait(), answer.Answer);
+        throw new InvalidOperationException("Expected the recorded answer after renaming the charge key.");
     }
 }
 

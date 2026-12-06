@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Globalization;
+using Akka.Actor;
 using Akka.Serialization.V2;
 
 namespace Akka.Durable;
@@ -38,8 +40,7 @@ public enum WorkflowAnswerKind
     Deadline,
     GaveUp,
     Child,
-    CallSignal,
-    CallDeadline,
+    // Values 5 and 6 belonged to alpha.5 CallSignal and CallDeadline. Do not reuse them.
 }
 
 /// <summary>Raised when the current code cannot replay a recorded step.</summary>
@@ -59,12 +60,12 @@ internal sealed class WorkflowStepException(int step, WorkflowStepKey? key, stri
     internal WorkflowStepKey? Key { get; } = key;
 }
 
-// The replay engine knows only this interface. A durable host appends through Persist; a temporary host can
-// apply the same records immediately. Append invokes committed after the record is visible to replay.
+// The replay engine reads committed facts. The host decides how to run and persist its pending requests.
 internal interface IWorkflowJournal
 {
     StoredWorkflowStep? Read(int step);
-    void Append(IDurableJournalRecord record, Action committed);
+    RunStepChange? ReadStop(int step);
+    (int Step, WorkflowStepKey Key)? NextRecordedAfter(int step);
 }
 
 internal sealed class WorkflowReplay(IWorkflowJournal journal)
@@ -73,13 +74,60 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
     private WorkflowOperation? _pending;
     private bool _suspended;
     private InvalidOperationException? _mismatch;
-    private int _unusedCallHandles;
+    private readonly List<WorkflowStartedCall> _calls = [];
 
     internal WorkflowOperation? Pending => _pending;
     internal int NextStep => _step + 1;
 
-    internal void CallHandleCreated() => _unusedCallHandles++;
-    internal void CallHandleUsed() => _unusedCallHandles--;
+    internal IEnumerable<WorkflowOperation> ActiveCalls =>
+        _calls.Where(call => call.Answer is null && !call.RecordedStop && !call.Stopped).Select(call => call.Operation);
+
+    internal WorkflowStartedCall StartCall((WorkflowStepKey Key, WorkflowCallRequest Request, string? Description) call)
+    {
+        EnsureReady();
+        var operation = new WorkflowOperation(++_step, call.Key, call.Request, call.Description);
+        var answer = journal.Read(_step);
+        var stop = journal.ReadStop(_step);
+        if ((answer?.Key ?? stop?.Key) is { } key && key != call.Key)
+            throw _mismatch = new WorkflowReplayException(_step, key, call.Key);
+        var started = new WorkflowStartedCall(operation, answer, stop is not null);
+        _calls.Add(started);
+        return started;
+    }
+
+    internal WorkflowAwait<T> WaitCall<T>(WorkflowStartedCall call, DateTimeOffset? until,
+        Func<StoredWorkflowStep, T> readWait, Func<StoredWorkflowStep, T> readAnswer)
+    {
+        EnsureReady();
+        var operation = call.Operation;
+        if (call.Stopped)
+            throw StoppedCall(operation);
+
+        var key = new WorkflowStepKey("WaitCall", operation.Step.ToString(CultureInfo.InvariantCulture));
+        // A signal or deadline can have won this wait before the answer was committed.
+        if (journal.Read(NextStep)?.Key == key)
+            return Await(key, readWait).OnRead(() => call.Waited = true);
+        if (call.Answer is { } answer)
+            return new WorkflowAwait<T>(ReadAnswer(answer, readAnswer), () => call.Waited = true);
+        if (call.RecordedStop)
+            throw _mismatch = StoppedCall(operation);
+        return Await(key, readWait, new WorkflowCallWait(operation.Step, until), operation.Description);
+    }
+
+    internal WorkflowAwait<Done> StopCall(WorkflowStartedCall call)
+    {
+        EnsureReady();
+        if (call.Answer is not null || call.RecordedStop || call.Stopped)
+            return new WorkflowAwait<Done>(Done.Instance, () => call.Stopped = true);
+        _pending = StopOperation(call);
+        return new WorkflowAwait<Done>(Suspend);
+    }
+
+    private static WorkflowOperation StopOperation(WorkflowStartedCall call) =>
+        call.Operation with { Request = new WorkflowCallStop() };
+
+    private static WorkflowStepException StoppedCall(WorkflowOperation operation) =>
+        new(operation.Step, operation.Key, $"Workflow call handle at step {operation.Step} was stopped.");
 
     internal WorkflowAwait<T> Await<T>(WorkflowStepKey key, Func<StoredWorkflowStep, T> read, object? request = null,
         string? description = null)
@@ -111,9 +159,7 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
 
     private StoredWorkflowStep? Read(WorkflowStepKey key, object? request, string? description = null)
     {
-        if (_pending is not null)
-            throw new InvalidOperationException($"Await workflow step {_pending.Step} before creating another operation.");
-
+        EnsureReady();
         var step = ++_step;
         if (journal.Read(step) is { } recorded)
         {
@@ -122,8 +168,20 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
             return recorded;
         }
 
+        if (journal.ReadStop(step) is { } stop)
+            throw _mismatch = new WorkflowStepException(step, stop.Key, $"Workflow call at step {step} was stopped. Keep the handle path for this run.");
+
+        if (journal.NextRecordedAfter(step) is { } following)
+            throw _mismatch = new WorkflowReplayException(following.Step, following.Key, key);
+
         _pending = new WorkflowOperation(step, key, request, description);
         return null;
+    }
+
+    private void EnsureReady()
+    {
+        if (_pending is not null)
+            throw new InvalidOperationException($"Await workflow step {_pending.Step} before creating another operation.");
     }
 
     private void Suspend() => _suspended = true;
@@ -136,13 +194,19 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
         {
             if (run.TryGetResult(out outcome))
             {
-                if (journal.Read(_step + 1) is { } unread)
+                if (journal.NextRecordedAfter(_step) is { } unread)
                     throw new WorkflowReplayException(unread.Step, unread.Key, null);
                 if (_pending is not null)
                     throw new InvalidOperationException($"Workflow step {_pending.Step} was created without being awaited.");
-                if (_unusedCallHandles > 0)
-                    throw new InvalidOperationException("Pass each service call handle from ctx.Start to an awaited ctx.Wait(handle).");
-                return true;
+                foreach (var call in _calls)
+                    if (!call.Waited)
+                        throw new WorkflowStepException(call.Operation.Step, call.Operation.Key,
+                            $"Pass the service call handle at step {call.Operation.Step} to an awaited ctx.Wait(handle).");
+
+                var active = _calls.FirstOrDefault(call => call.Answer is null && !call.RecordedStop && !call.Stopped);
+                if (active is null) return true;
+                _pending = StopOperation(active);
+                return false;
             }
         }
         catch (WorkflowSuspended) when (_suspended)
@@ -154,7 +218,15 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
             throw new InvalidOperationException("Workflow Run must await a workflow operation or return its outcome.");
         return false;
     }
+}
 
+internal sealed class WorkflowStartedCall(WorkflowOperation operation, StoredWorkflowStep? answer, bool recordedStop)
+{
+    internal WorkflowOperation Operation { get; set; } = operation;
+    internal StoredWorkflowStep? Answer { get; } = answer;
+    internal bool RecordedStop { get; } = recordedStop;
+    internal bool Waited { get; set; }
+    internal bool Stopped { get; set; }
 }
 
 internal sealed class WorkflowSuspended : Exception;

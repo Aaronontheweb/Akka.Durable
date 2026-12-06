@@ -135,7 +135,10 @@ public sealed class CrashCallRace(ICrashProvider provider) : Workflow<string, Cr
     protected override async Durable<string> Run(string input, WorkflowContext<CrashSignal> ctx)
     {
         var h = ctx.Start(() => provider.Charge(Durable.Delivery, Durable.Token));
-        var result = (await ctx.Wait(h)) switch
+        var waited = await ctx.Wait(h);
+        if (waited is WorkflowSignal<CrashSignal> or WorkflowDeadline)
+            await h.Stop();
+        var result = waited switch
         {
             WorkflowCallAnswered<string> answer => answer.Answer,
             WorkflowSignal<CrashSignal> stopped => stopped.Signal switch { Approve stop => stop.Value },
