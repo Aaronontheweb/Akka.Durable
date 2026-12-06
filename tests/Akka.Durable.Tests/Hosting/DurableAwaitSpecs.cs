@@ -18,7 +18,7 @@ using AwaitDecisionContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Hos
 
 namespace Akka.Durable.Tests.Hosting;
 
-public sealed class DurableAwaitSpecs : IDisposable
+public sealed partial class DurableAwaitSpecs : IDisposable
 {
     private readonly string _path = Path.Combine(Path.GetTempPath(), $"durable-await-{Guid.NewGuid():N}.db");
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -456,18 +456,21 @@ public sealed class DurableAwaitSpecs : IDisposable
 
     private async Task<IHost> Host(WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> definition, AwaitPriceService price,
         string? database = null, bool adapt = false, SwitchableReminderStorage? reminders = null,
-        Action<AkkaConfigurationBuilder>? more = null, bool hostMain = true, bool registerPrice = true)
+        Action<AkkaConfigurationBuilder>? more = null, bool hostMain = true, bool registerPrice = true,
+        bool adaptChargeKey = false)
     {
         var host = new HostBuilder().ConfigureServices(services =>
         {
             services.AddDurableEntities();
             if (registerPrice) services.AddSingleton<IAwaitPrice>(price);
+            services.AddSingleton<IInvoiceCharges>(price);
             services.AddAkka("await-workflows", builder =>
             {
                 builder.WithSqlPersistence(connectionString: $"Data Source={database ?? _path}", providerName: ProviderName.SQLiteMS,
                         journalBuilder: journal =>
                         {
                             if (adapt) journal.AddReadEventAdapter<RewritePrice>("update-price", [typeof(StoredWorkflowStep)]);
+                            if (adaptChargeKey) journal.AddReadEventAdapter<RenameChargeKey>("rename-charge", [typeof(StoredWorkflowStep)]);
                         })
                     .WithLocalReminders(config =>
                     {
@@ -530,7 +533,8 @@ internal sealed partial class AwaitInvoiceSerializer : AkkaSerializer
 }
 
 [AkkaSerializable(Manifest = "await-invoice-input-v1")]
-public sealed record AwaitInvoice([property: AkkaField(0)] string Id, [property: AkkaField(1)] int Version = 0) : IAwaitInvoiceProtocol;
+public sealed record AwaitInvoice([property: AkkaField(0)] string Id, [property: AkkaField(1)] int Version = 0,
+    [property: AkkaField(2)] DateTimeOffset ReviewAt = default) : IAwaitInvoiceProtocol;
 
 [AkkaSerializable(Manifest = "await-invoice-void-v1")]
 public sealed record AwaitVoid([property: AkkaField(0)] string Reason, [property: AkkaField(1)] string By) : IAwaitInvoiceProtocol;
@@ -543,18 +547,24 @@ public interface IAwaitPrice
     Task<int> Read(string id, WorkDelivery delivery, CancellationToken token);
 }
 
-internal sealed class AwaitPriceService(Task<int> answer) : IAwaitPrice
+internal sealed class AwaitPriceService(Task<int> answer) : IAwaitPrice, IInvoiceCharges
 {
     public ConcurrentQueue<WorkDelivery> Deliveries { get; } = new();
     public ConcurrentQueue<string> Requests { get; } = new();
     public TaskCompletionSource Called { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Func<string, Task<int>> Answer { get; init; } = _ => answer;
+
+    public Task<int> StartCharge(string invoice, WorkDelivery delivery, CancellationToken token) => Read(invoice, delivery, token);
+
+    public async Task<string> StartChargeText(string invoice, WorkDelivery delivery, CancellationToken token) =>
+        (await Read(invoice, delivery, token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     public Task<int> Read(string id, WorkDelivery delivery, CancellationToken token)
     {
         Deliveries.Enqueue(delivery);
         Requests.Enqueue(id);
         Called.TrySetResult();
-        return answer.WaitAsync(token);
+        return Answer(id).WaitAsync(token);
     }
 }
 

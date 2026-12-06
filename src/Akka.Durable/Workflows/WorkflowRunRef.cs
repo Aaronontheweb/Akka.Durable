@@ -53,6 +53,14 @@ public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
         return Read(reply);
     }
 
+    /// <summary>Accepts the current key at the named mismatch and resumes this run. The recorded answer still has to match.</summary>
+    public Task AcceptStepKeyAsync(int step, WorkflowStepKey key, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(step);
+        ArgumentNullException.ThrowIfNull(key);
+        return Ask<RunStepChange>(new AcceptRunStepKey(step, key), cancellationToken);
+    }
+
     /// <summary>Waits for a matching run status. The predicate runs locally on each live snapshot.</summary>
     public Task<StateSnapshot<WorkflowRunStatus<TOutcome>>> WaitForStatusAsync(
         Func<WorkflowRunStatus<TOutcome>, bool> until, CancellationToken cancellationToken) =>

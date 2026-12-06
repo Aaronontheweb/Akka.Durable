@@ -1,3 +1,11 @@
+#### 0.2.0-alpha.5 December 6th 2026 ####
+
+* **Race a call.** Use `ctx.Start` and `ctx.Wait` to race a service call against a workflow signal and an optional deadline. The call keeps one step. A losing call stops retrying. C# and F# both support the race.
+* **Release a parked run.** An operator can accept the new key for a specific run and step. A read adapter can make the same key change across runs.
+* **Read newer journals.** A reader parks when it finds an unknown step or answer kind and reports the step.
+
+**What you change from 0.2.0-alpha.4.** Keep existing plain calls. Where a workflow needs a signal during a retry, keep the call expression and put it in `ctx.Start`. Wait on its handle and handle each result. Upgrade the workflow hosts before writing race winners or key approvals. See [Workflow versioning](docs/workflow-versioning.md) for the card charge and call rename examples.
+
 #### 0.2.0-alpha.4 December 6th 2026 ####
 
 * **Fix: workflow reminders.** A settled step removes its wake from Akka.Reminders. A child removes its outcome delivery wake after the parent acknowledges the outcome. If removal fails, a late wake leaves the settled step alone.

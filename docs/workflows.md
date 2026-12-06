@@ -38,7 +38,26 @@ Pass the same signal ID if you retry delivery. The run stores accepted signals i
 
 ## Read progress
 
-`GetStatusAsync` reports the current step, operation and description. `PendingCall` names the outstanding service call. `NextWake` gives the active reminder time. `History` contains committed answers in step order. `ConsumedSignals` lists the IDs of the signals a step consumed. A finished run reports its outcome. A parked run reports the replay error and its step. `WaitForStatusAsync` waits for a matching live status. `WatchStatusAsync` streams snapshots through the finished snapshot. `WaitForOutcome` returns the finished outcome.
+`GetStatusAsync` reports the current step, operation and description. `PendingCall` names the outstanding service call. `NextWake` gives the earliest active reminder time. `History` contains committed answers in step order. `ConsumedSignals` lists the IDs of the signals a step consumed. A finished run reports its outcome. A parked run reports the replay error and its step. `WaitForStatusAsync` waits for a matching live status. `WatchStatusAsync` streams snapshots through the finished snapshot. `WaitForOutcome` returns the finished outcome. Use `AcceptStepKeyAsync` when an operator verifies a key mismatch for one run. See [Workflow versioning](workflow-versioning.md).
+
+## Race a service call
+
+Use `ctx.Start` and `ctx.Wait` when a signal must reach the workflow during a call or its retry wait.
+
+```csharp
+var charge = ctx.Start(() => charges.StartCharge(input.Id, Durable.Delivery, Durable.Token), ChargePolicy);
+return (await ctx.Wait(charge, until: input.ReviewAt)) switch
+{
+    WorkflowCallAnswered<int> answered => new ChargeStarted(answered.Answer),
+    WorkflowSignal<InvoiceSignal> stopped => stopped.Signal switch
+    {
+        VoidRequested cancel => new CollectionCancelled(cancel.Reason),
+    },
+    WorkflowDeadline => new ReviewNeeded(),
+};
+```
+
+Omit `until:` to race only the call and a signal. The wait runs the call and records the first winner. If a signal or deadline wins, the call stops retrying. An attempt already sent may still do its work. Handle that possibility in the signal or deadline branch.
 
 See [Migrate to 0.2](migrating-to-0.2.md#move-an-alpha2-workflow-to-durable-await) to move an alpha.2 workflow.
 

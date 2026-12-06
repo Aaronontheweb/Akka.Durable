@@ -150,6 +150,51 @@ public sealed class WorkContractSpecs
         }
     }
 
+    private const string CallRace = """
+        using System;
+        using System.Threading.Tasks;
+        using Akka.Durable;
+
+        public sealed record CancelRequested;
+        public sealed record PaidByHand;
+        public readonly union InvoiceSignal(CancelRequested);
+        public interface ICharges { Task<int> StartCharge(string invoice); }
+
+        public sealed class ChargeCard(ICharges charges) : Workflow<string, InvoiceSignal, int>
+        {
+            protected override async Durable<int> Run(string invoice, WorkflowContext<InvoiceSignal> ctx)
+            {
+                var h = ctx.Start(() => charges.StartCharge(invoice), Retry.Once, gaveUp: failure => -1);
+                return (await ctx.Wait(h, until: DateTimeOffset.UnixEpoch)) switch
+                {
+                    WorkflowCallAnswered<int> answer => answer.Answer,
+                    WorkflowSignal<InvoiceSignal> signal => signal.Signal switch
+                    {
+                        CancelRequested => 0,
+                    },
+                    WorkflowDeadline => -2,
+                };
+            }
+        }
+        """;
+
+    [Fact]
+    public void Adding_a_signal_breaks_the_exhaustive_switch_over_a_call_race_signal()
+    {
+        Assert.Empty(Problems(Compile(CallRace).Compilation));
+        var extended = CallRace.Replace("InvoiceSignal(CancelRequested)", "InvoiceSignal(CancelRequested, PaidByHand)", StringComparison.Ordinal);
+        var diagnostic = Assert.Single(Problems(Compile(extended).Compilation));
+        Assert.Equal("CS8509", diagnostic.Id);
+        Assert.Contains("PaidByHand", diagnostic.GetMessage());
+    }
+
+    [Fact]
+    public void A_bounded_call_handle_requires_a_give_up_mapper()
+    {
+        var missing = CallRace.Replace(", gaveUp: failure => -1", "", StringComparison.Ordinal);
+        Assert.Contains(Problems(Compile(missing).Compilation), diagnostic => diagnostic.Id is "CS1503" or "CS7036");
+    }
+
     private static (CSharpCompilation Compilation, SyntaxTree Caller) Compile(string source)
     {
         var options = new CSharpParseOptions(LanguageVersion.Preview);

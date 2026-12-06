@@ -410,6 +410,47 @@ type ReplayOriginal(provider: CheckoutService) =
         return by
     }
 
+type RacedCheckout(provider: CheckoutService) =
+    inherit FSharpWorkflow<ChargeRequest, ApprovalSignal, string>()
+
+    static member Definition = RacedCheckout.Define<RacedCheckout>("fsharp-raced-checkout")
+
+    override _.Run(request, ctx: FSharpWorkflowContext<ApprovalSignal>) = durable {
+        let handle = ctx.Start(fun () -> provider.Charge(request, Durable.Delivery, Durable.Token))
+        match! ctx.Wait(handle) with
+        | CallWaitResult.Answered (Charged id) -> return id
+        | CallWaitResult.Answered (Declined reason) -> return reason
+        | CallWaitResult.Answered (NeedsOperator reason) -> return reason
+        | CallWaitResult.Signal (Approve by) -> return $"stopped/{by}"
+        | CallWaitResult.Deadline _ -> return "deadline"
+    }
+
+[<Fact>]
+let ``FSharp can race a call against its own signal in durable`` () = task {
+    use fixture = new Fixture()
+    let provider = CheckoutService()
+    let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    let answer = TaskCompletionSource<ChargeAnswer>(TaskCreationOptions.RunContinuationsAsynchronously)
+    provider.ChargeAnswer <- fun _ -> started.SetResult(); answer.Task
+    let ct = fixture.Token
+    use! host = fixture.Start(provider, fun builder ->
+        builder.WithFSharpWorkflow(RacedCheckout.Definition, callPayloads = [|typeof<ChargeAnswer>|]) |> ignore)
+    let run = RacedCheckout.Definition.Ref(system host, WorkflowId "race")
+    let! _ = run.Start({ Reservation = "invoice"; Total = 42; Note = None }, ct)
+    do! started.Task.WaitAsync(ct)
+    let! signal = run.Signal(Approve "billing", "stop", ct)
+    Assert.Equal(WorkflowSignalStatus.Accepted, signal)
+    answer.SetResult(Charged "late")
+    let! outcome = run.WaitForOutcome(ct)
+    Assert.Equal("stopped/billing", outcome)
+    let! status = run.GetStatusAsync(ct)
+    let step = Assert.Single(status.History)
+    Assert.Equal(1, step.Step)
+    Assert.Equal(WorkflowAnswerKind.CallSignal, step.AnswerKind)
+    Assert.Single(provider.Charges) |> ignore
+    do! host.StopAsync(ct)
+}
+
 type ReplayChanged(provider: CheckoutService) =
     inherit FSharpWorkflow<string, ApprovalSignal, string>()
 

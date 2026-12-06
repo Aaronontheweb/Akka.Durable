@@ -23,6 +23,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private readonly HeaderPropagation _headers;
     private readonly IDurableObserver[] _observers;
     private readonly SortedDictionary<int, StoredWorkflowStep> _steps = [];
+    private readonly Dictionary<int, RunStepChange> _acceptedKeys = [];
     private readonly HashSet<string> _signalIds = new(StringComparer.Ordinal);
     private readonly Queue<(RunSignalHeld Entry, long Order)> _signals = new();
     private readonly HashSet<IActorRef> _subscribers = [];
@@ -34,6 +35,8 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private RunAttempt? _attempt;
     private RunAttemptFailed? _lastFailure;
     private RunWake? _wake;
+    private RunWake? _callDeadline;
+    private int? _recoveringStep;
     private bool _inFlight;
     private IReminderClient? _reminders;
     private AsyncServiceScope? _scope;
@@ -53,14 +56,19 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         if (options.JournalPluginId is not null) JournalPluginId = options.JournalPluginId;
 
         Recover<IDurableJournalRecord>(Apply);
-        Recover<RecoveryCompleted>(_ => Advance());
-        RecoverAny(record => throw new InvalidOperationException($"Unexpected record {record.GetType()} in {PersistenceId}."));
+        Recover<RecoveryCompleted>(_ =>
+        {
+            if (_started is not null) _recoveringStep = _steps.Count + 1;
+            Advance();
+        });
+        RecoverAny(record => ParkUnknown(_steps.Count + 1, null, $"record {record.GetType()}"));
         Command<Carried>(carried => ReceiveWire(carried.Command, carried.Headers));
         Command<RunStart>(start => Start(start, null));
         Command<RunSignal>(AcceptSignal);
         Command<RunChildFinished>(AcceptChildOutcome);
         Command<ChildDeliveryResult>(SettleChildDelivery);
         Command<InspectRun>(_ => Sender.Tell(Inspect()));
+        Command<AcceptRunStepKey>(AcceptStepKey);
         Command<SubscribeToState>(_ => Subscribe(Sender));
         Command<Terminated>(terminated => _subscribers.Remove(terminated.ActorRef));
         Command<ReminderEnvelope>(Wake);
@@ -87,10 +95,37 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             case InspectRun:
                 Sender.Tell(Inspect());
                 break;
+            case AcceptRunStepKey accept:
+                AcceptStepKey(accept);
+                break;
             default:
                 Unhandled(message);
                 break;
         }
+    }
+
+    private void AcceptStepKey(AcceptRunStepKey accept)
+    {
+        var sender = Sender;
+        if (_acceptedKeys.TryGetValue(accept.Step, out var saved) && saved.Key == accept.Key)
+        {
+            sender.Tell(saved);
+            return;
+        }
+        if (_parked is not WorkflowReplayException { Recorded: not null, Current: not null } mismatch ||
+            mismatch.Step != accept.Step || mismatch.Current != accept.Key)
+        {
+            ReplyFailure(sender, new InvalidOperationException($"Workflow {PersistenceId} has no matching key mismatch at step {accept.Step}. Read its current status before accepting a key."));
+            return;
+        }
+
+        var change = new RunStepChange(accept.Step, RunStepChange.AcceptKey, accept.Key);
+        Append(change, () =>
+        {
+            _parked = null;
+            Advance();
+            sender.Tell(change);
+        });
     }
 
     private void Start(RunStart start, ImmutableDictionary<string, string>? headers)
@@ -180,7 +215,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             FlushChildOutcome(reply, fired);
             return;
         }
-        if (_started is null || _parked is not null || _inFlight)
+        if (_started is null || _parked is not null)
         {
             reply?.Invoke(_parked);
             return;
@@ -188,6 +223,15 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
 
         try
         {
+            if (_inFlight)
+            {
+                if (_current is { Request: WorkflowCallRequest { Race: { } race } } racing)
+                    RaceCall(racing, race, reply, fired);
+                else
+                    reply?.Invoke(null);
+                return;
+            }
+
             var (operation, outcome) = Project((TInput)WorkValues.Decode(_started.Input)!);
             _current = operation;
             if (operation is null)
@@ -195,8 +239,12 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 Finish(outcome!, reply);
                 return;
             }
-            if (_attempt is { } attempt && (attempt.Step != operation.Step || attempt.Key != operation.Key))
-                throw new WorkflowReplayException(attempt.Step, attempt.Key, operation.Key);
+            if (_attempt is { } attempt)
+            {
+                var key = AcceptedKey(attempt.Step, attempt.Key);
+                if (attempt.Step != operation.Step || key != operation.Key)
+                    throw new WorkflowReplayException(attempt.Step, key, operation.Key);
+            }
             ValidateRequest(operation);
 
             switch (operation.Key.Kind)
@@ -212,6 +260,9 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 case "Child":
                 case "WhenAll":
                     Join(operation, reply);
+                    break;
+                case "Call" when operation.Request is WorkflowCallRequest { Race: { } race }:
+                    RaceCall(operation, race, reply, fired);
                     break;
                 default:
                     RunWork(operation, reply, fired);
@@ -289,31 +340,96 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         }
         if (operation.Request is WorkflowWait { Child: { } candidate } && !_childInbox.ContainsKey(candidate.Id))
             EnsureUnconsumed(candidate);
-        if (hasSignal)
-        {
-            Answer(operation, WorkflowAnswerKind.Signal, WorkValues.Decode(signal.Entry.Signal), reply, signal.Entry.Id);
-            return;
-        }
-        if (operation.Request is not WorkflowWait wait)
-        {
+        if (TryAnswerSignal(operation, WorkflowAnswerKind.Signal, reply)) return;
+        if (operation.Request is WorkflowWait wait)
+            WaitForDeadline(operation, wait.Until, WorkflowAnswerKind.Deadline, fired, () => reply?.Invoke(null), reply);
+        else
             reply?.Invoke(null);
-            return;
-        }
-        if (wait.Until <= Now || (fired is { } wake && wake.Step == operation.Step && wake.At == wait.Until))
+    }
+
+    private bool TryAnswerSignal(WorkflowOperation operation, WorkflowAnswerKind kind, Action<Exception?>? reply)
+    {
+        if (!_signals.TryPeek(out var signal)) return false;
+        Answer(operation, kind, WorkValues.Decode(signal.Entry.Signal), reply, signal.Entry.Id);
+        return true;
+    }
+
+    private void RaceCall(WorkflowOperation operation, WorkflowCallRace race, Action<Exception?>? reply, RunWake? fired)
+    {
+        if (TryAnswerSignal(operation, WorkflowAnswerKind.CallSignal, reply)) return;
+
+        void ContinueCall()
         {
-            Answer(operation, WorkflowAnswerKind.Deadline, null, reply, at: wait.Until);
+            if (_inFlight) reply?.Invoke(null);
+            else RunWork(operation, reply, fired is { IsCallDeadline: true } ? null : fired);
+        }
+
+        if (race.Until is { } until)
+            WaitForDeadline(operation, until, WorkflowAnswerKind.CallDeadline, fired, ContinueCall, reply);
+        else
+            ContinueCall();
+    }
+
+    private void WaitForDeadline(WorkflowOperation operation, DateTimeOffset until, WorkflowAnswerKind kind, RunWake? fired,
+        Action ready, Action<Exception?>? reply)
+    {
+        var step = operation.Step;
+        var callDeadline = kind == WorkflowAnswerKind.CallDeadline;
+
+        void WaitAt(DateTimeOffset date)
+        {
+            if (date <= Now || fired is { } arrived && arrived.Step == step && arrived.IsCallDeadline == callDeadline && arrived.At == date)
+                Answer(operation, kind, null, reply, at: date);
+            else
+                Schedule(step, date, ready, reply, callDeadline);
+        }
+
+        var known = callDeadline ? _callDeadline : _wake;
+        if (known?.Step == step)
+        {
+            WaitAt(known.At);
             return;
         }
-        Schedule(operation.Step, wait.Until, () => reply?.Invoke(null), reply);
+        if (_recoveringStep != step || !ActorRegistry.For(Context.System).TryGet<ReminderSchedulerProxy>(out _))
+        {
+            WaitAt(until);
+            return;
+        }
+
+        // Look up a surviving deadline before applying a changed expression on recovery.
+        PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: async () =>
+        {
+            try
+            {
+                var reminders = await Reminders.ListRemindersAsync(_lifetime.Token);
+                var key = WakeKey(step, callDeadline);
+                var stored = reminders.Reminders.FirstOrDefault(reminder => reminder.Key == key);
+                _recoveringStep = null;
+                if (stored is not null)
+                {
+                    var restored = new RunWake(step, stored.When, callDeadline);
+                    if (callDeadline) _callDeadline = restored;
+                    else _wake = restored;
+                }
+                WaitAt(stored?.When ?? until);
+                PublishStatus();
+            }
+            catch (Exception error) when (!_lifetime.IsCancellationRequested)
+            {
+                Park(error, reply);
+            }
+        });
     }
 
     private void Answer(WorkflowOperation operation, WorkflowAnswerKind kind, object? result, Action<Exception?>? reply,
         string? signalId = null, DateTimeOffset? at = null, ImmutableArray<string> children = default, int? attempts = null)
     {
         // A recovered attempt or timed wait may still have a stored wake that this actor never scheduled.
-        var hasWake = _wake?.Step == operation.Step || _attempt?.Step == operation.Step || operation.Request is WorkflowWait;
+        var hasWake = _wake?.Step == operation.Step || _attempt?.Step == operation.Step ||
+                      operation.Request is WorkflowWait or WorkflowCallRequest { Race: not null };
+        var hasCallDeadline = operation.Request is WorkflowCallRequest { Race.Until: not null };
         Append(new StoredWorkflowStep(operation.Step, operation.Key, kind, Encode(result), signalId, at ?? Now, children, attempts),
-            () => Advance(reply), hasWake ? operation.Step : null);
+            () => Advance(reply), hasWake || hasCallDeadline ? operation.Step : null, hasCallDeadline);
     }
 
     private void RunWork(WorkflowOperation operation, Action<Exception?>? reply, RunWake? fired)
@@ -403,7 +519,8 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
 
     private void Settle(AttemptResult result)
     {
-        if (!_inFlight || !ReferenceEquals(_attempt, result.Attempt) || _current is not { } operation) return;
+        if (_parked is not null || !_inFlight || !ReferenceEquals(_attempt, result.Attempt) || _current is not { } operation)
+            return;
         _inFlight = false;
         if (result.Error is { } error)
         {
@@ -427,10 +544,11 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         : throw new InvalidOperationException($"Workflow {PersistenceId} needs Akka.Reminders. " +
             "Configure WithLocalReminders or WithReminders on the host.");
 
-    private void Schedule(int step, DateTimeOffset when, Action ready, Action<Exception?>? reply)
+    private void Schedule(int step, DateTimeOffset when, Action ready, Action<Exception?>? reply, bool callDeadline = false)
     {
-        var wake = new RunWake(step, when);
-        if ((step == 0 ? _outcomeWake : _wake) == wake)
+        var wake = new RunWake(step, when, callDeadline);
+        var existing = callDeadline ? _callDeadline : step == 0 ? _outcomeWake : _wake;
+        if (existing == wake)
         {
             ready();
             return;
@@ -439,11 +557,12 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         {
             try
             {
-                var result = await Reminders.ScheduleSingleReminderAsync(WakeKey(step), when, wake, ct: _lifetime.Token);
+                var result = await Reminders.ScheduleSingleReminderAsync(WakeKey(step, callDeadline), when, wake, ct: _lifetime.Token);
                 if (result.ResponseCode != ReminderScheduleResponseCode.Success)
                     throw new InvalidOperationException($"Unable to store reminder for {PersistenceId} step {step}. " +
                         $"{result.ResponseCode} {result.Message}");
-                if (step == 0) _outcomeWake = wake;
+                if (callDeadline) _callDeadline = wake;
+                else if (step == 0) _outcomeWake = wake;
                 else _wake = wake;
                 ready();
                 PublishStatus();
@@ -455,16 +574,18 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         });
     }
 
-    private static ReminderKey WakeKey(int step) => new($"durable-run-{step}");
+    private static ReminderKey WakeKey(int step, bool callDeadline = false) =>
+        new(callDeadline ? $"durable-run-{step}-call-deadline" : $"durable-run-{step}");
 
-    private async Task RemoveWakeAsync(int step)
+    private async Task RemoveWakeAsync(int step, bool callDeadline = false)
     {
-        if (step == 0) _outcomeWake = null;
+        if (callDeadline) _callDeadline = null;
+        else if (step == 0) _outcomeWake = null;
         else _wake = null;
 
         try
         {
-            var cancelled = await Reminders.CancelReminderAsync(WakeKey(step), _lifetime.Token);
+            var cancelled = await Reminders.CancelReminderAsync(WakeKey(step, callDeadline), _lifetime.Token);
             if (cancelled.ResponseCode is not (ReminderCancelResponseCode.Success or ReminderCancelResponseCode.NotFound))
                 _log.Warning("Could not remove the wake of workflow {0} step {1}. {2} {3}",
                     PersistenceId, step, cancelled.ResponseCode, cancelled.Message);
@@ -477,17 +598,19 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
 
     private void Wake(ReminderEnvelope envelope)
     {
-        if (envelope.Message is not RunWake wake || envelope.Key != WakeKey(wake.Step) || envelope.DueTimeUtc != wake.At)
+        if (envelope.Message is not RunWake wake || envelope.Key != WakeKey(wake.Step, wake.IsCallDeadline) ||
+            envelope.DueTimeUtc != wake.At)
         {
             SettleReminder(envelope, new InvalidOperationException("Invalid workflow wake."));
             return;
         }
-        if (wake.Step == 0 ? _outcomeAcknowledged : _steps.ContainsKey(wake.Step))
+        if ((wake.Step == 0 ? _outcomeAcknowledged : _steps.ContainsKey(wake.Step)) ||
+            wake.IsCallDeadline && _current?.Request is not WorkflowCallRequest { Race.Until: not null })
         {
             SettleReminder(envelope, null);
             return;
         }
-        if (_wake == wake) _wake = null;
+        if (_wake == wake && _current?.Request is not WorkflowWait) _wake = null;
         if (_outcomeWake == wake) _outcomeWake = null;
         Advance(error => SettleReminder(envelope, error), wake);
     }
@@ -517,16 +640,21 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private RunInspection Inspect() => new(
         _parked is not null ? WorkflowRunState.Parked : _finished is not null ? WorkflowRunState.Finished :
         _started is not null ? WorkflowRunState.Running : WorkflowRunState.NotStarted,
-        _finished, _finished is null ? (_parked as WorkflowReplayException)?.Step ?? _current?.Step : null,
-        (_parked as WorkflowReplayException)?.Current ?? _current?.Key,
-        _parked is not null ? null : _finished is null ? _wake?.At : _outcomeAcknowledged ? null : _outcomeWake?.At,
+        _finished, _parked is not null || _finished is null ? ParkedStep ?? _current?.Step : null,
+        (_parked as WorkflowReplayException)?.Current ?? (_parked as WorkflowStepException)?.Key ?? _current?.Key,
+        _parked is not null ? null : _finished is null ? NextWake() : _outcomeAcknowledged ? null : _outcomeWake?.At,
         _current?.Description, _parked?.Message, [.. _steps.Values]);
+
+    private DateTimeOffset? NextWake() => _callDeadline is { } deadline && (_wake is null || deadline.At < _wake.At)
+        ? deadline.At : _wake?.At;
+
+    private int? ParkedStep => (_parked as WorkflowReplayException)?.Step ?? (_parked as WorkflowStepException)?.Step;
 
     private void Park(Exception error, Action<Exception?>? reply)
     {
         _parked = error;
         PublishStatus();
-        _log.Error(error, "Workflow {0} parked at step {1}", PersistenceId, (error as WorkflowReplayException)?.Step ?? _current?.Step);
+        _log.Error(error, "Workflow {0} parked at step {1}", PersistenceId, ParkedStep ?? _current?.Step);
         reply?.Invoke(error);
     }
 
@@ -540,31 +668,40 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         return encoded;
     }
 
-    StoredWorkflowStep? IWorkflowJournal.Read(int step) => _steps.GetValueOrDefault(step);
+    private WorkflowStepKey AcceptedKey(int step, WorkflowStepKey original) =>
+        _acceptedKeys.GetValueOrDefault(step)?.Key ?? original;
+
+    StoredWorkflowStep? IWorkflowJournal.Read(int step)
+    {
+        if (!_steps.TryGetValue(step, out var answer)) return null;
+        return _acceptedKeys.TryGetValue(step, out var accepted) ? answer with { Key = accepted.Key } : answer;
+    }
     void IWorkflowJournal.Append(IDurableJournalRecord record, Action committed) => Append(record, committed);
 
-    private void Append(IDurableJournalRecord record, Action committed, int? settledWake = null) => Persist(record, saved =>
-    {
-        Apply(saved);
-        ObserveEvent(saved);
-
-        void Complete()
+    private void Append(IDurableJournalRecord record, Action committed, int? settledWake = null, bool removeCallDeadline = false) =>
+        Persist(record, saved =>
         {
-            committed();
-            PublishStatus();
-        }
+            Apply(saved);
+            ObserveEvent(saved);
 
-        if (settledWake is { } step && ActorRegistry.For(Context.System).TryGet<ReminderSchedulerProxy>(out _))
-        {
-            // Stash commands until cleanup finishes, before advancing or publishing the settled state.
-            PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: async () =>
+            void Complete()
             {
-                await RemoveWakeAsync(step);
-                Complete();
-            });
-        }
-        else Complete();
-    });
+                committed();
+                PublishStatus();
+            }
+
+            if (settledWake is { } step && ActorRegistry.For(Context.System).TryGet<ReminderSchedulerProxy>(out _))
+            {
+                // Stash commands until cleanup finishes, before advancing or publishing the settled state.
+                PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: async () =>
+                {
+                    await RemoveWakeAsync(step);
+                    if (removeCallDeadline) await RemoveWakeAsync(step, callDeadline: true);
+                    Complete();
+                });
+            }
+            else Complete();
+        });
 
     private void ObserveEvent(IDurableJournalRecord record)
     {
@@ -575,6 +712,8 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             RunSignalHeld signal => (new EventCause(CauseKind.Command, signal.Id), WorkValues.Decode(signal.Signal)),
             StoredWorkflowStep { AnswerKind: WorkflowAnswerKind.Deadline } deadline =>
                 (new EventCause(CauseKind.Timer, WakeKey(deadline.Step).Name), null),
+            StoredWorkflowStep { AnswerKind: WorkflowAnswerKind.CallDeadline } deadline =>
+                (new EventCause(CauseKind.Timer, WakeKey(deadline.Step, callDeadline: true).Name), null),
             StoredWorkflowStep step => (new EventCause(CauseKind.WorkAnswer, $"{PersistenceId}/{step.Step}"), null),
             _ => (new EventCause(CauseKind.WorkAnswer, null), null),
         };
@@ -609,6 +748,8 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
 
     private void Apply(IDurableJournalRecord record)
     {
+        if (_parked is WorkflowStepException) return;
+
         switch (record)
         {
             case RunStarted start:
@@ -626,6 +767,16 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 _outcomeAcknowledged = true;
                 break;
             case StoredWorkflowStep step:
+                if (!IsKnownKey(step.Key))
+                {
+                    ParkUnknown(step.Step, step.Key, $"step kind '{step.Key.Kind}'");
+                    return;
+                }
+                if (!Enum.IsDefined(step.AnswerKind))
+                {
+                    ParkUnknown(step.Step, step.Key, $"answer kind '{step.AnswerKind}'");
+                    return;
+                }
                 if (step.Step != _steps.Count + 1)
                     throw new InvalidOperationException($"Workflow {PersistenceId} recorded step {step.Step} after step {_steps.Count}.");
                 _steps.Add(step.Step, step);
@@ -635,6 +786,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                     foreach (var childId in step.Children) _childInbox.Remove(childId);
                 if (_attempt?.Step == step.Step)
                 {
+                    _inFlight = false;
                     _attempt = null;
                     _lastFailure = null;
                 }
@@ -643,14 +795,35 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 _finished = finish;
                 break;
             case RunAttempt attempt:
+                if (!IsKnownKey(attempt.Key))
+                {
+                    ParkUnknown(attempt.Step, attempt.Key, $"step kind '{attempt.Key.Kind}'");
+                    return;
+                }
                 _attempt = attempt;
                 break;
             case RunAttemptFailed failed:
                 _lastFailure = failed;
                 break;
+            case RunStepChange { Kind: RunStepChange.AcceptKey } change when IsKnownKey(change.Key):
+                _acceptedKeys[change.Step] = change;
+                break;
+            case RunStepChange change:
+                ParkUnknown(change.Step, change.Key, $"step change '{change.Kind}' for kind '{change.Key.Kind}'");
+                break;
             default:
-                throw new InvalidOperationException($"Unexpected workflow record {record.GetType()} in {PersistenceId}.");
+                ParkUnknown(_steps.Count + 1, null, $"record {record.GetType()}");
+                break;
         }
+    }
+
+    private static bool IsKnownKey(WorkflowStepKey key) => key.Kind is
+        "Now" or "Wait" or "WaitUntil" or "WaitChildUntil" or "Child" or "WhenAll" or "Call" or "Ask" or "Start" or "SignalChild";
+
+    private void ParkUnknown(int step, WorkflowStepKey? key, string kind)
+    {
+        if (_parked is null)
+            Park(new WorkflowStepException(step, key, $"Workflow {PersistenceId} cannot read step {step}: unknown {kind}."), null);
     }
 
     protected override void PostStop()

@@ -162,20 +162,24 @@ public sealed class WorkflowCall<TResult>
         return new(_replay, _call, _policy, _hasAnswer, _gaveUp, _expression, description);
     }
 
-    public WorkflowAwait<TResult> GetAwaiter()
+    public WorkflowAwait<TResult> GetAwaiter() => Await(Read);
+
+    internal WorkflowAwait<T> Await<T>(Func<StoredWorkflowStep, T> read, WorkflowCallRace? race = null)
     {
         var stored = WorkRuntime.DescribeCall(_call, _policy, _hasAnswer, _description);
         var key = new WorkflowStepKey("Call", WorkflowIdentity.TypeName(_call.ServiceType),
             $"{stored.Operation} {WorkRuntime.Signature(_call.Method, pinned: true)}", _expression);
-        return _replay.Await(key, Read, new WorkflowCallRequest(_call, stored, _hasAnswer ? typeof(TResult) : null), _description);
+        return _replay.Await(key, read, new WorkflowCallRequest(_call, stored, _hasAnswer ? typeof(TResult) : null, race),
+            _description);
     }
 
-    private TResult Read(StoredWorkflowStep step)
+    internal TResult Read(StoredWorkflowStep step)
     {
         if (step.AnswerKind == WorkflowAnswerKind.GaveUp && _gaveUp is not null)
-            return _gaveUp(new WorkflowCallFailure((string)step.ReadAnswer()!, step.At) { Attempts = step.Attempts });
+            return _gaveUp(new WorkflowCallFailure(WorkflowAnswers.Read<string>(step, WorkflowAnswerKind.GaveUp), step.At)
+                { Attempts = step.Attempts });
         if (!_hasAnswer && step.AnswerKind == WorkflowAnswerKind.Value && Done.Instance is TResult done)
-            return done;
+            return step.EncodedAnswer is null ? done : throw WorkflowAnswers.Incompatible(step, typeof(Done));
         return WorkflowAnswers.Value<TResult>(step);
     }
 }
@@ -204,7 +208,8 @@ internal static class WorkflowIdentity
 }
 
 internal sealed record WorkflowWait(DateTimeOffset Until, ChildAddress? Child = null);
-internal sealed record WorkflowCallRequest(ServiceCall Call, StoredCall Stored, Type? AnswerType);
+internal sealed record WorkflowCallRequest(ServiceCall Call, StoredCall Stored, Type? AnswerType, WorkflowCallRace? Race);
+internal sealed record WorkflowCallRace(DateTimeOffset? Until);
 
 internal static class WorkflowAnswers
 {
@@ -222,7 +227,7 @@ internal static class WorkflowAnswers
         throw Incompatible(step, typeof(T));
     }
 
-    internal static InvalidOperationException Incompatible(StoredWorkflowStep step, Type expected) =>
-        new($"Workflow step {step.Step} ({step.Key}) recorded {step.AnswerKind} " +
+    internal static WorkflowStepException Incompatible(StoredWorkflowStep step, Type expected) =>
+        new(step.Step, step.Key, $"Workflow step {step.Step} ({step.Key}) recorded {step.AnswerKind} " +
             $"[{step.ReadAnswer()?.GetType()}] but expected {expected}. Adapt the step with an IReadEventAdapter.");
 }

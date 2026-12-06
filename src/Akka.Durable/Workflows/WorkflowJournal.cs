@@ -38,6 +38,8 @@ public enum WorkflowAnswerKind
     Deadline,
     GaveUp,
     Child,
+    CallSignal,
+    CallDeadline,
 }
 
 /// <summary>Raised when the current code cannot replay a recorded step.</summary>
@@ -49,6 +51,12 @@ public sealed class WorkflowReplayException(int step, WorkflowStepKey? recorded,
     public int Step { get; } = step;
     public WorkflowStepKey? Recorded { get; } = recorded;
     public WorkflowStepKey? Current { get; } = current;
+}
+
+internal sealed class WorkflowStepException(int step, WorkflowStepKey? key, string message) : InvalidOperationException(message)
+{
+    internal int Step { get; } = step;
+    internal WorkflowStepKey? Key { get; } = key;
 }
 
 // The replay engine knows only this interface. A durable host appends through Persist; a temporary host can
@@ -64,24 +72,41 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
     private int _step;
     private WorkflowOperation? _pending;
     private bool _suspended;
-    private WorkflowReplayException? _mismatch;
+    private InvalidOperationException? _mismatch;
+    private int _unusedCallHandles;
 
     internal WorkflowOperation? Pending => _pending;
     internal int NextStep => _step + 1;
+
+    internal void CallHandleCreated() => _unusedCallHandles++;
+    internal void CallHandleUsed() => _unusedCallHandles--;
 
     internal WorkflowAwait<T> Await<T>(WorkflowStepKey key, Func<StoredWorkflowStep, T> read, object? request = null,
         string? description = null)
     {
         var answer = Read(key, request, description);
-        return answer is null ? new WorkflowAwait<T>(Suspend) : new WorkflowAwait<T>(read(answer));
+        return answer is null ? new WorkflowAwait<T>(Suspend) : new WorkflowAwait<T>(ReadAnswer(answer, read));
     }
 
     internal T Inline<T>(WorkflowStepKey key, Func<StoredWorkflowStep, T> read, object? request = null)
     {
         var answer = Read(key, request);
-        if (answer is not null) return read(answer);
+        if (answer is not null) return ReadAnswer(answer, read);
         Suspend();
         throw new WorkflowSuspended();
+    }
+
+    private T ReadAnswer<T>(StoredWorkflowStep step, Func<StoredWorkflowStep, T> read)
+    {
+        try
+        {
+            return read(step);
+        }
+        catch (WorkflowStepException error)
+        {
+            _mismatch = error;
+            throw;
+        }
     }
 
     private StoredWorkflowStep? Read(WorkflowStepKey key, object? request, string? description = null)
@@ -115,6 +140,8 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
                     throw new WorkflowReplayException(unread.Step, unread.Key, null);
                 if (_pending is not null)
                     throw new InvalidOperationException($"Workflow step {_pending.Step} was created without being awaited.");
+                if (_unusedCallHandles > 0)
+                    throw new InvalidOperationException("Pass each service call handle from ctx.Start to an awaited ctx.Wait(handle).");
                 return true;
             }
         }

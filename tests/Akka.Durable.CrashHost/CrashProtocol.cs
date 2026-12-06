@@ -127,3 +127,20 @@ public sealed class CrashDeadline : Workflow<DateTimeOffset, CrashSignal, string
             WorkflowSignal<CrashSignal> => "signaled",
         };
 }
+
+public sealed class CrashCallRace(ICrashProvider provider) : Workflow<string, CrashSignal, string>
+{
+    public static readonly WorkflowType<string, CrashSignal, string> Definition = Define<CrashCallRace>("crash-race");
+
+    protected override async Durable<string> Run(string input, WorkflowContext<CrashSignal> ctx)
+    {
+        var h = ctx.Start(() => provider.Charge(Durable.Delivery, Durable.Token));
+        var result = (await ctx.Wait(h)) switch
+        {
+            WorkflowCallAnswered<string> answer => answer.Answer,
+            WorkflowSignal<CrashSignal> stopped => stopped.Signal switch { Approve stop => stop.Value },
+            WorkflowDeadline => "deadline",
+        };
+        return (await ctx.Wait()) switch { Approve next => $"{result}/{next.Value}" };
+    }
+}
