@@ -21,6 +21,8 @@ dotnet publish tests/Akka.Durable.AotSmoke -c Release -r linux-x64 -p:PublishAot
 
 A `Workflow<TInput, TSignal, TOutcome>` run replays its async method. A run can call services, ask entities, wait for signals and deadlines, and start and join children. An entity can receive a run's outcome in a named continuation. A run status shows its pending step, next wake and committed answers.
 
+F# workflows use `durable { }` and native F# records and discriminated unions. The SQLite checkout tests host and recover an F# workflow. See [Write a workflow in F#](workflows-in-fsharp.md).
+
 The Streams workflow stages use the new run refs. `Notify` reports inbox delivery. `Until` and `Watch` use live run status.
 
 Crash tests kill a writer process and recover its SQLite journal in a second process. A two-node cluster test moves a sharded run during a timed wait.

@@ -102,7 +102,7 @@ public sealed class AwaitPayment : Workflow<InvoiceInput, InvoiceSignal, Invoice
 
 Pass the typed address to `WithDurableWorkflow`. Register call services with DI and remove `AddWorkflowEffectHandler` registrations. Move retry and give-up decisions to each `ctx.Call`. Use `WorkDelivery` with `Durable.Delivery` for a stable call ID. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use `Work.Start` with `then:` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
 
-F# code can host and call the workflow through its typed address. Write `Run` in C#. The F# `task` builder returns a regular `Task`.
+In F#, derive from `FSharpWorkflow` and write `Run` with `durable { }`. Keep the signal and outcome as F# discriminated unions. See [Write a workflow in F#](workflows-in-fsharp.md).
 
 For a workflow Streams stage, pass `id => Definition.Ref(system, id)` instead of `IWorkflowRefs`. `Notify` takes an ID, a typed signal and a stable signal ID. It emits `WorkflowSignalStatus`. The workflow takes an accepted signal from the inbox at its next wait. `Until` and `Watch` now report `WorkflowRunStatus<TOutcome>`.
 

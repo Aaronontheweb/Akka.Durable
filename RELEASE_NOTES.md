@@ -3,6 +3,7 @@
 **Durable await workflows.** Write a process as an `async Durable<TOutcome>` method. The journal keeps each step's answer and identity. A replay uses those answers and parks at the first incompatible step.
 
 * **Calls, signals and deadlines.** Use `ctx.Call` for service I/O, a typed entity `Ask` for commands, and `Wait` for signals and deadlines. Signals have a durable inbox. Deadlines use Akka.Reminders.
+* **F# workflows.** Use `durable { }` in `FSharpWorkflow` with native F# signals and outcomes. `WithFSharpWorkflow` binds the protocol types. The builder rejects foreign awaits at compile time.
 * **Child workflows.** Start children at deterministic IDs. Wait for a child's outcome or join several children. An entity can also attach an outcome continuation when it starts a workflow.
 * **Run inspection.** Read the current step, pending call, next wake and committed answers by run ID. An Akka.Persistence read adapter can update a stored step.
 

@@ -6,6 +6,8 @@ A workflow is a process with an end. It starts with one input, performs steps an
 
 ## Define and host a run
 
+For F# records, unions and the `durable { }` computation expression, see [Write a workflow in F#](workflows-in-fsharp.md).
+
 Derive from `Workflow<TInput, TSignal, TOutcome>`. Use a C# union for `TSignal`. Write `Run` as an `async Durable<TOutcome>` method. Inject application services in the constructor. Declare a typed address with `Define<YourWorkflow>()`. Pass a stable name if you want to rename the class later.
 
 ```csharp
