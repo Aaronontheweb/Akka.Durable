@@ -24,6 +24,45 @@ public sealed class DurableAwaitSpecs : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly WorkflowId Id = new("invoice-17");
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_answered_call_removes_its_recovery_wake_while_the_next_wait_keeps_its_deadline(bool refuseRemoval)
+    {
+        var reminders = new SwitchableReminderStorage { RefuseRemovalOf = refuseRemoval ? "durable-run-1" : null };
+        var price = new AwaitPriceService(Task.FromResult(17));
+        using var host = await Host(AwaitCallThenDeadline.Definition, price, reminders: reminders);
+        var system = SystemOf(host);
+        var run = AwaitCallThenDeadline.Definition.Ref(system, Id);
+        var client = system.ReminderClient().CreateClient(AwaitCallThenDeadline.Definition.Name.Value, Id.Value);
+        await run.Start(new AwaitInvoice(Id.Value), Ct);
+        var waiting = (await run.WaitForStatusAsync(s => s.Operation?.Kind == "WaitUntil" && s.NextWake.HasValue, Ct)).State;
+        var stored = (await client.ListRemindersAsync(Ct)).Reminders;
+        var deadline = Assert.Single(stored, wake => wake.Key.Name == "durable-run-3");
+        deadline.IsWakeFor(waiting.NextWake!.Value);
+
+        if (refuseRemoval)
+        {
+            Assert.Equal(1, reminders.FailedRemovals);
+            Assert.Equal(2, stored.Count);
+            var leftover = Assert.Single(stored, wake => wake.Key.Name == "durable-run-1");
+            leftover.Deliver(system);
+            var afterWake = await run.GetStatusAsync(Ct);
+            Assert.Equal(waiting.NextWake, afterWake.NextWake);
+            Assert.Equal(waiting.History.AsEnumerable(), afterWake.History);
+            Assert.Equal(2, reminders.Writes(Id.Value));
+        }
+        else Assert.Single(stored);
+
+        Assert.Single(price.Deliveries);
+        await run.Signal(new AwaitVoid("paid", "billing"), "paid", Ct);
+        Assert.Equal("17", await run.WaitForOutcome(Ct));
+        var remaining = (await client.ListRemindersAsync(Ct)).Reminders;
+        if (refuseRemoval) Assert.Equal("durable-run-1", Assert.Single(remaining).Key.Name);
+        else Assert.Empty(remaining);
+        await host.StopAsync(Ct);
+    }
+
     [Fact]
     public async Task A_restart_redelivers_an_unanswered_call_and_preserves_a_signal_that_arrived_during_it()
     {
@@ -231,6 +270,47 @@ public sealed class DurableAwaitSpecs : IDisposable
         Assert.Equal(cancel ? WorkflowAnswerKind.Signal : WorkflowAnswerKind.Child, parentResult.History[^1].AnswerKind);
         await Until(recovered, WorkflowRunState.Finished, until: status => status.NextWake is null);
         await reader.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("durable-run-3")]
+    [InlineData("durable-run-0")]
+    public async Task A_child_outcome_settles_the_parents_deadline_and_the_childs_delivery_wake(string? refusedKey)
+    {
+        var reminders = new SwitchableReminderStorage { RefuseRemovalOf = refusedKey };
+        using var host = await Host(AwaitParent.Definition, new AwaitPriceService(Task.FromResult(17)), reminders: reminders,
+            more: builder => builder.WithDurableWorkflow(AwaitChild.Definition));
+        var system = SystemOf(host);
+        var parent = AwaitParent.Definition.Ref(system, Id);
+        var childId = new WorkflowId(ChildAddress.IdFor(AwaitParent.Definition.Name.Value, Id.Value, 1));
+        var child = AwaitChild.Definition.Ref(system, childId);
+        var parentReminders = system.ReminderClient().CreateClient(AwaitParent.Definition.Name.Value, Id.Value);
+        var childReminders = system.ReminderClient().CreateClient(AwaitChild.Definition.Name.Value, childId.Value);
+
+        await parent.Start(new AwaitInvoice(Id.Value), Ct);
+        await parent.WaitForStatusAsync(s => s.Operation?.Kind == "WaitChildUntil" && s.NextWake.HasValue, Ct);
+        Assert.Equal("durable-run-3", Assert.Single((await parentReminders.ListRemindersAsync(Ct)).Reminders).Key.Name);
+        await child.Signal(new AwaitVoid("completed", "provider"), "completed", Ct);
+        Assert.Equal("completed/provider", await parent.WaitForOutcome(Ct));
+        await Until(child, WorkflowRunState.Finished, until: status => status.NextWake is null);
+
+        var remaining = (await parentReminders.ListRemindersAsync(Ct)).Reminders
+            .Concat((await childReminders.ListRemindersAsync(Ct)).Reminders);
+        if (refusedKey is null) Assert.Empty(remaining);
+        else
+        {
+            Assert.Equal(1, reminders.FailedRemovals);
+            var leftover = Assert.Single(remaining);
+            Assert.Equal(refusedKey, leftover.Key.Name);
+            leftover.Deliver(system);
+        }
+
+        Assert.Equal(WorkflowAnswerKind.Child, (await parent.GetStatusAsync(Ct)).History[^1].AnswerKind);
+        Assert.Null((await child.GetStatusAsync(Ct)).NextWake);
+        Assert.Equal(2, reminders.Writes(Id.Value));
+        Assert.Equal(1, reminders.Writes(childId.Value));
+        await host.StopAsync(Ct);
     }
 
     [Fact]
@@ -544,6 +624,18 @@ public sealed class AwaitDeadline : Workflow<AwaitInvoice, AwaitInvoiceSignal, s
             WorkflowSignal<AwaitInvoiceSignal> notice => ((AwaitVoid)notice.Signal.Value).Reason,
             WorkflowDeadline => input.Id,
         };
+}
+
+public sealed class AwaitCallThenDeadline(IAwaitPrice price) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<AwaitCallThenDeadline>("invoice-call-deadline");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var amount = await ctx.Call(() => price.Read(input.Id, Durable.Delivery, Durable.Token));
+        await ctx.Wait(until: ctx.Now.AddDays(1));
+        return amount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
 }
 
 public sealed class AwaitPaymentFailure(IAwaitPrice price) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>

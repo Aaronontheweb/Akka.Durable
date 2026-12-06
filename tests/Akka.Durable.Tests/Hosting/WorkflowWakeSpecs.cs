@@ -66,6 +66,7 @@ public abstract class WorkflowWakeSpecs(ITestOutputHelper output) : WorkflowRetr
         await run.Start(new AwaitInvoice("before"), AskCancellation());
         Assert.Equal(1, await storedAtDispatch.Task.WaitAsync(AskCancellation()));
         Assert.Equal("17", await run.WaitForOutcome(AskCancellation()));
+        Assert.Empty(await RemindersOf("before"));
     }
 }
 

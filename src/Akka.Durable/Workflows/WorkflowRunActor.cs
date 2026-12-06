@@ -198,7 +198,6 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             if (_attempt is { } attempt && (attempt.Step != operation.Step || attempt.Key != operation.Key))
                 throw new WorkflowReplayException(attempt.Step, attempt.Key, operation.Key);
             ValidateRequest(operation);
-            if (_wake?.Step != operation.Step) _wake = null;
 
             switch (operation.Key.Kind)
             {
@@ -309,9 +308,13 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     }
 
     private void Answer(WorkflowOperation operation, WorkflowAnswerKind kind, object? result, Action<Exception?>? reply,
-        string? signalId = null, DateTimeOffset? at = null, ImmutableArray<string> children = default, int? attempts = null) =>
+        string? signalId = null, DateTimeOffset? at = null, ImmutableArray<string> children = default, int? attempts = null)
+    {
+        // A recovered attempt or timed wait may still have a stored wake that this actor never scheduled.
+        var hasWake = _wake?.Step == operation.Step || _attempt?.Step == operation.Step || operation.Request is WorkflowWait;
         Append(new StoredWorkflowStep(operation.Step, operation.Key, kind, Encode(result), signalId, at ?? Now, children, attempts),
-            () => Advance(reply));
+            () => Advance(reply), hasWake ? operation.Step : null);
+    }
 
     private void RunWork(WorkflowOperation operation, Action<Exception?>? reply, RunWake? fired)
     {
@@ -454,11 +457,34 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
 
     private static ReminderKey WakeKey(int step) => new($"durable-run-{step}");
 
+    private async Task RemoveWakeAsync(int step)
+    {
+        if (step == 0) _outcomeWake = null;
+        else _wake = null;
+
+        try
+        {
+            var cancelled = await Reminders.CancelReminderAsync(WakeKey(step), _lifetime.Token);
+            if (cancelled.ResponseCode is not (ReminderCancelResponseCode.Success or ReminderCancelResponseCode.NotFound))
+                _log.Warning("Could not remove the wake of workflow {0} step {1}. {2} {3}",
+                    PersistenceId, step, cancelled.ResponseCode, cancelled.Message);
+        }
+        catch (Exception error) when (!_lifetime.IsCancellationRequested)
+        {
+            _log.Warning(error, "Could not remove the wake of workflow {0} step {1}", PersistenceId, step);
+        }
+    }
+
     private void Wake(ReminderEnvelope envelope)
     {
         if (envelope.Message is not RunWake wake || envelope.Key != WakeKey(wake.Step) || envelope.DueTimeUtc != wake.At)
         {
             SettleReminder(envelope, new InvalidOperationException("Invalid workflow wake."));
+            return;
+        }
+        if (wake.Step == 0 ? _outcomeAcknowledged : _steps.ContainsKey(wake.Step))
+        {
+            SettleReminder(envelope, null);
             return;
         }
         if (_wake == wake) _wake = null;
@@ -517,12 +543,27 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     StoredWorkflowStep? IWorkflowJournal.Read(int step) => _steps.GetValueOrDefault(step);
     void IWorkflowJournal.Append(IDurableJournalRecord record, Action committed) => Append(record, committed);
 
-    private void Append(IDurableJournalRecord record, Action committed) => Persist(record, saved =>
+    private void Append(IDurableJournalRecord record, Action committed, int? settledWake = null) => Persist(record, saved =>
     {
         Apply(saved);
         ObserveEvent(saved);
-        committed();
-        PublishStatus();
+
+        void Complete()
+        {
+            committed();
+            PublishStatus();
+        }
+
+        if (settledWake is { } step && ActorRegistry.For(Context.System).TryGet<ReminderSchedulerProxy>(out _))
+        {
+            // Stash commands until cleanup finishes, before advancing or publishing the settled state.
+            PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: async () =>
+            {
+                await RemoveWakeAsync(step);
+                Complete();
+            });
+        }
+        else Complete();
     });
 
     private void ObserveEvent(IDurableJournalRecord record)

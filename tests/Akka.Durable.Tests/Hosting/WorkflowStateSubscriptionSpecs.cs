@@ -101,8 +101,15 @@ public abstract class WorkflowStateSubscriptionSpecs(ITestOutputHelper output) :
     }
 
     [Fact]
-    public async Task WaitForOutcome_throws_InvalidOperationException_for_a_workflow_that_has_not_been_started() =>
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Run("never").WaitForOutcome(AskCancellation()));
+    public async Task WaitForOutcome_on_an_unstarted_workflow_waits_for_cancellation()
+    {
+        var run = Run("never");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestCancellation);
+        var wait = run.WaitForOutcome(cts.Token);
+        await StillWaiting(wait);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+    }
 
     [Fact]
     public async Task WaitForOutcome_throws_OperationCanceledException_when_its_token_fires()

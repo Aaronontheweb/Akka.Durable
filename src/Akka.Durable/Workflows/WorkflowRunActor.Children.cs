@@ -170,7 +170,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome>
         _sendingOutcome = false;
         if (result.Error is null)
         {
-            Append(RunChildAck.Instance, static () => { });
+            Append(RunChildAck.Instance, static () => { }, settledWake: 0);
             return;
         }
         _log.Warning(result.Error, "Workflow {0} could not deliver its outcome to its parent", PersistenceId);

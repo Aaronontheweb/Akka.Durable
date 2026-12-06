@@ -20,6 +20,7 @@ public abstract class WorkflowTimerSpecs(ITestOutputHelper output) : CampaignWor
 
         stored.Deliver(Sys);
         Assert.IsType<SentToCollections>((await run.WaitForOutcome(AskCancellation())).Value);
+        Assert.Empty(await RemindersOf("due"));
         stored.Deliver(Sys);
         var answer = Assert.Single((await run.GetStatusAsync(AskCancellation())).History);
         Assert.Equal(WorkflowAnswerKind.Deadline, answer.AnswerKind);
@@ -34,6 +35,7 @@ public abstract class WorkflowTimerSpecs(ITestOutputHelper output) : CampaignWor
         var timer = Assert.Single(await RemindersOf("paid"));
         await run.Signal(new Paid(), "paid", AskCancellation());
         Assert.IsType<PaidInFull>((await run.WaitForOutcome(AskCancellation())).Value);
+        Assert.Empty(await RemindersOf("paid"));
         timer.Deliver(Sys);
         var status = await run.GetStatusAsync(AskCancellation());
         Assert.IsType<PaidInFull>(status.Outcome.Value);
