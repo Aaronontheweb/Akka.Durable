@@ -50,7 +50,7 @@ public abstract class OutboxCallsSpecs(ITestOutputHelper output) : EntityCallsKi
         await Kill("woken");
 
         // Nothing asks for the entity. The wake starts it, and it delivers the start again.
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("woken");
+        await AwaitCampaign("woken", WorkflowRunState.Running);
 
         await AwaitNoReminders("woken");
         Assert.Equal(2, Calls.Count("start"));
@@ -63,7 +63,7 @@ public abstract class OutboxCallsSpecs(ITestOutputHelper output) : EntityCallsKi
     public async Task A_signal_cut_off_by_a_stop_is_retried_by_the_wake(string kind)
     {
         await Issue("cut-off");
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("cut-off");
+        await AwaitCampaign("cut-off", WorkflowRunState.Running);
         Calls.Fail(kind, upTo: 1, Break.Hang);
         if (kind == "notify") await Bill("cut-off").Ask(new PayBill(), AskCancellation(FirstAsk));
         else await Bill("cut-off").Ask(new StopCampaign("stop"), AskCancellation(FirstAsk));
@@ -72,7 +72,7 @@ public abstract class OutboxCallsSpecs(ITestOutputHelper output) : EntityCallsKi
 
         await AwaitWoken("cut-off");
 
-        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("cut-off");
+        await AwaitCampaign("cut-off", WorkflowRunState.Finished);
         await AwaitNoReminders("cut-off");
         await LetTimePass();
         Assert.Equal(2, Calls.Count(kind));
@@ -90,11 +90,11 @@ public abstract class OutboxCallsSpecs(ITestOutputHelper output) : EntityCallsKi
         Assert.False((await Bill("refused").GetStateAsync(AskCancellation(FirstAsk))).State.Issued);
         Assert.Empty(Calls.Attempts);
         Assert.Empty(await PendingWork<BillingCommand>("refused"));
-        Assert.IsType<WorkflowNotStarted>((await CampaignOf("refused")).Value);
+        Assert.Equal(WorkflowRunState.NotStarted, (await CampaignOf("refused")).State);
 
         await Issue("refused");
 
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("refused");
+        await AwaitCampaign("refused", WorkflowRunState.Running);
         Assert.True((await Bill("refused").GetStateAsync(AskCancellation())).State.Issued);
         Assert.Equal(1, WorkflowStarts);
     }

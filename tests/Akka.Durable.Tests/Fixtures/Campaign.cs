@@ -267,3 +267,30 @@ public static class CampaignHandlers
         .AddWorkflowEffectHandler<NotifyCollections, CampaignFact, NotifyCollectionsHandler>()
         .AddWorkflowEffectHandler<CheckPayment, CampaignFact, CheckPaymentHandler>();
 }
+
+/// <summary>The campaign slice used by entity delivery tests. Only a payment, a stop or the deadline ends it.</summary>
+public sealed class CampaignDelivery : Workflow<Invoice, CampaignFact, CampaignOutcome>
+{
+    public static readonly WorkflowType<Invoice, CampaignFact, CampaignOutcome> Definition = Define<CampaignDelivery>("campaigns");
+    internal static readonly WorkflowType<Invoice, CampaignFact, CampaignOutcome> BehindTransport =
+        Define<CampaignDelivery>("controlled-campaigns");
+
+    protected override async Durable<CampaignOutcome> Run(Invoice input, WorkflowContext<CampaignFact> ctx)
+    {
+        while (true)
+        {
+            CampaignOutcome? outcome = (await ctx.Wait(until: input.DueAt)) switch
+            {
+                WorkflowDeadline => (CampaignOutcome)new SentToCollections(),
+                WorkflowSignal<CampaignFact> received => received.Signal switch
+                {
+                    Paid => (CampaignOutcome)new PaidInFull(),
+                    StopRequested stop => (CampaignOutcome)new CampaignStopped(stop.Reason),
+                    DueDateReached or SendNow or ReminderSent or PauseOver or CollectionsNotified or CollectionsDeclined or
+                        GraceOver or PaymentClaimed or NotYetPaid or CheckOverdue or WorkFailed => (CampaignOutcome?)null,
+                },
+            };
+            if (outcome is { } finished) return finished;
+        }
+    }
+}

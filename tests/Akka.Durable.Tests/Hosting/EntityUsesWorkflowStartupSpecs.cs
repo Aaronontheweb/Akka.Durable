@@ -12,7 +12,7 @@ namespace Akka.Durable.Tests.Hosting;
 public class EntityUsesWorkflowStartupSpecs
 {
     private static IHost Build(
-        bool workflowFirst, WorkflowDefinition<Invoice, CampaignState, CampaignFact, CampaignOutcome> hosted, bool reminders = true) =>
+        bool workflowFirst, WorkflowType<Invoice, CampaignFact, CampaignOutcome> hosted, bool reminders = true) =>
         new HostBuilder()
             .ConfigureServices(services =>
             {
@@ -31,7 +31,7 @@ public class EntityUsesWorkflowStartupSpecs
     [Fact]
     public async Task A_workflow_registered_before_the_entity_that_uses_it_starts()
     {
-        using var host = Build(workflowFirst: true, Campaign.Definition);
+        using var host = Build(workflowFirst: true, CampaignDelivery.Definition);
 
         await host.StartAsync(TestContext.Current.CancellationToken);
         await host.StopAsync(TestContext.Current.CancellationToken);
@@ -40,7 +40,7 @@ public class EntityUsesWorkflowStartupSpecs
     [Fact]
     public async Task An_entity_that_uses_a_workflow_fails_its_first_start_without_Akka_Reminders()
     {
-        using var host = Build(workflowFirst: false, Campaign.Definition, reminders: false);
+        using var host = Build(workflowFirst: false, CampaignDelivery.Definition, reminders: false);
 
         var ct = TestContext.Current.CancellationToken;
         await host.StartAsync(ct);
@@ -54,9 +54,9 @@ public class EntityUsesWorkflowStartupSpecs
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_workflow_of_the_same_four_types_hosted_under_another_name_fails_the_start_before_writing(bool workflowFirst)
+    public async Task A_workflow_of_the_same_protocol_hosted_under_another_name_fails_the_start_before_writing(bool workflowFirst)
     {
-        using var host = Build(workflowFirst, Campaign.Definition with { TypeName = new WorkflowTypeName("campaigns-v2") });
+        using var host = Build(workflowFirst, CampaignDelivery.BehindTransport);
 
         var ct = TestContext.Current.CancellationToken;
         await host.StartAsync(ct);

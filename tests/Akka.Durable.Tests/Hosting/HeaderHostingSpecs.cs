@@ -153,10 +153,7 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
         base.ConfigureTestServices(context, services);
-        services.AddSingleton<Observations>()
-            .AddDurableObserver<RecordingObserver>()
-            .AddDurableHeaderPropagator<RequestIdPropagator>();
-
+        services.AddDurableHeaderPropagator<RequestIdPropagator>();
     }
 
     [Fact]
@@ -166,7 +163,7 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
         await Issue("h1");
         RequestIdPropagator.Current = null;
 
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("h1");
+        await AwaitCampaign("h1", WorkflowRunState.Running);
 
         var seen = Host.Services.GetRequiredService<Observations>();
         var started = Assert.Single(seen.Work, e => e.Stage == WorkStage.Issued);
@@ -174,8 +171,8 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
         HeaderAssert.Is(RequestIdPropagator.Key, "req-b", started.Headers);
 
         // The library delivered the call with them restored, so the workflow's start carries them too.
-        var campaign = Assert.Single(seen.Events, e => e.EntityType.Value == Campaign.Definition.TypeName.Value);
-        Assert.IsType<WfStarted>(campaign.Event);
+        var campaign = Assert.Single(seen.Events, e => e.EntityType.Value == CampaignDelivery.BehindTransport.Name.Value && e.Event is RunStarted);
+        Assert.IsType<RunStarted>(campaign.Event);
         HeaderAssert.Is(RequestIdPropagator.Key, "req-b", campaign.Headers);
     }
 }

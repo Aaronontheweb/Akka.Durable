@@ -10,11 +10,12 @@ public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
 {
     private readonly WorkTargetRoute _route;
     private readonly HeaderPropagation _headers;
+    private readonly ActorSystem _system;
 
-    internal WorkflowRunRef(WorkflowId id, WorkTargetRoute route, HeaderPropagation headers)
+    internal WorkflowRunRef(WorkflowId id, WorkTargetRoute route, HeaderPropagation headers, ActorSystem system)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id.Value);
-        (Id, _route, _headers) = (id, route, headers);
+        (Id, _route, _headers, _system) = (id, route, headers, system);
     }
 
     public WorkflowId Id { get; }
@@ -42,9 +43,35 @@ public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
     public async Task<WorkflowRunStatus<TOutcome>> GetStatusAsync(CancellationToken cancellationToken = default)
     {
         var reply = await Ask<RunInspection>(InspectRun.Instance, cancellationToken).ConfigureAwait(false);
-        return new(reply.State, reply.Finished is { } finished ? (TOutcome)WorkValues.Decode(finished.Outcome)! : default,
-            reply.Step, reply.Operation, reply.NextWake, reply.Description, reply.Error, reply.History);
+        return Read(reply);
     }
+
+    /// <summary>Waits for a matching run status. The predicate runs locally on each live snapshot.</summary>
+    public Task<StateSnapshot<WorkflowRunStatus<TOutcome>>> WaitForStatusAsync(
+        Func<WorkflowRunStatus<TOutcome>, bool> until, CancellationToken cancellationToken) =>
+        StateSubscription.WaitAsync(_system, _route.Actor, new EntityId(Id.Value), ReadSnapshot, until, cancellationToken,
+            observeSameSequence: true);
+
+    /// <summary>Returns the outcome, or fails if the run has never started or is parked.</summary>
+    public async Task<TOutcome> WaitForOutcome(CancellationToken cancellationToken)
+    {
+        var snapshot = await WaitForStatusAsync(status => status.State != WorkflowRunState.Running, cancellationToken)
+            .ConfigureAwait(false);
+        if (snapshot.State.State == WorkflowRunState.Finished) return snapshot.State.Outcome!;
+        throw new InvalidOperationException(snapshot.State.Error ?? $"Workflow run '{Id.Value}' has not started.");
+    }
+
+    /// <summary>Watches the run's live status, including the terminal snapshot when the run finishes.</summary>
+    public IAsyncEnumerable<StateSnapshot<WorkflowRunStatus<TOutcome>>> WatchStatusAsync(CancellationToken cancellationToken = default) =>
+        StateSubscription.WatchAsync(_system, _route.Actor, new EntityId(Id.Value), ReadSnapshot,
+            status => status.State == WorkflowRunState.Finished, cancellationToken, observeSameSequence: true);
+
+    private static StateSnapshot<WorkflowRunStatus<TOutcome>> ReadSnapshot(EntityStateReply snapshot) =>
+        new(Read((RunInspection)snapshot.State), snapshot.SequenceNr);
+
+    private static WorkflowRunStatus<TOutcome> Read(RunInspection reply) =>
+        new(reply.State, reply.Finished is { } finished ? (TOutcome)WorkValues.Decode(finished.Outcome)! : default,
+            reply.Step, reply.Operation, reply.NextWake, reply.Description, reply.Error, reply.History);
 
     private Task<TReply> Ask<TReply>(object message, CancellationToken cancellationToken) =>
         _route.Actor.Ask<TReply>(new ShardingEnvelope(Id.Value, _headers.Wrap(message)), cancellationToken);

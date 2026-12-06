@@ -104,8 +104,8 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
         var entity = new EntityId("c-1");
         var workflow = Billing.CampaignOf(entity);
         var ask = Assert.IsType<StoredAsk>(WorkRuntime.Store(Counter.Definition.At(entity).Ask(new Increment(1)), DateTimeOffset.UnixEpoch, Headers));
-        var signal = Assert.IsType<StoredSignal>(WorkRuntime.Store(Campaign.Definition.Of(workflow).Signal(new Paid()), DateTimeOffset.UnixEpoch, Headers));
-        var start = Assert.IsType<StoredStart>(WorkRuntime.Store(Campaign.Definition.Start(workflow,
+        var signal = Assert.IsType<StoredSignal>(WorkRuntime.Store(CampaignDelivery.Definition.Of(workflow).Signal(new Paid()), DateTimeOffset.UnixEpoch, Headers));
+        var start = Assert.IsType<StoredStart>(WorkRuntime.Store(CampaignDelivery.Definition.Start(workflow,
             Billing.InputOf(entity, DateTimeOffset.UnixEpoch)), DateTimeOffset.UnixEpoch, Headers));
         Assert.Equal(ask.Command, RoundTrip(ask, "durable-stored-ask-v2").Command);
         Assert.Equal(signal.Signal, RoundTrip(signal, "durable-stored-signal-v2").Signal);

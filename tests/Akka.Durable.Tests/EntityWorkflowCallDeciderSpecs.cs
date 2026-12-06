@@ -29,7 +29,7 @@ public class EntityWorkflowCallDeciderSpecs
     {
         Scenario().When(Command(command))
             .ThenPersisted(new BillIssued())
-            .Start(Campaign.Definition, Campaign1,
+            .Start(CampaignDelivery.Definition, Campaign1,
                 new Invoice("test-entity", Due, TimeSpan.FromDays(7), TimeSpan.FromDays(14), 3));
     }
 
@@ -42,14 +42,14 @@ public class EntityWorkflowCallDeciderSpecs
     {
         var outcome = Scenario().When(Command("start"));
 
-        Assert.ThrowsAny<XunitException>(() => outcome.Start(Campaign.Definition, new WorkflowId(id),
+        Assert.ThrowsAny<XunitException>(() => outcome.Start(CampaignDelivery.Definition, new WorkflowId(id),
             new Invoice(invoice, new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.Zero), TimeSpan.FromDays(7), TimeSpan.FromDays(14), reminders)));
     }
 
     [Fact]
     public void Start_fails_for_a_workflow_type_of_another_name()
     {
-        var other = Campaign.Definition with { TypeName = new WorkflowTypeName("other") };
+        var other = CampaignDelivery.BehindTransport;
 
         Assert.ThrowsAny<XunitException>(() => Scenario().When(Command("start")).Start(other, Campaign1,
             new Invoice("test-entity", Due, TimeSpan.FromDays(7), TimeSpan.FromDays(14), 3)));
@@ -58,7 +58,7 @@ public class EntityWorkflowCallDeciderSpecs
     [Fact]
     public void A_notify_is_asserted_by_value()
     {
-        Scenario().Given(new BillIssued()).When(Command("notify")).Signal(Campaign.Definition.Of(Campaign1), new Paid());
+        Scenario().Given(new BillIssued()).When(Command("notify")).Signal(CampaignDelivery.Definition.Of(Campaign1), new Paid());
     }
 
     [Theory]
@@ -69,14 +69,14 @@ public class EntityWorkflowCallDeciderSpecs
         var outcome = Scenario().Given(new BillIssued()).When(Command("notify"));
         CampaignFact fact = otherFact ? new StopRequested("x", "y") : new Paid();
 
-        Assert.ThrowsAny<XunitException>(() => outcome.Signal(Campaign.Definition.Of(new WorkflowId(id)), fact));
+        Assert.ThrowsAny<XunitException>(() => outcome.Signal(CampaignDelivery.Definition.Of(new WorkflowId(id)), fact));
     }
 
     [Fact]
     public void A_cancel_is_asserted_by_value()
     {
         Scenario().Given(new BillIssued()).When(new StopCampaign("written off"))
-            .Signal(Campaign.Definition.Of(Campaign1), new StopRequested("written off", "billing"));
+            .Signal(CampaignDelivery.Definition.Of(Campaign1), new StopRequested("written off", "billing"));
     }
 
     [Theory]
@@ -87,7 +87,7 @@ public class EntityWorkflowCallDeciderSpecs
     {
         var outcome = Scenario().Given(new BillIssued()).When(new StopCampaign("written off"));
 
-        Assert.ThrowsAny<XunitException>(() => outcome.Signal(Campaign.Definition.Of(new WorkflowId(id)), new StopRequested(reason, by)));
+        Assert.ThrowsAny<XunitException>(() => outcome.Signal(CampaignDelivery.Definition.Of(new WorkflowId(id)), new StopRequested(reason, by)));
     }
 
     [Fact]
@@ -95,8 +95,8 @@ public class EntityWorkflowCallDeciderSpecs
     {
         var started = Scenario().When(Command("start"));
 
-        Assert.ThrowsAny<XunitException>(() => started.Signal(Campaign.Definition.Of(Campaign1), new Paid()));
-        Assert.ThrowsAny<XunitException>(() => started.Signal(Campaign.Definition.Of(Campaign1), new StopRequested("x", "billing")));
+        Assert.ThrowsAny<XunitException>(() => started.Signal(CampaignDelivery.Definition.Of(Campaign1), new Paid()));
+        Assert.ThrowsAny<XunitException>(() => started.Signal(CampaignDelivery.Definition.Of(Campaign1), new StopRequested("x", "billing")));
     }
 
     [Fact]

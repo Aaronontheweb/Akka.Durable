@@ -25,5 +25,6 @@
     <ProjectReference Include="../../src/Akka.Durable/Akka.Durable.csproj" />
     <ProjectReference Include="../../src/Akka.Durable.Streams/Akka.Durable.Streams.csproj" />
     <ProjectReference Include="../../src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />
+    <ProjectReference Include="../Akka.Durable.CrashHost/Akka.Durable.CrashHost.csproj" />
   </ItemGroup>
 </Project>

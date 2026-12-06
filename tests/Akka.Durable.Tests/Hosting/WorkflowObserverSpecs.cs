@@ -1,39 +1,41 @@
+using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
-using Akka.Durable.Tests.Fixtures.Checkouts;
+using Akka.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-/// <summary>A workflow runs on the same actor as an entity, so an observer sees it like any entity.</summary>
-public sealed class WorkflowObserverSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
+public sealed class WorkflowObserverSpecs(ITestOutputHelper output) : DurableEntityTestKit(output)
 {
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddCheckoutHandlers().AddSingleton<Observations>().AddDurableObserver<RecordingObserver>();
+        services.AddSingleton<IAwaitPrice>(new AwaitPriceService(Task.FromResult(42)))
+            .AddSingleton<Observations>().AddDurableObserver<RecordingObserver>();
+
+    protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
+        builder.WithCustomSerializer(AwaitInvoiceSerializer.CreateSerializerDetails).WithDurableWorkflow(AwaitPriceV1.Definition);
 
     [Fact]
-    public async Task A_workflow_run_is_observed_like_an_entity_with_the_librarys_own_events()
+    public async Task A_workflow_run_is_observed_in_journal_order_and_the_wake_is_not_a_journal_event()
     {
-        var checkout = CheckoutRef("observed");
-        await checkout.Start(new PlaceOrder("observed", 4200), AskCancellation());
-        await checkout.WaitForOutcome(AskCancellation());
+        var run = AwaitPriceV1.Definition.Ref(Sys, new WorkflowId("observed"));
+        await run.Start(new AwaitInvoice("observed"), AskCancellation());
+        await run.Signal(new AwaitVoid("closed", "billing"), "close", AskCancellation());
+        Assert.Equal("42/closed/billing", await run.WaitForOutcome(AskCancellation()));
 
         var log = Host.Services.GetRequiredService<Observations>();
         var events = log.Events;
-
-        // Each event of the run, in journal order, for this workflow's id.
         Assert.All(events, e => Assert.Equal(new EntityId("observed"), e.EntityId));
-        Assert.All(events, e => Assert.Equal(Checkout.Definition.TypeName.Value, e.EntityType.Value));
+        Assert.All(events, e => Assert.Equal(AwaitPriceV1.Definition.Name.Value, e.EntityType.Value));
         Assert.Equal(events.Select(e => e.SequenceNr).Order(), events.Select(e => e.SequenceNr));
         Assert.Equal(events.Length, events.Select(e => e.SequenceNr).Distinct().Count());
-
-        // The objects are the library's own, and a union is shown as the case it holds.
-        Assert.IsType<WfStarted>(events[0].Event);
-        Assert.IsType<WfStart>(events[0].Command);
-
-        // A workflow's work is not a recorded effect, and its wake reminder is the library's own.
+        Assert.IsType<RunStarted>(events[0].Event);
+        Assert.Equal(new AwaitInvoice("observed"), events[0].Command);
+        Assert.Equal(2, events.Count(e => e.Event is StoredWorkflowStep));
+        Assert.IsType<RunFinished>(events[^1].Event);
         Assert.Empty(log.Work);
         Assert.Empty(log.Timers);
+        Assert.DoesNotContain(events, e => e.Event is RunWake);
     }
 }

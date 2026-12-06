@@ -20,9 +20,11 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private readonly ILoggingAdapter _log = Context.GetLogger();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly HeaderPropagation _headers;
+    private readonly IDurableObserver[] _observers;
     private readonly SortedDictionary<int, StoredWorkflowStep> _steps = [];
     private readonly HashSet<string> _signalIds = new(StringComparer.Ordinal);
     private readonly Queue<(RunSignalHeld Entry, long Order)> _signals = new();
+    private readonly HashSet<IActorRef> _subscribers = [];
     private long _inboxOrder;
     private RunStarted? _started;
     private RunFinished? _finished;
@@ -41,6 +43,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     {
         (_id, _type, _options, _services) = (id, type, options, services);
         _headers = services.GetService<HeaderPropagation>() ?? HeaderPropagation.None;
+        _observers = services.GetServices<IDurableObserver>().ToArray();
         _time = Context.System.Scheduler;
         PersistenceId = options.PersistenceIdFactory == EntityOptions.DefaultPersistenceIdFactory
             ? $"workflow/{Uri.EscapeDataString(type.Name.Value)}/{Uri.EscapeDataString(id.Value)}"
@@ -55,6 +58,8 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         Command<RunChildFinished>(AcceptChildOutcome);
         Command<ChildDeliveryResult>(SettleChildDelivery);
         Command<InspectRun>(_ => Sender.Tell(Inspect()));
+        Command<SubscribeToState>(_ => Subscribe(Sender));
+        Command<Terminated>(terminated => _subscribers.Remove(terminated.ActorRef));
         Command<ReminderEnvelope>(Wake);
         Command<AttemptResult>(Settle);
         Command<StopEntity>(_ => Context.Stop(Self));
@@ -413,6 +418,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 if (step == 0) _outcomeWake = wake;
                 else _wake = wake;
                 ready();
+                PublishStatus();
             }
             catch (Exception error) when (!_lifetime.IsCancellationRequested)
             {
@@ -468,6 +474,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private void Park(Exception error, Action<Exception?>? reply)
     {
         _parked = error;
+        PublishStatus();
         _log.Error(error, "Workflow {0} parked at step {1}", PersistenceId, (error as WorkflowReplayException)?.Step ?? _current?.Step);
         reply?.Invoke(error);
     }
@@ -488,8 +495,51 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private void Append(IDurableJournalRecord record, Action committed) => Persist(record, saved =>
     {
         Apply(saved);
+        ObserveEvent(saved);
         committed();
+        PublishStatus();
     });
+
+    private void ObserveEvent(IDurableJournalRecord record)
+    {
+        if (_observers.Length == 0) return;
+        var (cause, command) = record switch
+        {
+            RunStarted start => (new EventCause(CauseKind.Command, null), WorkValues.Decode(start.Input)),
+            RunSignalHeld signal => (new EventCause(CauseKind.Command, signal.Id), WorkValues.Decode(signal.Signal)),
+            StoredWorkflowStep { AnswerKind: WorkflowAnswerKind.Deadline } deadline =>
+                (new EventCause(CauseKind.Timer, WakeKey(deadline.Step).Name), null),
+            StoredWorkflowStep step => (new EventCause(CauseKind.WorkAnswer, $"{PersistenceId}/{step.Step}"), null),
+            _ => (new EventCause(CauseKind.WorkAnswer, null), null),
+        };
+        if (command is IUnion union) command = union.Value;
+        var saved = new EventSaved(new EntityTypeName(_type.Name.Value), new EntityId(_id.Value), LastSequenceNr,
+            record, command, cause, Now, _started?.Headers ?? ImmutableDictionary<string, string>.Empty);
+        foreach (var observer in _observers)
+        {
+            try
+            {
+                observer.EventSaved(in saved);
+            }
+            catch (Exception error)
+            {
+                _log.Warning(error, "Workflow observer {0} threw while reading {1}", observer.GetType().Name, PersistenceId);
+            }
+        }
+    }
+
+    private void Subscribe(IActorRef subscriber)
+    {
+        if (_subscribers.Add(subscriber)) Context.Watch(subscriber);
+        subscriber.Tell(new EntityStateReply(Inspect(), LastSequenceNr));
+    }
+
+    private void PublishStatus()
+    {
+        if (_subscribers.Count == 0) return;
+        var snapshot = new EntityStateReply(Inspect(), LastSequenceNr);
+        foreach (var subscriber in _subscribers) subscriber.Tell(snapshot);
+    }
 
     private void Apply(IDurableJournalRecord record)
     {

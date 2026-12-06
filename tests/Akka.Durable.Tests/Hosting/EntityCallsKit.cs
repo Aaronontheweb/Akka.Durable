@@ -15,8 +15,7 @@ using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-using CampaignRefs = IWorkflowRefs<Invoice, CampaignState, CampaignFact, CampaignOutcome>;
-using CampaignRef = IWorkflowRef<Invoice, CampaignState, CampaignFact, CampaignOutcome>;
+using CampaignRef = WorkflowRunRef<Invoice, CampaignFact, CampaignOutcome>;
 
 /// <summary>How a call from an entity to the campaign workflow goes wrong.</summary>
 public enum Break
@@ -63,7 +62,7 @@ public sealed class CallControl
         else
             Before = (a, ct) => a.Kind != kind || a.Number > upTo ? Task.CompletedTask
                 : how == Break.Throw ? throw new InvalidOperationException("The call is lost.")
-                : Task.Delay(Timeout.Infinite, ct);
+                : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct);
     }
 
     /// <summary>Calls of <paramref name="kind"/> wait until the returned source is completed.</summary>
@@ -94,13 +93,13 @@ internal sealed class ControlledTarget : ReceiveActor
         Receive<ShardingEnvelope>(envelope =>
         {
             var command = envelope.Message is Carried carried ? carried.Command : envelope.Message;
-            var kind = command is WfCommand workflow ? workflow.Value switch
+            var kind = command switch
             {
-                WfStart => "start",
-                WfDeliver { Fact: CampaignFact { Value: StopRequested } } => "cancel",
-                WfDeliver => "notify",
+                RunStart => "start",
+                RunSignal { Signal: CampaignFact { Value: StopRequested } } => "cancel",
+                RunSignal => "notify",
                 _ => throw new InvalidOperationException("Unexpected workflow request."),
-            } : throw new InvalidOperationException("Expected a workflow command.");
+            };
             var token = _lifetime.Token;
             control.Run(kind, () => region.Ask<object>(envelope, token), token).PipeTo(Sender);
         });
@@ -132,20 +131,15 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
 
     protected virtual EntityDefinition<BillingState, BillingCommand, BillingEvent> Entity => Billing.Definition;
 
-    /// <summary>How often the workflow's Start function ran: the times a workflow was really started.</summary>
-    private int _workflowStarts;
-
-    protected int WorkflowStarts => Volatile.Read(ref _workflowStarts);
+    protected int WorkflowStarts => Host.Services.GetRequiredService<Observations>().Events
+        .Count(entry => entry.Event is RunStarted && entry.EntityType.Value == CampaignDelivery.BehindTransport.Name.Value);
 
     protected CallControl Calls => Host.Services.GetRequiredService<CallControl>();
 
-    private IRequiredActor<WorkflowRegion<Invoice, CampaignState, CampaignFact, CampaignOutcome>> RegionActor() =>
-        Host.Services.GetRequiredService<IRequiredActor<WorkflowRegion<Invoice, CampaignState, CampaignFact, CampaignOutcome>>>();
-
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
-        services.AddCampaignHandlers();
         services.AddSingleton<CallControl>();
+        services.AddSingleton<Observations>().AddDurableObserver<RecordingObserver>();
     }
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider)
@@ -162,22 +156,13 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
             .WithCustomSerializer(BillingSerializer.CreateSerializerDetails)
             .WithDurableEntity(Entity with { Options = Options }, sharding);
 
-        var definition = Campaign.Definition with
+        builder.WithDurableWorkflow(CampaignDelivery.BehindTransport, sharding);
+        builder.WithActors((system, _) =>
         {
-            InitialState = input =>
-            {
-                Interlocked.Increment(ref _workflowStarts);
-                return Campaign.Definition.InitialState(input);
-            },
-        };
-        var workflow = new WorkflowEntity<Invoice, CampaignState, CampaignFact, CampaignOutcome>(definition).Compile();
-        ReminderMessageTypes.Register<WfCommand>();
-        builder.HostEntity<WfState, WfCommand, WfEvent, WorkflowRegion<Invoice, CampaignState, CampaignFact, CampaignOutcome>>(
-            workflow, sharding, (system, _, region) =>
-            {
-                var target = system.ActorOf(Props.Create(() => new ControlledTarget(region, provider.GetRequiredService<CallControl>())));
-                WorkTargetRoute.Register(system, workflow: true, definition.TypeName.Value, new(target, typeof(CampaignFact), typeof(Invoice)));
-            });
+            var route = WorkTargetRoute.Get(system, workflow: true, CampaignDelivery.BehindTransport.Name.Value);
+            var target = system.ActorOf(Props.Create(() => new ControlledTarget(route.Actor, provider.GetRequiredService<CallControl>())));
+            WorkTargetRoute.Register(system, workflow: true, CampaignDelivery.Definition.Name.Value, route with { Actor = target });
+        });
     }
 
     protected TimeSpan FirstAsk => Sharded ? TimeSpan.FromSeconds(30) : DefaultAskTimeout;
@@ -190,18 +175,15 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
 
     /// <summary>The campaign of a bill, reached without the control: the test acts as an outside caller.</summary>
     protected CampaignRef Campaigns(string bill) =>
-        new WorkflowRefs<Invoice, CampaignState, CampaignFact, CampaignOutcome>(RegionActor(), Sys, HeaderPropagation.None).Get(Billing.CampaignOf(new EntityId(bill)));
+        CampaignDelivery.BehindTransport.Ref(Sys, Billing.CampaignOf(new EntityId(bill)));
 
-    protected async Task<WorkflowStatus<CampaignState, CampaignOutcome>> CampaignOf(string bill) =>
-        (await Campaigns(bill).GetStateAsync(AskCancellation(FirstAsk))).State;
+    protected Task<WorkflowRunStatus<CampaignOutcome>> CampaignOf(string bill) =>
+        Campaigns(bill).GetStatusAsync(AskCancellation(FirstAsk));
 
-    protected async Task AwaitCampaign<T>(string bill, Action<T>? check = null)
+    protected async Task AwaitCampaign(string bill, WorkflowRunState state, Action<WorkflowRunStatus<CampaignOutcome>>? check = null)
     {
-        await AwaitAssertAsync(async () =>
-        {
-            var found = Assert.IsType<T>((await CampaignOf(bill)).Value);
-            check?.Invoke(found);
-        }, TimeSpan.FromSeconds(20), cancellationToken: TestCancellation);
+        var found = await Campaigns(bill).WaitForStatusAsync(status => status.State == state, AskCancellation(FirstAsk));
+        check?.Invoke(found.State);
     }
 
     protected async Task AwaitAnswers(string bill, params string[] expected) =>

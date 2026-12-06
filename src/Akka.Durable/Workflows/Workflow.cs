@@ -43,7 +43,7 @@ public sealed class WorkflowType<TInput, TSignal, TOutcome>
         var route = WorkTargetRoute.Get(system, workflow: true, Name.Value);
         if (route.Outcome != typeof(TOutcome) || route.Input != typeof(TInput) || route.Protocol != typeof(TSignal))
             throw new InvalidOperationException($"Workflow '{Name.Value}' is hosted with a different protocol.");
-        return new(id, route, route.Headers ?? HeaderPropagation.None);
+        return new(id, route, route.Headers ?? HeaderPropagation.None, system);
     }
 
     public WorkItem Start(WorkflowId id, TInput input) => new TargetWork(Request(id, input), Retry.Default);

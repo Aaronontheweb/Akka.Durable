@@ -34,6 +34,7 @@ internal sealed class StateWatcher : ReceiveActor, IWithTimers
     private readonly IActorRef _region;
     private readonly EntityId _id;
     private readonly IStateSink _sink;
+    private readonly bool _observeSameSequence;
 
     // The entity incarnation this watcher is subscribed to. Null while it subscribes.
     private IActorRef? _entity;
@@ -43,11 +44,12 @@ internal sealed class StateWatcher : ReceiveActor, IWithTimers
 
     public ITimerScheduler Timers { get; set; } = null!;
 
-    public StateWatcher(IActorRef region, EntityId id, IStateSink sink)
+    public StateWatcher(IActorRef region, EntityId id, IStateSink sink, bool observeSameSequence)
     {
         _region = region;
         _id = id;
         _sink = sink;
+        _observeSameSequence = observeSameSequence;
 
         Receive<EntityStateReply>(Take);
         Receive<Terminated>(terminated =>
@@ -60,8 +62,8 @@ internal sealed class StateWatcher : ReceiveActor, IWithTimers
     }
 
     /// <summary>Starts a watcher for one subscription. Stop it with <see cref="ActorSystem.Stop"/>.</summary>
-    public static IActorRef Start(ActorSystem system, IActorRef region, EntityId id, IStateSink sink) =>
-        ((ExtendedActorSystem)system).SystemActorOf(Props.Create(() => new StateWatcher(region, id, sink)));
+    public static IActorRef Start(ActorSystem system, IActorRef region, EntityId id, IStateSink sink, bool observeSameSequence) =>
+        ((ExtendedActorSystem)system).SystemActorOf(Props.Create(() => new StateWatcher(region, id, sink, observeSameSequence)));
 
     protected override void PreStart() => Subscribe();
 
@@ -85,7 +87,8 @@ internal sealed class StateWatcher : ReceiveActor, IWithTimers
             Timers.Cancel(SubscribeAgain.Instance);
         }
 
-        if (snapshot.SequenceNr <= _last) return;
+        if (!Sender.Equals(_entity) || snapshot.SequenceNr < _last ||
+            (snapshot.SequenceNr == _last && !_observeSameSequence)) return;
         _last = snapshot.SequenceNr;
 
         if (_sink.Offer(snapshot)) Context.Stop(Self);
@@ -108,13 +111,13 @@ internal static class StateSubscription
     /// <param name="read">Turns the entity's snapshot into the caller's. May throw: the wait then fails.</param>
     public static async Task<StateSnapshot<T>> WaitAsync<T>(
         ActorSystem system, IActorRef region, EntityId id, Func<EntityStateReply, StateSnapshot<T>> read,
-        Func<T, bool> until, CancellationToken cancellationToken)
+        Func<T, bool> until, CancellationToken cancellationToken, bool observeSameSequence = false)
     {
         ArgumentNullException.ThrowIfNull(until);
         cancellationToken.ThrowIfCancellationRequested();
 
         var sink = new WaitSink<T>(id, read, until);
-        var watcher = StateWatcher.Start(system, region, id, sink);
+        var watcher = StateWatcher.Start(system, region, id, sink, observeSameSequence);
         try
         {
             await using (cancellationToken.Register(() => sink.Done.TrySetCanceled(cancellationToken)))
@@ -133,12 +136,12 @@ internal static class StateSubscription
     /// <param name="read">Turns the entity's snapshot into the caller's. May throw: the stream then fails.</param>
     public static async IAsyncEnumerable<StateSnapshot<T>> WatchAsync<T>(
         ActorSystem system, IActorRef region, EntityId id, Func<EntityStateReply, StateSnapshot<T>> read,
-        Func<T, bool>? last, [EnumeratorCancellation] CancellationToken cancellationToken)
+        Func<T, bool>? last, [EnumeratorCancellation] CancellationToken cancellationToken, bool observeSameSequence = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         var sink = new StreamSink<T>(id, read, last);
-        var watcher = StateWatcher.Start(system, region, id, sink);
+        var watcher = StateWatcher.Start(system, region, id, sink, observeSameSequence);
         try
         {
             await foreach (var snapshot in sink.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
