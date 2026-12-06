@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Durable.Tests.Fixtures;
-using Akka.Durable.Tests.Fixtures.Checkouts;
 using Akka.Event;
 using Akka.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,76 +33,19 @@ internal static class LogCollector
 /// An effect with no registered handler is a deployment mistake: it is logged at error level, with the effect's
 /// type and the interface to register but never the effect's contents. A handler that throws is a different case.
 /// </summary>
-public abstract class WorkflowMissingHandlerLogSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
+public sealed class WorkflowMissingServiceSpecs(ITestOutputHelper output) : Akka.Durable.TestKit.DurableEntityTestKit(output)
 {
-    private const string Secret = "order-7f3a91c2";
-    private const string Interface = "AddWorkflowEffectHandler<ChargeCard, CheckoutFact, ";
-
-    // The stock checkout, but the give-up fact keeps the error, so a spec can read it from the workflow's state.
-    protected override WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =>
-        Checkout.Definition with { GaveUp = f => new WorkStuck($"{f.What}: {f.Error}", f.Reason) };
-
-    // Every handler except the one for ChargeCard.
-    protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services
-            .AddSingleton<CheckoutServices>()
-            .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>()
-            .AddWorkflowEffectHandler<UndoOrder, CheckoutFact, UndoOrderHandler>()
-            .AddWorkflowEffectHandler<OpenSupportTicket, CheckoutFact, OpenSupportTicketHandler>();
-
-    // The workflow's table sends given-up work to NeedsAttention, whose reason reads "<what>: <error> <GaveUpReason>".
-    private async Task<string> GaveUp(string id, PlaceOrder order)
-    {
-        await CheckoutRef(id).Start(order, AskCancellation());
-        var running = await SettledIn<NeedsAttention>(id);
-        return Assert.IsType<NeedsAttention>(((CheckoutState)running.State).Value).Why;
-    }
+    protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
+        builder.WithCustomSerializer(AwaitInvoiceSerializer.CreateSerializerDetails).WithDurableWorkflow(AwaitPriceV1.Definition);
 
     [Fact]
-    public async Task A_missing_handler_is_logged_as_an_error_and_the_work_gives_up()
+    public async Task A_missing_service_names_the_dependency_before_recording_the_start()
     {
-        var log = LogCollector.Attach(Sys);
-
-        var why = await GaveUp("w1", new PlaceOrder(Secret, 100));
-
-        Assert.StartsWith("ChargeCard: ", why);
-        Assert.Contains(Interface, why);
-        Assert.EndsWith(" Failed", why);
-        Assert.Single(Services.Issued.OfType<ReserveStock>()); // the reservation ran once: the workflow did not restart
-
-        // The event stream delivers to the collector a moment after the entity logs.
-        await AwaitAssertAsync(() => Assert.Contains(log, e => LogCollector.Text(e).Contains("ChargeCard")),
-            cancellationToken: TestCancellation);
-        var entry = Assert.Single(log, e => LogCollector.Text(e).Contains("ChargeCard"));
-        Assert.IsType<Error>(entry);
-        Assert.Contains(Interface, LogCollector.Text(entry));
-        Assert.Contains("checkouts", LogCollector.Text(entry));
-        Assert.Contains("w1", LogCollector.Text(entry));
-        Assert.DoesNotContain(log, e => LogCollector.Text(e).Contains(Secret));
+        var run = AwaitPriceV1.Definition.Ref(Sys, new WorkflowId("missing-price"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => run.Start(new AwaitInvoice("test"), AskCancellation()));
+        Assert.Contains(nameof(IAwaitPrice), error.Message);
+        Assert.Equal(WorkflowRunState.NotStarted, (await run.GetStatusAsync(AskCancellation())).State);
     }
-
-    [Fact]
-    public async Task A_handler_that_throws_gives_up_the_same_way_but_is_not_logged_as_a_missing_handler()
-    {
-        Services.Reserve = (_, _) => throw new InvalidOperationException("boom-from-handler");
-        var log = LogCollector.Attach(Sys);
-
-        var why = await GaveUp("w2", new PlaceOrder("o2", 100));
-
-        Assert.Contains("boom-from-handler", why);
-        Assert.EndsWith(" Failed", why);
-        await AwaitAssertAsync(() => Assert.Contains(log, e => e is Warning && LogCollector.Text(e).Contains("boom-from-handler")),
-            cancellationToken: TestCancellation);
-        Assert.DoesNotContain(log, e => LogCollector.Text(e).Contains("No effect handler", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(log, e => e is Error);
-    }
-}
-
-public sealed class LocalWorkflowMissingHandlerLogSpecs(ITestOutputHelper output) : WorkflowMissingHandlerLogSpecs(output);
-
-public sealed class ShardedWorkflowMissingHandlerLogSpecs(ITestOutputHelper output) : WorkflowMissingHandlerLogSpecs(output)
-{
-    protected override bool Sharded => true;
 }
 
 public abstract class EntityMissingHandlerLogSpecs(ITestOutputHelper output) : CounterHostingSpec(output)

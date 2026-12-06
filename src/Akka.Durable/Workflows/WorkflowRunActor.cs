@@ -48,6 +48,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         PersistenceId = options.PersistenceIdFactory == EntityOptions.DefaultPersistenceIdFactory
             ? $"workflow/{Uri.EscapeDataString(type.Name.Value)}/{Uri.EscapeDataString(id.Value)}"
             : options.PersistenceIdFactory(new EntityId(id.Value), new EntityTypeName(type.Name.Value));
+        if (options.JournalPluginId is not null) JournalPluginId = options.JournalPluginId;
 
         Recover<IDurableJournalRecord>(Apply);
         Recover<RecoveryCompleted>(_ => Advance());

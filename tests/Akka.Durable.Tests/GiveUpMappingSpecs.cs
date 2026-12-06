@@ -95,7 +95,7 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
 }
 
 /// <summary>
-/// The give-up of an entity's effect, for each <see cref="GaveUpReason"/>: the definition's <c>GaveUp</c> function is
+/// The give-up of an entity's effect, for each <see cref="WorkGiveUpReason"/>: the definition's <c>GaveUp</c> function is
 /// given the effect as it was issued, the reason and the attempts, and <c>Decide</c> gets the command it returns.
 /// </summary>
 public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec(output)

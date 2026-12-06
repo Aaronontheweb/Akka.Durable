@@ -42,18 +42,18 @@ public sealed class RecordedExecuteSmokeSpecs(ITestOutputHelper output) : Counte
     }
 }
 
-public sealed class WorkflowEffectDeliverySpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
+public sealed class WorkflowDeliveryIdentitySpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
 {
     [Fact]
-    public async Task Each_piece_of_work_gets_the_id_of_its_entry_and_position()
+    public async Task Each_call_gets_the_stable_id_of_its_workflow_step()
     {
         var checkout = CheckoutRef("c-9");
         await checkout.Start(new PlaceOrder("o9", 100), AskCancellation());
         await checkout.WaitForOutcome(AskCancellation());
 
         Assert.Equal(
-            [new EffectDelivery(new EffectId("checkouts/c-9/1.0", 1), 1), new EffectDelivery(new EffectId("checkouts/c-9/2.0", 2), 1)],
-            Services.Deliveries);
+            [new WorkDelivery("workflow/checkouts/c-9/1", 1), new WorkDelivery("workflow/checkouts/c-9/2", 1)],
+            Services.Issued.Select(call => call.Delivery));
     }
 }
 

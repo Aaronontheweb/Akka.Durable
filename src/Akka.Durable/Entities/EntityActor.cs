@@ -34,9 +34,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     // Cancelled when this incarnation stops. Recovery resumes work from the journal and ignores late outcomes.
     private readonly CancellationTokenSource _lifetime = new();
 
-    // The handlers used by the workflow engine. Entities resolve typed calls from DI.
-    private readonly EffectRoutes? _routes;
-
     // Recorded work that has not settled, by id. Kept by the persist handlers
     // and rebuilt in recovery from the journal records and the snapshot.
     private readonly SortedDictionary<long, PendingWork> _pending = [];
@@ -86,7 +83,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         _services = services;
         _timeProvider = timeProvider;
         _options = definition.Options ?? EntityOptions.Default;
-        _routes = definition.AfterRecovery is null ? null : services.GetService<EffectRoutes>();
         _observers = [.. services.GetServices<IDurableObserver>()];
         _headerPropagation = services.GetService<HeaderPropagation>() ?? HeaderPropagation.None;
 
@@ -124,7 +120,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     }
 
     private DecisionContext<TState, TCommand, TEvent> NewContext() =>
-        new(_entityId, EntityType, _timeProvider.Now) { Routes = _routes };
+        new(_entityId, EntityType, _timeProvider.Now);
 
     #region Recovery
 
@@ -228,39 +224,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     {
         if (index == exhausted.Count)
         {
-            AfterRecovery();
+            if (_pending.Count > 0) DeferStashing(TryStoreWakeAsync);
             return;
         }
 
         var pending = exhausted[index];
         FinishWork(pending, pending.Work, WorkStage.GaveUp, answer: null, Context.System.DeadLetters,
             then: () => GiveUpAfterRecovery(exhausted, index + 1));
-    }
-
-    /// <summary>
-    /// Rearm the wake for pending work. A workflow can also act on its recovered state.
-    /// </summary>
-    private void AfterRecovery()
-    {
-        if (_pending.Count > 0)
-            DeferStashing(async () =>
-            {
-                await TryStoreWakeAsync();
-                RunAfterRecovery();
-            });
-        else
-            RunAfterRecovery();
-    }
-
-    private void RunAfterRecovery()
-    {
-        if (_definition.AfterRecovery is null) return;
-
-        var pending = _definition.AfterRecovery(State, NewContext());
-        if (pending.Effects.IsDefaultOrEmpty && pending.Events.IsDefaultOrEmpty) return;
-
-        // The asker of the request that started this work belongs to the previous incarnation.
-        Commit(pending, Context.System.DeadLetters, reminder: null, Trigger.AfterRecovery);
     }
 
     #endregion
@@ -428,52 +398,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
             origin.Tell(new Status.Failure(new ArgumentException($"Workflow ask to {PersistenceId} requires a valid {typeof(TCommand)} command.")));
     }
 
-    /// <summary>Handles an attempt outcome from typed work or the workflow engine.</summary>
     private void HandleEffectCompleted(EffectCompleted completed)
     {
-        // An outcome sent just before a restart can reach the next incarnation, which never counted it.
-        if (completed.Incarnation != _lifetime.Token)
-            return;
+        if (completed.Incarnation != _lifetime.Token) return;
         _inFlight = Math.Max(0, _inFlight - 1);
-
-        if (completed.Sequence > 0)
-        {
-            SettleAttempt(completed);
-            return;
-        }
-
-        var outcome = completed.Outcome;
-        if (completed.Failure is { } failure)
-        {
-            if (completed.Failed is null)
-            {
-                // Nothing tells the entity about the failure: it is logged and dropped.
-                LogFailedEffect(completed.Effect, failure, "State is unchanged.");
-                StopIfRequested();
-                return;
-            }
-
-            // The effect says what a failure means to this entity: it is an outcome like any other.
-            LogFailedEffect(completed.Effect, failure, "The entity decides on the failure.");
-            outcome = completed.Failed(failure);
-        }
-
-        switch (outcome)
-        {
-            case TCommand command:
-                HandleCommand(command, completed.Origin, reminder: null, completed.Headers);
-                break;
-
-            case null:
-                _log.Debug("Effect {0} completed with no outcome", completed.Effect.GetType().Name);
-                StopIfRequested();
-                break;
-
-            default:
-                throw new InvalidOperationException(
-                    $"The handler for effect {completed.Effect.GetType().Name} returned a {outcome.GetType()}, which is " +
-                    $"not a {typeof(TCommand)}. A handler returns one of the entity's commands.");
-        }
+        SettleAttempt(completed);
     }
 
     private void SettleAttempt(EffectCompleted completed)
@@ -492,21 +421,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         else
             FinishWork(pending, pending.Work, WorkStage.Acknowledged, completed.Outcome, origin);
     }
-
-    private void LogFailedEffect(object effect, Exception failure, string consequence)
-    {
-        if (failure is MissingEffectHandlerException missing)
-            LogMissingHandler(missing);
-        else
-            _log.Warning(failure, "Effect {0} failed for entity [{1}/{2}]. {3}",
-                effect.GetType().Name, EntityType.Value, _entityId.Value, consequence);
-    }
-
-    // The effect's contents may hold personal data, so only its type is named.
-    private void LogMissingHandler(MissingEffectHandlerException missing) =>
-        _log.Error("No effect handler is registered for effect {0} issued by [{1}/{2}]. Register it at startup with " +
-                   "services.{3}. The effect was not run.",
-            missing.EffectType, EntityType.Value, _entityId.Value, missing.HandlerInterface);
 
     /// <summary>
     /// Journals a decision and then runs its effects. The decision's events, <paramref name="records"/> and one
@@ -870,26 +784,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                     origin.Tell(reply.Response, Self);
                     break;
 
-                case WorkflowExecute execute:
-                    // A workflow's own work. Started, not awaited: the outcome returns as an EffectCompleted message.
-                    await StartExecuteAsync(execute, origin, headers);
-                    break;
-
-                case WorkflowLog log:
-                    // Awaited in place; later effects and commands wait. Keep this await on the actor
-                    // scheduler so the rest of the decision stays inside the actor.
-                    var outcome = await InvokeAsync(_services.CreateAsyncScope(),
-                        async (services, ct) =>
-                        {
-                            await log.Write(services, ct);
-                            return null;
-                        }, timeout: null, headers);
-                    _lifetime.Token.ThrowIfCancellationRequested();
-                    if (outcome.Failure is { } failure)
-                        _log.Warning(failure, "Workflow logging failed for entity [{0}/{1}]. Continuing with the next effect.",
-                            EntityType.Value, _entityId.Value);
-                    break;
-
                 case ScheduleEffect:
                 case ScheduleRecurringEffect:
                 case CancelTimerEffect:
@@ -897,7 +791,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                     {
                         await ChangeTimerAsync(effect, headers);
                     }
-                    catch (Exception error) when (_definition.AfterRecovery is null && !_lifetime.IsCancellationRequested)
+                    catch (Exception error) when (!_lifetime.IsCancellationRequested)
                     {
                         return error;
                     }
@@ -951,73 +845,36 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                 // Cancelling a reminder that doesn't exist is not an error.
                 if (cancelled.ResponseCode is ReminderCancelResponseCode.Success)
                     ObserveTimer(cancel.Key, TimerStage.Cancelled, due: null, _timeProvider.Now, headers);
-                if (cancelled.ResponseCode is not (ReminderCancelResponseCode.Success
-                    or ReminderCancelResponseCode.NotFound))
-                {
-                    if (!cancel.BestEffort)
-                        throw new InvalidOperationException(
-                            $"Failed to cancel reminder [{cancel.Key}]: {cancelled.ResponseCode} {cancelled.Message}");
-
-                    _log.Warning("Failed to cancel reminder [{0}] for entity [{1}/{2}]: {3} {4}. Continuing.",
-                        cancel.Key, EntityType.Value, _entityId.Value, cancelled.ResponseCode, cancelled.Message);
-                }
+                if (cancelled.ResponseCode is not (ReminderCancelResponseCode.Success or ReminderCancelResponseCode.NotFound))
+                    throw new InvalidOperationException(
+                        $"Failed to cancel reminder [{cancel.Key}]: {cancelled.ResponseCode} {cancelled.Message}");
 
                 break;
         }
     }
 
-    private async Task StartExecuteAsync(WorkflowExecute execute, IActorRef origin, ImmutableDictionary<string, string>? headers)
-    {
-        if (execute.Resolve is null)
-            throw new InvalidOperationException("Workflow work requires a handler factory.");
-
-        var scope = _services.CreateAsyncScope();
-        Func<CancellationToken, Task<object?>> invoke;
-        try
-        {
-            // A missing or ambiguous handler is a configuration error and goes to supervision.
-            // Only the handler's own run is best effort.
-            invoke = execute.Resolve(scope.ServiceProvider);
-        }
-        catch (Exception ex)
-        {
-            if (ex is MissingEffectHandlerException missing)
-                LogMissingHandler(missing);
-            await scope.DisposeAsync();
-            throw;
-        }
-
-        StartHandler(scope, invoke, execute.Effect, origin, execute.Failed, sequence: 0, attempt: 0, headers);
-    }
-
-    /// <summary>
-    /// Starts a handler and does not wait for it: its outcome comes back as an <see cref="EffectCompleted"/>.
-    /// </summary>
-    /// <param name="sequence">The journal sequence of the stored request, or 0 for workflow work.</param>
-    /// <param name="attempt">The attempt of recorded work, or 0 for workflow work.</param>
-    /// <param name="headers">The headers the handler runs with.</param>
     private void StartHandler(
-        AsyncServiceScope scope, Func<CancellationToken, Task<object?>> invoke, object effect, IActorRef origin,
-        Func<Exception, object?>? failed, long sequence, int attempt, ImmutableDictionary<string, string>? headers)
+        AsyncServiceScope scope, Func<CancellationToken, Task<object?>> invoke, string operation,
+        long sequence, int attempt, ImmutableDictionary<string, string>? headers)
     {
         var self = Self;
         var lifetime = _lifetime.Token;
         var log = _log;
         _inFlight++;
-        _ = InvokeAsync(scope, (_, ct) => invoke(ct), timeout: null, headers).ContinueWith(t =>
+        _ = InvokeAsync(scope, (_, ct) => invoke(ct), headers).ContinueWith(t =>
         {
             // This incarnation is gone. Its successor recovers the pending work.
             if (lifetime.IsCancellationRequested) return;
 
             if (t.IsCompletedSuccessfully)
             {
-                self.Tell(new EffectCompleted(lifetime, effect, t.Result.Result, t.Result.Failure, origin, failed, headers, sequence, attempt), self);
+                self.Tell(new EffectCompleted(lifetime, t.Result.Result, t.Result.Failure, sequence, attempt), self);
             }
             else
             {
-                log.Error(t.Exception, "The outcome of effect {0} could not be observed", effect.GetType().Name);
+                log.Error(t.Exception, "The outcome of work {0} could not be observed", operation);
                 // Retire the in-flight attempt. Recorded work counts this as a failure.
-                self.Tell(new EffectCompleted(lifetime, effect, null, sequence > 0 ? t.Exception : null, origin, null, headers, sequence, attempt), self);
+                self.Tell(new EffectCompleted(lifetime, null, t.Exception, sequence, attempt), self);
             }
         }, TaskScheduler.Default);
     }
@@ -1033,10 +890,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     private async Task<EffectOutcome> InvokeAsync(
         AsyncServiceScope scope,
         Func<IServiceProvider, CancellationToken, Task<object?>> invoke,
-        TimeSpan? timeout,
         ImmutableDictionary<string, string>? headers)
     {
-        var limit = timeout ?? _options.WorkTimeout;
+        var limit = _options.WorkTimeout;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         cts.CancelAfter(limit);
 
@@ -1156,9 +1012,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         /// <summary>No command and no events: a write of library records only.</summary>
         public static Trigger None => default;
 
-        /// <summary>The library's own work after recovery, decided with no command.</summary>
-        public static Trigger AfterRecovery => new(CauseKind.AfterRecovery, null, 0, default, false, null);
-
         public static Trigger FromCommand(TCommand command, ImmutableDictionary<string, string>? headers) =>
             new(CauseKind.Command, null, 0, command, true, headers);
 
@@ -1184,7 +1037,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         {
             CauseKind.Timer => new EventCause(CauseKind.Timer, trigger.Key),
             CauseKind.WorkAnswer => new EventCause(CauseKind.WorkAnswer, WorkIdText(trigger.Sequence)),
-            CauseKind.AfterRecovery => new EventCause(CauseKind.AfterRecovery, null),
             _ => new EventCause(CauseKind.Command, null),
         };
         var saved = new EventSaved(EntityType, _entityId, LastSequenceNr, Unwrap(entry)!,
@@ -1344,13 +1196,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         base.PostStop();
     }
 
-    /// <summary>The result of an attempt, sent by the entity to itself.</summary>
-    /// <param name="Sequence">The sequence number of a recorded work request, or 0 for workflow work.</param>
-    /// <param name="Attempt">The attempt of recorded work, or 0 for workflow work.</param>
-    /// <param name="Headers">The headers the work ran with. Workflow outcomes carry them into the next decision.</param>
-    private sealed record EffectCompleted(
-        CancellationToken Incarnation, object Effect, object? Outcome, Exception? Failure, IActorRef Origin, Func<Exception, object?>? Failed,
-        ImmutableDictionary<string, string>? Headers, long Sequence = 0, int Attempt = 0)
+    private sealed record EffectCompleted(CancellationToken Incarnation, object? Outcome, Exception? Failure, long Sequence, int Attempt)
         : INoSerializationVerificationNeeded;
 
     /// <summary>The durable wake found a pending work request ready to retry.</summary>

@@ -192,7 +192,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         ObserveWork(pending.Sequence, work, WorkStage.AttemptStarted, pending.Attempt);
         var scope = _services.CreateAsyncScope();
         StartHandler(scope, ct => DeliverWork(system, work, scope.ServiceProvider, delivery, ct),
-            work, origin, failed: null, pending.Sequence, pending.Attempt, work.Options.Headers);
+            work.Operation, pending.Sequence, pending.Attempt, work.Options.Headers);
     }
 
     private static async Task<object?> DeliverWork(ActorSystem system, IStoredWork work, IServiceProvider services,
@@ -211,36 +211,20 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 return answer;
             case StoredStart start:
                 var target = WorkTargetRoute.Get(system, workflow: true, start.WorkflowType);
-                if (target.Outcome is not null)
-                {
-                    var started = (RunStartReply)await target.Ask(start.WorkflowId,
-                        new RunStart(WorkValues.Encode(start.Input)!), headers, cancellationToken).ConfigureAwait(false);
-                    if (!start.Options.HasAnswer) return null;
-                    return started.Finished is { } finished ? WorkValues.Decode(finished.Outcome) : WorkflowOutcomePending.Instance;
-                }
-                await target.Ask(start.WorkflowId, (WfCommand)new WfStart(start.Input), headers, cancellationToken).ConfigureAwait(false);
-                return null;
+                var started = (RunStartReply)await target.Ask(start.WorkflowId,
+                    new RunStart(WorkValues.Encode(start.Input)!), headers, cancellationToken).ConfigureAwait(false);
+                if (!start.Options.HasAnswer) return null;
+                return started.Finished is { } finished ? WorkValues.Decode(finished.Outcome) : WorkflowOutcomePending.Instance;
             case StoredSignal signal:
                 var recipient = WorkTargetRoute.Get(system, workflow: true, signal.WorkflowType);
-                var status = recipient.Outcome is not null
-                    ? ((RunSignalReply)await recipient.Ask(signal.WorkflowId,
-                        new RunSignal(delivery.Id, WorkValues.Encode(signal.Signal)!), headers, cancellationToken).ConfigureAwait(false)).Status
-                    : await SignalLegacy(recipient, signal, delivery, headers, cancellationToken).ConfigureAwait(false);
+                var status = ((RunSignalReply)await recipient.Ask(signal.WorkflowId,
+                    new RunSignal(delivery.Id, WorkValues.Encode(signal.Signal)!), headers, cancellationToken).ConfigureAwait(false)).Status;
                 if (status == WorkflowSignalStatus.NotStarted && signal.WhenNotStarted == SignalWhenNotStarted.Retry)
                     throw new InvalidOperationException($"Workflow '{signal.WorkflowType}/{signal.WorkflowId}' has not started.");
                 return status;
             default:
                 throw new InvalidOperationException($"Unknown work '{work.Operation}'.");
         }
-    }
-
-    private static async Task<WorkflowSignalStatus> SignalLegacy(WorkTargetRoute recipient, StoredSignal signal,
-        WorkDelivery delivery, System.Collections.Immutable.ImmutableDictionary<string, string>? headers,
-        CancellationToken cancellationToken)
-    {
-        var reply = await recipient.Ask(signal.WorkflowId,
-            (WfCommand)new WfDeliver(signal.Signal, WantsReply: true, SignalId: delivery.Id), headers, cancellationToken).ConfigureAwait(false);
-        return reply is WfDeliveryReply { Value: WfNotStartedReply } ? WorkflowSignalStatus.NotStarted : WorkflowSignalStatus.Accepted;
     }
 
     private void FinishWork(PendingWork pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null)

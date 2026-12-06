@@ -4,6 +4,13 @@ using Akka.Cluster.Sharding;
 
 namespace Akka.Durable;
 
+public sealed record Started;
+public sealed record AlreadyRunning;
+public sealed record AlreadyFinished<TOutcome>(TOutcome Outcome);
+
+/// <summary>The result of starting a run by ID.</summary>
+public readonly union StartResult<TOutcome>(Started, AlreadyRunning, AlreadyFinished<TOutcome>);
+
 /// <summary>A typed reference to one durable run.</summary>
 public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
     where TInput : notnull where TSignal : IUnion where TOutcome : notnull
@@ -26,7 +33,7 @@ public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
         var reply = await Ask<RunStartReply>(new RunStart(WorkValues.Encode(input)!), cancellationToken).ConfigureAwait(false);
         if (reply.Started) return new Started();
         if (reply.Finished is { } finished)
-            return new AlreadyFinished<TOutcome>((TOutcome)WorkValues.Decode(finished.Outcome)!);
+            return new AlreadyFinished<TOutcome>(ReadOutcome(finished));
         return new AlreadyRunning();
     }
 
@@ -70,8 +77,16 @@ public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
         new(Read((RunInspection)snapshot.State), snapshot.SequenceNr);
 
     private static WorkflowRunStatus<TOutcome> Read(RunInspection reply) =>
-        new(reply.State, reply.Finished is { } finished ? (TOutcome)WorkValues.Decode(finished.Outcome)! : default,
+        new(reply.State, reply.Finished is { } finished ? ReadOutcome(finished) : default,
             reply.Step, reply.Operation, reply.NextWake, reply.Description, reply.Error, reply.History);
+
+    private static TOutcome ReadOutcome(RunFinished finished)
+    {
+        var outcome = WorkValues.Decode(finished.Outcome);
+        return outcome is TOutcome typed && typed is not IUnion { Value: null }
+            ? typed
+            : throw new InvalidCastException($"Stored workflow outcome has type {outcome?.GetType().FullName ?? "(null)"}, expected {typeof(TOutcome).FullName}.");
+    }
 
     private Task<TReply> Ask<TReply>(object message, CancellationToken cancellationToken) =>
         _route.Actor.Ask<TReply>(new ShardingEnvelope(Id.Value, _headers.Wrap(message)), cancellationToken);

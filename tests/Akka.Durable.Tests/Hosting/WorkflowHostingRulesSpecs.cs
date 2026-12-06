@@ -1,108 +1,101 @@
+using Akka.Actor;
 using Akka.Cluster.Hosting;
-using Akka.Durable.Tests.Fixtures.Checkouts;
-using Akka.Durable.Tests.Fixtures.Echoes;
-using Akka.Durable.Tests.Fixtures.Nests;
+using Akka.Durable.CrashHost;
 using Akka.Hosting;
+using Akka.Remote.Hosting;
+using Akka.Persistence.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-/// <summary>
-/// What <c>WithDurableWorkflow</c> refuses: a second workflow type for the same input, state, fact and outcome
-/// types, and a workflow whose own types have no serializer.
-/// </summary>
-public class WorkflowHostingRulesSpecs
+public sealed class WorkflowHostingRulesSpecs
 {
-    private static readonly WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> SecondCheckout =
-        Checkout.Definition with { TypeName = new WorkflowTypeName("checkouts-two") };
-
-    private static AkkaConfigurationBuilder Builder() => new(new ServiceCollection(), "test");
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Two_workflow_types_cannot_share_their_input_state_fact_and_outcome_types(bool sharded)
+    [Fact]
+    public void A_workflow_name_cannot_be_registered_twice()
     {
-        var builder = Builder().WithDurableWorkflow(Checkout.Definition, sharded ? new ShardedHosting() : null);
-
-        var ex = Assert.Throws<InvalidOperationException>(
-            () => builder.WithDurableWorkflow(SecondCheckout, sharded ? new ShardedHosting() : null));
-
-        Assert.Contains("[checkouts]", ex.Message);
-        Assert.Contains("[checkouts-two]", ex.Message);
-        Assert.Contains(typeof(PlaceOrder).FullName!, ex.Message);
-        Assert.Contains(typeof(CheckoutState).FullName!, ex.Message);
-        Assert.Contains(typeof(CheckoutFact).FullName!, ex.Message);
-        Assert.Contains(typeof(CheckoutOutcome).FullName!, ex.Message);
+        var builder = new AkkaConfigurationBuilder(new ServiceCollection(), "duplicate-workflow")
+            .WithDurableWorkflow(CrashChild.Definition);
+        var error = Assert.Throws<InvalidOperationException>(() => builder.WithDurableWorkflow(CrashChild.Definition));
+        Assert.Contains("[crash-child] is registered twice", error.Message);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Workflow_types_that_differ_only_in_their_state_type_register_together(bool sharded)
+    public async Task Two_workflows_with_the_same_protocol_use_distinct_names_and_refs(bool sharded)
     {
-        var builder = Builder();
-
-        Assert.Same(builder, builder
-            .WithDurableWorkflow(Nest.Definition, sharded ? new ShardedHosting() : null)
-            .WithDurableWorkflow(Nest.Alone, sharded ? new ShardedHosting() : null));
+        var ct = TestContext.Current.CancellationToken;
+        using var host = new HostBuilder().ConfigureServices(services => services.AddAkka("workflow-types", builder =>
+        {
+            if (sharded)
+                builder.WithRemoting("localhost", 0).WithClustering().AddStartup((system, _) =>
+                {
+                    var cluster = Akka.Cluster.Cluster.Get(system);
+                    cluster.Join(cluster.SelfAddress);
+                });
+            var mode = sharded ? new ShardedHosting() : null;
+            builder.WithInMemoryJournal().WithCustomSerializer(CrashSerializer.CreateSerializerDetails)
+                .WithDurableWorkflow(CrashChild.Definition, mode).WithDurableWorkflow(Second.Definition, mode);
+        })).Build();
+        await host.StartAsync(ct);
+        var system = host.Services.GetRequiredService<ActorSystem>();
+        var id = new WorkflowId("same-id");
+        var first = CrashChild.Definition.Ref(system, id);
+        var error = Assert.Throws<InvalidOperationException>(() => Incompatible.Definition.Ref(system, id));
+        Assert.Contains("crash-child", error.Message);
+        Assert.Contains("different protocol", error.Message);
+        var second = Second.Definition.Ref(system, id);
+        await first.Start("first", ct);
+        await second.Start("second", ct);
+        await first.Signal(new Approve("accepted"), "vote", ct);
+        Assert.Equal("accepted", await first.WaitForOutcome(ct));
+        Assert.Equal("second", await second.WaitForOutcome(ct));
+        await host.StopAsync(ct);
     }
 
-    [Fact]
-    public void A_workflow_type_cannot_be_registered_twice()
-    {
-        var builder = Builder().WithDurableWorkflow(Checkout.Definition);
-
-        var ex = Assert.Throws<InvalidOperationException>(() => builder.WithDurableWorkflow(Checkout.Definition));
-
-        Assert.Contains("[checkouts] is registered twice", ex.Message);
-    }
-
-    [Fact]
-    public void Workflow_types_with_their_own_input_types_register_together()
-    {
-        var builder = Builder();
-
-        Assert.Same(builder, builder.WithDurableWorkflow(Checkout.Definition).WithDurableWorkflow(Echo.Definition));
-    }
-
-    // Deliberately carry no [AkkaSerializable] and no serializer registration.
     public sealed record PlainInput(int Value);
-    public sealed record PlainState;
-    public sealed record PlainFact;
-    public sealed record PlainOutcome;
-    public sealed record PlainWork;
+    public sealed record PlainResponse(int Value);
+    public sealed record PlainStop;
+    public readonly union PlainSignal(PlainStop);
 
-    private static readonly WorkflowDefinition<PlainInput, PlainState, PlainFact, PlainOutcome> PlainDefinition = new(
-        new WorkflowTypeName("plain"),
-        InitialState: _ => new PlainState(),
-        Work: (_, ctx) => ctx.Execute(new PlainWork()),
-        Decide: (_, _, ctx) => ctx.Finish(new PlainOutcome()),
-        Cancel: _ => new PlainFact(),
-        GaveUp: _ => new PlainFact());
+    public sealed class Plain : Workflow<PlainInput, PlainSignal, PlainResponse>
+    {
+        public static readonly WorkflowType<PlainInput, PlainSignal, PlainResponse> Definition = Define<Plain>("plain");
+        protected override async Durable<PlainResponse> Run(PlainInput input, WorkflowContext<PlainSignal> ctx) =>
+            (await ctx.Wait()) switch { PlainStop => new PlainResponse(input.Value) };
+    }
 
     [Fact]
     public async Task Workflow_types_without_a_serializer_fail_host_startup()
     {
-        using var host = new HostBuilder()
-            .ConfigureServices(services =>
-            {
-                services.AddDurableEntities();
-                services.AddAkka("workflow-serializer-requirement", builder => builder.WithDurableWorkflow(PlainDefinition));
-            })
-            .Build();
+        using var host = new HostBuilder().ConfigureServices(services =>
+            services.AddAkka("workflow-serializer-requirement", builder => builder.WithDurableWorkflow(Plain.Definition))).Build();
+        var ct = TestContext.Current.CancellationToken;
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync(ct));
+        Assert.Contains("Workflow [plain]", error.ToString());
+        Assert.Contains(typeof(PlainInput).FullName!, error.ToString());
+        Assert.Contains(typeof(PlainSignal).FullName!, error.ToString());
+        Assert.Contains(typeof(PlainResponse).FullName!, error.ToString());
+        await host.StopAsync(ct);
+    }
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync(TestContext.Current.CancellationToken));
+    public sealed class Incompatible : Workflow<string, CrashSignal, int>
+    {
+        public static readonly WorkflowType<string, CrashSignal, int> Definition = Define<Incompatible>("crash-child");
+        protected override async Durable<int> Run(string input, WorkflowContext<CrashSignal> ctx) =>
+            (await ctx.Wait()) switch { Approve signal => signal.Value.Length };
+    }
 
-        var message = ex.ToString();
-        Assert.Contains("Durable workflow [plain]", message);
-        Assert.Contains(typeof(PlainInput).FullName!, message);
-        Assert.Contains(typeof(PlainState).FullName!, message);
-        Assert.Contains(typeof(PlainFact).FullName!, message);
-        Assert.Contains(typeof(PlainOutcome).FullName!, message);
-
-        await host.StopAsync(TestContext.Current.CancellationToken);
+    public sealed class Second : Workflow<string, CrashSignal, string>
+    {
+        public static readonly WorkflowType<string, CrashSignal, string> Definition = Define<Second>("second-workflow");
+        protected override Durable<string> Run(string input, WorkflowContext<CrashSignal> ctx)
+        {
+            var builder = DurableMethodBuilder<string>.Create();
+            builder.SetResult(input);
+            return builder.Task;
+        }
     }
 }

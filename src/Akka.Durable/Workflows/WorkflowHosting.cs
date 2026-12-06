@@ -9,9 +9,15 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Akka.Durable;
 
+internal delegate AkkaConfigurationBuilder HostWorkflowShard(AkkaConfigurationBuilder builder, EntityTypeName name,
+    Func<string, IServiceProvider, Props> props, int numberOfShards, ShardOptions options,
+    Action<ActorSystem, IActorRef, IServiceProvider> register);
+
 /// <summary>Hosts durable workflow runs with Akka.Persistence.</summary>
 public static class WorkflowHosting
 {
+    private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, HashSet<string>> Names = new();
+
     public static AkkaConfigurationBuilder WithDurableWorkflow<TInput, TSignal, TOutcome>(
         this AkkaConfigurationBuilder builder, WorkflowType<TInput, TSignal, TOutcome> workflow,
         ShardedHosting? sharding = null, EntityOptions? options = null)
@@ -20,7 +26,12 @@ public static class WorkflowHosting
         ArgumentNullException.ThrowIfNull(workflow);
         var name = new EntityTypeName(workflow.Name.Value);
         var settings = options ?? EntityOptions.Default;
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(settings.WorkTimeout, TimeSpan.Zero);
+        if (settings.WorkTimeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), settings.WorkTimeout,
+                $"Workflow [{name.Value}] requires a positive work timeout.");
+        if (sharding is not null) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.NumberOfShards);
+        if (!Names.GetOrCreateValue(builder).Add(name.Value))
+            throw new InvalidOperationException($"Workflow [{name.Value}] is registered twice. Choose a unique workflow name.");
         DurableEntityHostingExtensions.AddFrameworkSerializerOnce(builder);
         ReminderMessageTypes.Register<RunWake>();
 
@@ -41,14 +52,8 @@ public static class WorkflowHosting
 
         if (sharding is not null)
         {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.NumberOfShards);
-            builder.WithShardRegion<WorkflowRunRegion<TInput, TSignal, TOutcome>>(name.Value,
-                (_, _, resolver) => id => ForId(id, resolver.GetService<IServiceProvider>()),
-                HashCodeMessageExtractor.Create(settings.NumberOfShards, _ => null),
-                DurableEntityHostingExtensions.ToShardOptions(sharding, settings, StopEntity.Instance));
-            return builder.WithActors(async (system, registry, resolver) =>
-                Register(system, await registry.GetAsync<WorkflowRunRegion<TInput, TSignal, TOutcome>>(),
-                    resolver.GetService<IServiceProvider>()));
+            return workflow.Shard(builder, name, ForId, settings.NumberOfShards,
+                DurableEntityHostingExtensions.ToShardOptions(sharding, settings, StopEntity.Instance), Register);
         }
 
         return builder.WithActors((system, _, resolver) =>
@@ -92,5 +97,16 @@ public static class WorkflowHosting
         }
     }
 
-    private sealed class WorkflowRunRegion<TInput, TSignal, TOutcome>;
+    internal static AkkaConfigurationBuilder Shard<TWorkflow>(AkkaConfigurationBuilder builder, EntityTypeName name,
+        Func<string, IServiceProvider, Props> props, int numberOfShards, ShardOptions options,
+        Action<ActorSystem, IActorRef, IServiceProvider> register)
+    {
+        builder.WithShardRegion<WorkflowRunRegion<TWorkflow>>(name.Value,
+            (_, _, resolver) => id => props(id, resolver.GetService<IServiceProvider>()),
+            HashCodeMessageExtractor.Create(numberOfShards, _ => null), options);
+        return builder.WithActors(async (system, registry, resolver) =>
+            register(system, await registry.GetAsync<WorkflowRunRegion<TWorkflow>>(), resolver.GetService<IServiceProvider>()));
+    }
+
+    private sealed class WorkflowRunRegion<TWorkflow>;
 }

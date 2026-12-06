@@ -51,7 +51,6 @@ public static class DurableEntityHostingExtensions
     {
         services.TryAddSingleton(typeof(IEntityRefs<>), typeof(EntityRefs<>));
         services.TryAddSingleton(typeof(IDurableEntityRefs<,,>), typeof(DurableEntityRefs<,,>));
-        services.TryAddSingleton(typeof(IWorkflowRefs<,,,>), typeof(WorkflowRefs<,,,>));
         services.TryAddSingleton(_ => new WorkServiceTypes(services));
         HeaderPropagation.Register(services);
         return services;

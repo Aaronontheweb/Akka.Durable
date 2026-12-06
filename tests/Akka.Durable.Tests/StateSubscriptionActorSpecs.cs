@@ -58,8 +58,8 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
     private EntityRef<CounterCommand, CounterState, CounterEvent> CounterAt(IActorRef region, string id) =>
         new(new EntityId(id), region, Sys, HeaderPropagation.None);
 
-    private WorkflowRef<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> WorkflowAt(IActorRef region, string id) =>
-        new(new WorkflowId(id), region, Sys, HeaderPropagation.None);
+    private WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome> WorkflowAt(IActorRef region, string id) =>
+        new(new WorkflowId(id), new WorkTargetRoute(region, typeof(CheckoutSignal)), HeaderPropagation.None, Sys);
 
     /// <summary>Expects one subscribe. Returns the watcher that sent it: the probe answers it.</summary>
     private async Task<IActorRef> ExpectSubscribe(TestProbe region, string id)
@@ -70,11 +70,13 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         return region.LastSender;
     }
 
-    private static WfState Running(CheckoutState state) =>
-        new WfRunning(new PlaceOrder("w", 1), state, 1, DateTimeOffset.UtcNow, [], []);
+    private static RunInspection Running(int step) =>
+        new(WorkflowRunState.Running, null, step, new WorkflowStepKey("Call"), null, null, null, []);
 
-    private static WfState Finished(CheckoutOutcome outcome) =>
-        new WfFinished(new PlaceOrder("w", 1), outcome, DateTimeOffset.UtcNow);
+    private static RunInspection Finished(CheckoutOutcome outcome) =>
+        new(WorkflowRunState.Finished, new RunFinished(outcome, DateTimeOffset.UtcNow), null, null, null, null, null, []);
+
+    private static RunInspection NotStarted() => new(WorkflowRunState.NotStarted, null, null, null, null, null, null, []);
 
     #region An entity with no subscribers
 
@@ -286,12 +288,12 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
 
         var wait = workflow.WaitForOutcome(Ct);
         var watcher = await ExpectSubscribe(region, "w");
-        watcher.Tell(new EntityStateReply(Running(new Reserving()), 1), region.Ref);
+        watcher.Tell(new EntityStateReply(Running(1), 1), region.Ref);
         // No polling: no read follows, and no second subscribe.
         await region.ExpectNoMsgAsync(TimeSpan.FromMilliseconds(1500), Ct);
         await Assert.ThrowsAsync<TimeoutException>(() => wait.WaitAsync(TimeSpan.FromMilliseconds(100), Ct));
 
-        watcher.Tell(new EntityStateReply(Running(new Charging("r")), 2), region.Ref);
+        watcher.Tell(new EntityStateReply(Running(2), 2), region.Ref);
         await region.ExpectNoMsgAsync(Short, Ct);
         watcher.Tell(new EntityStateReply(Finished(new OrderPlaced("charge")), 3), region.Ref);
 
@@ -307,7 +309,7 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
 
         var wait = workflow.WaitForOutcome(Ct);
         var watcher = await ExpectSubscribe(region, "w");
-        watcher.Tell(new EntityStateReply((WfState)new WfNotStarted(), 0), region.Ref);
+        watcher.Tell(new EntityStateReply(NotStarted(), 0), region.Ref);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => wait.WaitAsync(MustHappen, Ct));
         await region.ExpectNoMsgAsync(Short, Ct);
@@ -319,13 +321,13 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         var region = CreateTestProbe();
         var workflow = WorkflowAt(region.Ref, "w");
 
-        var wait = workflow.WaitForStateAsync(s => s.Value is WorkflowRunning<CheckoutState>, Ct);
+        var wait = workflow.WaitForStatusAsync(s => s.State == WorkflowRunState.Running, Ct);
         var watcher = await ExpectSubscribe(region, "w");
-        watcher.Tell(new EntityStateReply(Running(new Reserving()), 4), region.Ref);
+        watcher.Tell(new EntityStateReply(Running(1), 4), region.Ref);
 
         var found = await wait.WaitAsync(MustHappen, Ct);
         Assert.Equal(4, found.SequenceNr);
-        Assert.IsType<WorkflowRunning<CheckoutState>>(found.State.Value);
+        Assert.Equal(WorkflowRunState.Running, found.State.State);
         await region.ExpectNoMsgAsync(Short, Ct);
     }
 
@@ -335,15 +337,15 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         var region = CreateTestProbe();
         var workflow = WorkflowAt(region.Ref, "w");
 
-        var wait = workflow.WaitForStateAsync(s => s.Value is WorkflowFinished<CheckoutOutcome>, Ct);
+        var wait = workflow.WaitForStatusAsync(s => s.State == WorkflowRunState.Finished, Ct);
         var watcher = await ExpectSubscribe(region, "w");
-        watcher.Tell(new EntityStateReply(Running(new Reserving()), 1), region.Ref);
+        watcher.Tell(new EntityStateReply(Running(1), 1), region.Ref);
         await Assert.ThrowsAsync<TimeoutException>(() => wait.WaitAsync(Short, Ct));
         watcher.Tell(new EntityStateReply(Finished(new OrderFailed("out of stock")), 2), region.Ref);
 
         var found = await wait.WaitAsync(MustHappen, Ct);
         Assert.Equal(2, found.SequenceNr);
-        Assert.IsType<WorkflowFinished<CheckoutOutcome>>(found.State.Value);
+        Assert.Equal(WorkflowRunState.Finished, found.State.State);
         await region.ExpectNoMsgAsync(Short, Ct);
     }
 
@@ -354,9 +356,9 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         var workflow = WorkflowAt(region.Ref, "w");
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
 
-        var wait = workflow.WaitForStateAsync(_ => false, cts.Token);
+        var wait = workflow.WaitForStatusAsync(_ => false, cts.Token);
         var watcher = await ExpectSubscribe(region, "w");
-        watcher.Tell(new EntityStateReply(Running(new Reserving()), 1), region.Ref);
+        watcher.Tell(new EntityStateReply(Running(1), 1), region.Ref);
         await cts.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(MustHappen, Ct));
@@ -367,15 +369,15 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
     {
         var region = CreateTestProbe();
         var workflow = WorkflowAt(region.Ref, "w");
-        var read = new List<StateSnapshot<WorkflowStatus<CheckoutState, CheckoutOutcome>>>();
+        var read = new List<StateSnapshot<WorkflowRunStatus<CheckoutOutcome>>>();
 
         var reading = Task.Run(async () =>
         {
-            await foreach (var snapshot in workflow.WatchStateAsync(Ct)) read.Add(snapshot);
+            await foreach (var snapshot in workflow.WatchStatusAsync(Ct)) read.Add(snapshot);
         }, Ct);
         var watcher = await ExpectSubscribe(region, "w");
-        watcher.Tell(new EntityStateReply((WfState)new WfNotStarted(), 0), region.Ref);
-        watcher.Tell(new EntityStateReply(Running(new Reserving()), 1), region.Ref);
+        watcher.Tell(new EntityStateReply(NotStarted(), 0), region.Ref);
+        watcher.Tell(new EntityStateReply(Running(1), 1), region.Ref);
         watcher.Tell(new EntityStateReply(Finished(new OrderPlaced("charge")), 2), region.Ref);
 
         // It ends without a token and without a stop of the reader.
@@ -383,7 +385,7 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
 
         // A reader that is slow may skip states, but it always reads the finished one.
         Assert.Equal(2, read[^1].SequenceNr);
-        Assert.IsType<WorkflowFinished<CheckoutOutcome>>(read[^1].State.Value);
+        Assert.Equal(WorkflowRunState.Finished, read[^1].State.State);
         Assert.Equal(read.Select(s => s.SequenceNr).Order(), read.Select(s => s.SequenceNr));
         await region.ExpectNoMsgAsync(Short, Ct);
     }

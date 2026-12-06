@@ -15,7 +15,7 @@ internal static class StoredReminders
     /// counted from a later reading of the clock, so it is never earlier than this date, and not equal to it.
     /// </summary>
     public static DateTimeOffset StoredFor(this ScheduledReminder stored) =>
-        stored.Message is WfCommand { Value: WfWake { At: { } at } }
+        stored.Message is RunWake { At: { } at }
             ? at
             : throw new InvalidOperationException($"The reminder {stored.Key} does not carry a workflow wake: {stored.Message}.");
 
@@ -33,9 +33,11 @@ internal static class StoredReminders
     /// Delivers <paramref name="stored"/>. With <paramref name="asIfStoredFor"/> the delivery is one that comes before the
     /// reminder is due: a wake that says it was stored for that time.
     /// </summary>
-    public static void Deliver(ActorSystem system, ScheduledReminder stored, DateTimeOffset? asIfStoredFor = null)
+    public static void Deliver(ActorSystem system, ScheduledReminder stored) => stored.Deliver(system);
+
+    public static void Deliver(this ScheduledReminder stored, ActorSystem system, DateTimeOffset? asIfStoredFor = null)
     {
-        var message = asIfStoredFor is { } early ? (WfCommand)new WfWake(early) : stored.Message;
+        var message = asIfStoredFor is { } early && stored.Message is RunWake wake ? wake with { At = early } : stored.Message;
         var envelope = new ReminderEnvelope(stored.Entity, stored.Key, asIfStoredFor ?? stored.DueTimeUtc, stored.Deadline, message);
         new DurableEntityReminderResolver(system).DeliverReminder(stored.Entity, envelope);
     }

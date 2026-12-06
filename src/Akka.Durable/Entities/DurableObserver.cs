@@ -54,11 +54,8 @@ public enum CauseKind
     /// <summary>A timer that fired.</summary>
     Timer,
 
-    /// <summary>The library's own work after the entity recovered. No command decided the event, so its <see cref="EventSaved.Command"/> is null. Only workflows have it today.</summary>
-    AfterRecovery,
-
     /// <summary>A work continuation.</summary>
-    WorkAnswer,
+    WorkAnswer = 3,
 }
 
 /// <summary>What started a decision.</summary>
@@ -75,8 +72,7 @@ public readonly record struct EventCause(CauseKind Kind, string? Id);
 /// workflow's events are the library's own types, and their contents may change.
 /// </param>
 /// <param name="Command">
-/// The command whose decision wrote the event. A union command type is shown as its case. It is null when a work continuation or
-/// the workflow recovery hook decided the event without a command.
+/// The command whose decision wrote the event. A union command type is shown as its case. It is null when a work continuation writes an event without a command.
 /// </param>
 /// <param name="Cause">What started the decision.</param>
 /// <param name="At">The time.</param>

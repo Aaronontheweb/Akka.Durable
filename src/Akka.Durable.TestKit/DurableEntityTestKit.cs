@@ -56,7 +56,7 @@ public abstract class DurableEntityTestKit(
     /// <summary>Register durable entities (and any other actors) for the test host.</summary>
     protected abstract void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider);
 
-    /// <summary>Register application services: effect handlers and the services <c>Run</c> effects resolve.</summary>
+    /// <summary>Register application services used by workflow and entity calls.</summary>
     protected virtual void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
     }
@@ -99,14 +99,11 @@ public abstract class DurableEntityTestKit(
     protected IDurableEntityRef<TCommand, TState, TEvent> DurableEntityRef<TCommand, TState, TEvent>(string entityId) =>
         DurableEntityRefs<TCommand, TState, TEvent>().Get(new EntityId(entityId));
 
-    /// <summary>
-    /// A logical reference to one workflow, as application code would get it from
-    /// <see cref="IWorkflowRefs{TInput,TState,TFact,TOutcome}"/>. The type arguments are those of the
-    /// workflow's definition, in the same order.
-    /// </summary>
-    protected IWorkflowRef<TInput, TState, TFact, TOutcome> WorkflowRef<TInput, TState, TFact, TOutcome>(string workflowId)
-        where TState : notnull =>
-        Host.Services.GetRequiredService<IWorkflowRefs<TInput, TState, TFact, TOutcome>>().Get(new WorkflowId(workflowId));
+    /// <summary>A typed reference to a workflow run.</summary>
+    protected WorkflowRunRef<TInput, TSignal, TOutcome> WorkflowRun<TInput, TSignal, TOutcome>(
+        WorkflowType<TInput, TSignal, TOutcome> workflow, string workflowId)
+        where TInput : notnull where TSignal : System.Runtime.CompilerServices.IUnion where TOutcome : notnull =>
+        workflow.Ref(Sys, new WorkflowId(workflowId));
 
     /// <summary>Reads pending work grouped by operation and continuation.</summary>
     protected async Task<IReadOnlyList<PendingWorkGroup>> PendingWork<TCommand>(string entityId)

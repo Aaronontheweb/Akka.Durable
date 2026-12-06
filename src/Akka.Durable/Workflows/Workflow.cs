@@ -17,7 +17,7 @@ public abstract class Workflow<TInput, TSignal, TOutcome>
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TWorkflow>(string? name = null)
         where TWorkflow : Workflow<TInput, TSignal, TOutcome> =>
         new(new WorkflowTypeName(name ?? typeof(TWorkflow).FullName!),
-            static services => ActivatorUtilities.CreateInstance<TWorkflow>(services));
+            static services => ActivatorUtilities.CreateInstance<TWorkflow>(services), WorkflowHosting.Shard<TWorkflow>);
 
     internal bool Replay(TInput input, WorkflowContext<TSignal> context, out TOutcome outcome) =>
         context.Replay.Evaluate(Run(input, context), out outcome);
@@ -27,14 +27,16 @@ public abstract class Workflow<TInput, TSignal, TOutcome>
 public sealed class WorkflowType<TInput, TSignal, TOutcome>
     where TInput : notnull where TSignal : IUnion where TOutcome : notnull
 {
-    internal WorkflowType(WorkflowTypeName name, Func<IServiceProvider, Workflow<TInput, TSignal, TOutcome>> activate)
+    internal WorkflowType(WorkflowTypeName name, Func<IServiceProvider, Workflow<TInput, TSignal, TOutcome>> activate,
+        HostWorkflowShard shard)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name.Value);
-        (Name, Activate) = (name, activate);
+        (Name, Activate, Shard) = (name, activate, shard);
     }
 
     public WorkflowTypeName Name { get; }
     internal Func<IServiceProvider, Workflow<TInput, TSignal, TOutcome>> Activate { get; }
+    internal HostWorkflowShard Shard { get; }
 
     public WorkflowTarget<TSignal> Of(WorkflowId id) => new(Name, id);
 

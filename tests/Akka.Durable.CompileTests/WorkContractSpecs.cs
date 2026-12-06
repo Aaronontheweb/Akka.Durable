@@ -66,10 +66,10 @@ public sealed class WorkContractSpecs
 
             private static bool StillCharging(IntentState state, Asked asked) => asked.Attempt > 0;
 
-            public static void SendSignal(WorkflowDefinition<CardPayment, IntentState, PaymentSignal, IntentEvent> workflow) =>
+            public static void SendSignal(WorkflowType<CardPayment, PaymentSignal, IntentEvent> workflow) =>
                 workflow.Of(new WorkflowId("payment-1")).Signal(new VoidRequested());
 
-            public static WorkItem StartWorkflow(WorkflowDefinition<CardPayment, IntentState, PaymentSignal, IntentEvent> workflow) =>
+            public static WorkItem StartWorkflow(WorkflowType<CardPayment, PaymentSignal, IntentEvent> workflow) =>
                 workflow.Start(new WorkflowId("payment-1"), new CardPayment());
         }
         """;

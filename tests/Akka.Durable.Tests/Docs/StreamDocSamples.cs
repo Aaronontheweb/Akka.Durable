@@ -49,7 +49,7 @@ public readonly union OrderState(Open, Packed, Arrived);
 /// <summary>What a page shows about one order.</summary>
 public sealed record OrderView(string Status, string Detail)
 {
-    public bool IsDelivered => Status == "Delivered";
+    public bool IsDelivered => Status == "Arrived";
 }
 
 public static class StreamDocSamples
@@ -188,7 +188,7 @@ public static class StreamDocSamples
             {
                 Open => new OrderView("Open", "Waiting for the warehouse"),
                 Packed p => new OrderView("Packed", $"Handed to {p.Carrier}"),
-                Arrived a => new OrderView("Delivered", $"Tracking {a.Tracking}"),
+                Arrived a => new OrderView("Arrived", $"Tracking {a.Tracking}"),
             })
             // Watching an entity never ends by itself. Stop at the last state you care about.
             .TakeWhile(view => !view.IsDelivered, inclusive: true)

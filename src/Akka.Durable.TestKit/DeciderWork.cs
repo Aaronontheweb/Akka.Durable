@@ -77,12 +77,6 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
         where TInput : notnull where TSignal : System.Runtime.CompilerServices.IUnion where TOutcome : notnull =>
         AssertStart((StoredStart)workflow.Start(id, input).Inspect());
 
-    /// <summary>Asserts that the decision starts the workflow at this id and with this input.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> Start<TInput, TWorkflowState, TSignal, TOutcome>(
-        WorkflowDefinition<TInput, TWorkflowState, TSignal, TOutcome> definition, WorkflowId id, TInput input)
-        where TInput : notnull where TWorkflowState : notnull where TSignal : notnull where TOutcome : notnull =>
-        AssertStart((StoredStart)definition.Start(id, input).Inspect());
-
     private DeciderOutcome<TState, TCommand, TEvent> AssertStart(StoredStart expected)
     {
         Assert.Contains(Work, item => item.Inspect() is StoredStart actual &&

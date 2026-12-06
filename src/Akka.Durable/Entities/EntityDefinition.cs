@@ -25,12 +25,6 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     /// <summary>The durable step ID of a workflow ask. Use it to recognize redelivery when a reply can be lost.</summary>
     public string? DeliveryId { get; init; }
 
-    /// <summary>
-    /// The effect handlers registered with <c>AddWorkflowEffectHandler</c>, with their retry policies. Set by the host. The
-    /// workflow host reads a piece of work's policy here. Null outside a host: no work has a policy.
-    /// </summary>
-    internal EffectRoutes? Routes { get; init; }
-
     public Handled<TCommand, TEvent> Persist(params TEvent[] events) =>
         Decisions.Persist<TCommand, TEvent>(events);
 
@@ -75,11 +69,6 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
 {
     /// <summary>Addresses an entity of this type for durable work.</summary>
     public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
-
-    /// <summary>
-    /// The library's own work after recovery, for the workflow host: the give-ups of work that was interrupted.
-    /// </summary>
-    internal Func<TState, DecisionContext<TState, TCommand, TEvent>, Handled<TCommand, TEvent>>? AfterRecovery { get; init; }
 
     internal ImmutableDictionary<Type, Func<object, TCommand>> Accepted { get; init; } =
         ImmutableDictionary<Type, Func<object, TCommand>>.Empty;

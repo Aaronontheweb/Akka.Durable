@@ -1,284 +1,106 @@
+using Akka.Actor;
 using Akka.Cluster.Sharding;
 using Akka.Durable.Tests.Fixtures.Checkouts;
-using Akka.Hosting;
-using Akka.Persistence.Sql.Hosting;
 using Akka.Reminders;
-using LinqToDB;
-using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-/// <summary>
-/// A workflow's state and facts written to a real journal (Akka.Persistence.Sql on SQLite) and read back by
-/// a new actor. The library's own types carry the author's types inside them, and every value is serialized
-/// to bytes by the serializer bound to its type.
-/// </summary>
-public abstract class WorkflowJournalSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
+public sealed class WorkflowJournalSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
 {
-    private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"akka-durable-wf-{Guid.NewGuid():N}.db");
-
-    protected abstract int SnapshotEvery { get; }
-
-    protected abstract long ExpectedSnapshots { get; }
-
-    // The test host's default journal keeps objects in memory. The workflow is pointed at the SQL plugins.
-    protected override WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =>
-        Checkout.Definition with
-        {
-            Options = EntityOptions.Default with
-            {
-                JournalPluginId = "akka.persistence.journal.sql",
-                SnapshotPluginId = "akka.persistence.snapshot-store.sql",
-                SnapshotEvery = SnapshotEvery,
-            },
-        };
-
-    protected override void ConfigureMore(AkkaConfigurationBuilder builder) =>
-        builder.WithSqlPersistence(
-            connectionString: $"Data Source={_databasePath}",
-            providerName: ProviderName.SQLiteMS,
-            isDefaultPlugin: false);
-
-    protected override async Task AfterAllAsync()
-    {
-        await base.AfterAllAsync();
-        SqliteConnection.ClearAllPools();
-        if (File.Exists(_databasePath)) File.Delete(_databasePath);
-    }
-
-    private long CountRows(string table)
-    {
-        using var connection = new SqliteConnection($"Data Source={_databasePath}");
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT COUNT(*) FROM {table}";
-        return (long)command.ExecuteScalar()!;
-    }
-
-    [Fact]
-    public async Task A_workflow_recovers_its_state_and_the_authors_values_from_stored_bytes()
-    {
-        // Declined, then an undo that gets no answer: the workflow waits in a state that holds an outcome.
-        Services.Charge = (_, _) => Task.FromResult<CheckoutFact>(new Declined("no funds"));
-        Services.Undo = (_, ct) => Never(ct);
-        await CheckoutRef("o1").Start(new PlaceOrder("o1", 4200), AskCancellation());
-        await AwaitRunning("o1", running => Assert.IsType<Undoing>(((CheckoutState)running.State).Value));
-
-        await RestartWorkflow("o1");
-
-        // The new actor has nothing in memory. It reads the stored bytes, and the recovered values go back
-        // into the author's typed functions: the interrupted undo gives up, and the table moves on.
-        var recovered = await SettledIn<NeedsAttention>("o1");
-        Assert.IsType<CheckoutState>(recovered.State);
-        Assert.Equal(
-            new NeedsAttention(new Undoing(new OrderFailed("no funds")), "UndoOrder Interrupted"),
-            ((CheckoutState)recovered.State).Value);
-
-        // The start and four facts: reserved, declined, the give-up, and the ticket.
-        var before = await HostedState("o1");
-        Assert.Equal(5, before.SequenceNr);
-        Assert.Equal(5, CountRows("journal"));
-        // A snapshot is saved in the background: wait for it, so that the next recovery has to read it.
-        await AwaitAssertAsync(() => Assert.Equal(ExpectedSnapshots, CountRows("snapshot")), cancellationToken: TestCancellation);
-
-        await RestartWorkflow("o1");
-
-        // A state that holds the state it came from, which holds an outcome: equal to the last value, to the tick.
-        Assert.Equal(before, await HostedState("o1"));
-        var status = Assert.IsType<WorkflowRunning<CheckoutState>>((await CheckoutRef("o1").GetStateAsync(AskCancellation())).State.Value);
-        Assert.Equal(nameof(NeedsAttention), status.StateName);
-    }
-}
-
-/// <summary>Recovery from events alone.</summary>
-public sealed class WorkflowEventJournalSpecs(ITestOutputHelper output) : WorkflowJournalSpecs(output)
-{
-    protected override int SnapshotEvery => 0;
-    protected override long ExpectedSnapshots => 0;
-}
-
-/// <summary>Recovery from a snapshot of the workflow's state, plus the events that followed it.</summary>
-public sealed class WorkflowSnapshotJournalSpecs(ITestOutputHelper output) : WorkflowJournalSpecs(output)
-{
-    protected override int SnapshotEvery => 2;
-    protected override long ExpectedSnapshots => 2;
-}
-
-/// <summary>
-/// The other serialization boundaries a workflow crosses between nodes: the start, its reply, and the state read.
-/// The serializers are the ones the test host registers, the way an application would.
-/// </summary>
-public sealed class WorkflowWireSerializationSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
-{
+    private static readonly DateTimeOffset At = DateTimeOffset.UnixEpoch.AddDays(1);
     private static readonly PlaceOrder Order = new("o1", 4200);
 
-    private static readonly WfState DeepState = new WfRunning(
-        Order,
-        (CheckoutState)new NeedsAttention(new NeedsAttention(new Undoing(new OrderFailed("no funds")), "first"), "second"),
-        Entry: 4,
-        EnteredAt: new DateTimeOffset(2026, 11, 9, 12, 0, 0, TimeSpan.FromHours(-6)),
-        Settled: [0, 2],
-        Held: []);
-
-    private static readonly DateTimeOffset At = new(2026, 11, 9, 12, 0, 0, TimeSpan.Zero);
-
-    private object RoundTrip(object message)
+    private T RoundTrip<T>(T message) where T : notnull
     {
         var serialization = Sys.Serialization;
         var serializer = serialization.FindSerializerFor(message);
-        var bytes = serializer.ToBinary(message);
-        var manifest = Akka.Serialization.Serialization.ManifestFor(serializer, message);
-        return serialization.Deserialize(bytes, serializer.Identifier, manifest);
+        return Assert.IsType<T>(serialization.Deserialize(serializer.ToBinary(message), serializer.Identifier,
+            Akka.Serialization.Serialization.ManifestFor(serializer, message)));
     }
 
     [Fact]
-    public void State_round_trips_with_the_authors_nested_unions()
+    public void Start_and_signal_payloads_survive_sharding_transport()
     {
-        Assert.Equal(DeepState, RoundTrip(DeepState));
-
-        WfState finished = new WfFinished(Order, (CheckoutOutcome)new OrderPlaced("charge-9"),
-            new DateTimeOffset(2026, 11, 9, 12, 0, 0, TimeSpan.Zero));
-        Assert.Equal(finished, RoundTrip(finished));
+        var parent = new RunParent("parent", "p1", 2);
+        var start = new RunStart(Order, parent);
+        var signal = new RunSignal("void", (CheckoutSignal)new CancelRequested("duplicate", "billing"));
+        Assert.Equal(start, RoundTrip(new ShardingEnvelope(Order.Order, start)).Message);
+        Assert.Equal(signal, RoundTrip(new ShardingEnvelope(Order.Order, signal)).Message);
     }
 
     [Fact]
-    public void State_read_reply_carries_the_state()
+    public void Finish_replies_and_reads_preserve_the_outcome_union_and_step_answers()
     {
-        // Framework reply -> workflow state -> author's state: three serializers, one inside the next.
-        var reply = (EntityStateReply)RoundTrip(new EntityStateReply(DeepState, 12));
-
-        Assert.Equal(DeepState, reply.State);
+        var finished = new RunFinished((CheckoutOutcome)new OrderPlaced("charge"), At);
+        Assert.Equal(new RunStartReply(false, finished), RoundTrip(new RunStartReply(false, finished)));
+        var answer = new StoredWorkflowStep(1, new WorkflowStepKey("Call", "cards", "charge", "() => cards.Charge()"),
+            WorkflowAnswerKind.Value, At: At).WithAnswer((CheckoutFact)new Charged("charge"));
+        var status = new RunInspection(WorkflowRunState.Finished, finished, null, null, null, null, null, [answer]);
+        var received = RoundTrip(new EntityStateReply(status, 4));
+        var inspection = Assert.IsType<RunInspection>(received.State);
+        Assert.Equal(4, received.SequenceNr);
+        Assert.Equal(status.Finished, inspection.Finished);
+        Assert.Equal(answer, Assert.Single(inspection.History));
     }
 
     [Fact]
-    public void Sharding_envelope_carries_a_start()
+    public void The_inbox_and_its_consumed_signal_id_use_the_same_typed_payload()
     {
-        WfCommand start = new WfStart(Order);
-
-        var received = (ShardingEnvelope)RoundTrip(new ShardingEnvelope("o1", start));
-
-        Assert.Equal(start, received.Message);
-    }
-
-    [Fact]
-    public void Start_reply_carries_the_outcome_of_a_finished_workflow()
-    {
-        WfStartReply reply = new WfStartRefusedFinished((CheckoutOutcome)new OrderFailed("no funds"));
-
-        Assert.Equal(reply, RoundTrip(reply));
-    }
-
-    [Fact]
-    public void A_recorded_fact_round_trips_with_what_it_led_to()
-    {
-        WfEvent recorded = new WfFactRecorded(
-            (CheckoutFact)new WorkStuck("ChargeCard", GaveUpReason.TimedOut),
-            Answered: 0,
-            At: new DateTimeOffset(2026, 11, 9, 12, 0, 0, TimeSpan.Zero),
-            Step: new WfMoved((CheckoutState)new NeedsAttention(new Charging("res-1"), "ChargeCard TimedOut")),
-            FromHeld: false);
-
-        Assert.Equal(recorded, RoundTrip(recorded));
-    }
-
-    [Fact]
-    public void State_round_trips_with_held_facts_in_order()
-    {
-        WfState state = new WfRunning(
-            Order,
-            (CheckoutState)new Charging("res-1"),
-            Entry: 2,
-            EnteredAt: At,
-            Settled: [],
-            Held:
-            [
-                (CheckoutFact)new CancelRequested("first", "user-17"),
-                (CheckoutFact)new OperatorSaidRetry(),
-            ]);
-
-        var received = Assert.IsType<WfRunning>(((WfState)RoundTrip(state)).Value);
-
-        Assert.Equal(state.Value, received);
-        Assert.Equal<object>((CheckoutFact)new CancelRequested("first", "user-17"), received.Held[0]);
-    }
-
-    [Fact]
-    public void A_held_fact_and_a_fact_taken_from_the_held_list_round_trip()
-    {
-        WfEvent held = new WfHeld((CheckoutFact)new CancelRequested("customer asked", "user-17"));
-        WfEvent recorded = new WfFactRecorded(
-            (CheckoutFact)new CancelRequested("customer asked", "user-17"),
-            Answered: null,
-            At: At,
-            Step: new WfMoved((CheckoutState)new Undoing(new OrderCancelled("customer asked"))),
-            FromHeld: true);
-
+        var held = new RunSignalHeld("void", (CheckoutSignal)new CancelRequested("duplicate", "billing"));
         Assert.Equal(held, RoundTrip(held));
-        Assert.Equal(recorded, RoundTrip(recorded));
+        var step = new StoredWorkflowStep(2, new WorkflowStepKey("Wait"), WorkflowAnswerKind.Signal,
+            SignalId: held.Id, At: At).WithAnswer(held.Signal);
+        Assert.Equal(step, RoundTrip(step));
     }
 
     [Fact]
-    public void Sharding_envelope_carries_a_fact_and_a_cancel()
+    public void Attempts_and_child_outcomes_preserve_identity_and_delivery_data()
     {
-        WfCommand deliver = new WfDeliver((CheckoutFact)new OperatorSaidRetry(), WantsReply: true);
-        WfCommand cancel = new WfCancel("customer asked", By: "support");
-
-        Assert.Equal(deliver, ((ShardingEnvelope)RoundTrip(new ShardingEnvelope("o1", deliver))).Message);
-        Assert.Equal(cancel, ((ShardingEnvelope)RoundTrip(new ShardingEnvelope("o1", cancel))).Message);
+        var key = new WorkflowStepKey("Call", "gateway", "charge", "() => gateway.Charge()");
+        var attempt = new RunAttempt(4, key, 2, At);
+        var failure = new RunAttemptFailed(4, 2, At.AddSeconds(1), "timeout");
+        var child = new RunChildFinished("child", "c1", 2, (CheckoutOutcome)new OrderFailed("declined"));
+        Assert.Equal(attempt, RoundTrip(attempt));
+        Assert.Equal(failure, RoundTrip(failure));
+        Assert.Equal(child, RoundTrip(child));
+        Assert.Equal(RunChildAck.Instance, RoundTrip(RunChildAck.Instance));
     }
-
-    [Fact]
-    public void State_round_trips_with_the_time_its_work_was_issued()
-    {
-        WfState state = new WfRunning(
-            Order,
-            (CheckoutState)new Charging("res-1"),
-            Entry: 3,
-            EnteredAt: At,
-            Settled: [0],
-            Held: [(CheckoutFact)new CancelRequested("late", "user-17")],
-            IssuedAt: At.AddMinutes(5));
-
-        var received = Assert.IsType<WfRunning>(((WfState)RoundTrip(state)).Value);
-
-        Assert.Equal(state.Value, received);
-        Assert.Equal(At.AddMinutes(5), received.IssuedAt);
-    }
-
-    [Fact]
-    public void Sharding_envelope_and_reminder_envelope_carry_a_wake()
-    {
-        WfCommand wake = new WfWake(At);
-        WfCommand wakeWithoutTime = new WfWake();
-
-        Assert.Equal(wake, ((ShardingEnvelope)RoundTrip(new ShardingEnvelope("o1", wake))).Message);
-        Assert.Equal(wakeWithoutTime, ((ShardingEnvelope)RoundTrip(new ShardingEnvelope("o1", wakeWithoutTime))).Message);
-
-        // How the workflow's reminder travels from reminder storage to the workflow.
-        var sent = new ReminderEnvelope(new ReminderEntity("checkouts", "o1"), new ReminderKey(WorkflowWake.Key), At,
-            ReminderDeadline.Infinite, wake);
-        var received = (ReminderEnvelope)RoundTrip(sent);
-
-        Assert.Equal(wake, received.Message);
-        Assert.Equal(new ReminderKey(WorkflowWake.Key), received.Key);
-        Assert.Equal(At, received.DueTimeUtc);
-    }
-
-    public static TheoryData<int> DeliveryReplies => [0, 1, 2, 3];
 
     [Theory]
-    [MemberData(nameof(DeliveryReplies))]
-    public void Each_delivery_reply_round_trips(int which)
-    {
-        WfDeliveryReply reply = which switch
-        {
-            0 => new WfDelivered(),
-            1 => new WfHeldReply(),
-            2 => new WfNotStartedReply(),
-            _ => new WfClosedReply((CheckoutOutcome)new OrderCancelled("customer asked")),
-        };
+    [InlineData(WorkflowSignalStatus.Accepted)]
+    [InlineData(WorkflowSignalStatus.NotStarted)]
+    [InlineData(WorkflowSignalStatus.Closed)]
+    [InlineData(WorkflowSignalStatus.Duplicate)]
+    public void Signal_replies_round_trip(WorkflowSignalStatus status) =>
+        Assert.Equal(new RunSignalReply(status), RoundTrip(new RunSignalReply(status)));
 
-        Assert.Equal(reply, RoundTrip(reply));
+    [Fact]
+    public async Task Reading_a_run_with_an_incompatible_outcome_names_both_types()
+    {
+        var started = new RunStarted(Order, null);
+        var finished = new RunFinished(WorkValues.Encode("wrong outcome")!, At);
+        var writer = Sys.ActorOf(Props.Create(() => new JournalScript("workflow/checkouts/invalid-outcome")));
+        writer.Tell(new JournalScript.Append([started, finished]), TestActor);
+        await ExpectMsgAsync<JournalScript.Done>(cancellationToken: TestCancellation);
+        Watch(writer);
+        writer.Tell(PoisonPill.Instance);
+        await ExpectTerminatedAsync(writer, cancellationToken: TestCancellation);
+
+        var error = await Assert.ThrowsAsync<InvalidCastException>(() => CheckoutRef("invalid-outcome").GetStatusAsync(AskCancellation()));
+        Assert.Contains(typeof(string).FullName!, error.Message);
+        Assert.Contains(typeof(CheckoutOutcome).FullName!, error.Message);
+    }
+
+    [Fact]
+    public void The_wake_carries_its_step_and_date_in_a_reminder_envelope()
+    {
+        var wake = new RunWake(3, At);
+        var message = new ReminderEnvelope(new ReminderEntity("checkout", "c1"), new ReminderKey("durable-run-3"),
+            At, ReminderDeadline.Infinite, wake);
+        var received = RoundTrip(new ShardingEnvelope("c1", message));
+        var envelope = Assert.IsAssignableFrom<ReminderEnvelope>(received.Message);
+        Assert.Equal(wake, envelope.Message);
+        Assert.Equal(At, envelope.DueTimeUtc);
     }
 }

@@ -32,7 +32,7 @@ public class WorkTimeoutRegistrationSpecs
         var hosting = sharded ? new ShardedHosting() : null;
         if (workflow)
         {
-            builder.WithDurableWorkflow(Checkout.Definition with { Options = options }, hosting);
+            builder.WithDurableWorkflow(Checkout.Definition, hosting, options);
             return;
         }
 
@@ -52,7 +52,7 @@ public class WorkTimeoutRegistrationSpecs
         }
 
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() => Register(workflow, sharded, options));
-        Assert.Contains(workflow ? Checkout.Definition.TypeName.Value : Counter.TypeName.Value, ex.Message);
+        Assert.Contains(workflow ? Checkout.Definition.Name.Value : Counter.TypeName.Value, ex.Message);
         Assert.Contains(TimeSpan.FromTicks(ticks!.Value).ToString(), ex.Message);
     }
 

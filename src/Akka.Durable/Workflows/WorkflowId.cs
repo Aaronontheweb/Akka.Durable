@@ -11,7 +11,5 @@ namespace Akka.Durable;
 [AkkaSerializable]
 public readonly record struct WorkflowId([property: AkkaField(0)] string Value);
 
-public interface IWithWorkflowId
-{
-    WorkflowId WorkflowId { get; }
-}
+/// <summary>A stable name for a durable workflow type.</summary>
+public readonly record struct WorkflowTypeName(string Value);

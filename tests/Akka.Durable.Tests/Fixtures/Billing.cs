@@ -54,7 +54,7 @@ public sealed record CampaignAnswered([property: AkkaField(0)] string Answer) : 
 
 /// <summary>A call to a workflow got no answer.</summary>
 [AkkaSerializable(Manifest = "billing-campaign-unreachable-v1")]
-public sealed record CampaignUnreachable([property: AkkaField(0)] GaveUpReason Reason) : IBillingProtocol;
+public sealed record CampaignUnreachable([property: AkkaField(0)] WorkGiveUpReason Reason) : IBillingProtocol;
 
 [AkkaSerializable(Manifest = "billing-command-v1")]
 public readonly union BillingCommand(
