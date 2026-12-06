@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Hosting;
@@ -16,7 +15,7 @@ namespace Akka.Durable.Tests;
 
 public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestKit(output: output)
 {
-    private readonly ConcurrentDictionary<string, IActorRef> _spawned = new();
+    private readonly SpawnedEntityResolver _resolver = new();
 
     protected override void ConfigureServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddSingleton<Calculator>();
@@ -25,7 +24,7 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
     {
         base.ConfigureAkka(builder, provider);
         builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
-            .WithLocalReminders(reminders => reminders.WithResolver(_ => new SpawnedEntityResolver(_spawned)));
+            .WithLocalReminders(reminders => reminders.WithResolver(_ => _resolver));
     }
 
     [Theory]
@@ -46,8 +45,9 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
                 : Counter.Decide(state, command, ctx),
         };
         var services = Host.Services;
-        var actor = _spawned["deadline"] = Sys.ActorOf(Props.Create(() =>
-            new EntityActor<CounterState, CounterCommand, CounterEvent>(new EntityId("deadline"), definition, services, clock)));
+        const string id = "deadline";
+        var actor = _resolver.Spawn(Sys, id, Props.Create(() =>
+            new EntityActor<CounterState, CounterCommand, CounterEvent>(new EntityId(id), definition, services, clock)));
         var ct = TestContext.Current.CancellationToken;
         await actor.Ask<Accepted>((CounterCommand)new IncrementViaService(1, false), ct);
 

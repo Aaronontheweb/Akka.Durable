@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Akka.Reminders.Storage;
 using Akka.Reminders;
 using Akka.Hosting;
@@ -39,10 +38,10 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
             .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
             .WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
-            .WithResolver(_ => new SpawnedEntityResolver(_spawned)));
+            .WithResolver(_ => _resolver));
     }
 
-    private readonly ConcurrentDictionary<string, IActorRef> _spawned = new();
+    private readonly SpawnedEntityResolver _resolver = new();
 
     private StoredCall Stored(string name, RetryPolicy? policy = null) =>
         (StoredCall)WorkRuntime.Store(ProbeEntity.CallProbe(_world, name, policy), DateTimeOffset.UnixEpoch, headers: null);
@@ -55,7 +54,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var definition = ProbeEntity.Definition(_world, options);
         var services = Host.Services;
         var time = Sys.Scheduler;
-        return _spawned[id] = Sys.ActorOf(Props.Create(() =>
+        return _resolver.Spawn(Sys, id, Props.Create(() =>
             new EntityActor<CounterState, CounterCommand, CounterEvent>(entityId, definition, services, time)));
     }
 

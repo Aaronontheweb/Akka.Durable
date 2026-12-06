@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Hosting;
@@ -22,8 +21,7 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
 
     protected readonly ProbeWorld World = new();
 
-    // The entities this spec created, so a reminder is delivered to the entity it belongs to.
-    private readonly ConcurrentDictionary<string, IActorRef> Spawned = new();
+    private readonly SpawnedEntityResolver _resolver = new();
 
     protected abstract void AddObservers(IServiceCollection services);
 
@@ -45,7 +43,7 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
             .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
             .WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
-            .WithResolver(_ => new SpawnedEntityResolver(Spawned)));
+            .WithResolver(_ => _resolver));
     }
 
     protected Observations Seen => Host.Services.GetRequiredService<Observations>();
@@ -70,10 +68,8 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
         var definition = Definition(options);
         var services = Host.Services;
         var time = Sys.Scheduler;
-        var entity = Sys.ActorOf(Props.Create(() =>
+        return _resolver.Spawn(Sys, id, Props.Create(() =>
             new EntityActor<CounterState, CounterCommand, CounterEvent>(entityId, definition, services, time)));
-        Spawned[id] = entity;
-        return entity;
     }
 
     protected void Send(IActorRef entity, CounterCommand command) => entity.Tell(command, TestActor);
@@ -96,12 +92,31 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
 }
 
 /// <summary>Delivers a reminder to the entity actor that the spec spawned for its id.</summary>
-internal sealed class SpawnedEntityResolver(ConcurrentDictionary<string, IActorRef> spawned) : Akka.Reminders.Sharding.IShardRegionResolver
+internal sealed class SpawnedEntityResolver : Akka.Reminders.Sharding.IShardRegionResolver
 {
-    public IActorRef? TryResolve(ReminderEntity entity) => spawned.GetValueOrDefault(entity.EntityId);
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, IActorRef> _spawned = new();
 
-    public void DeliverReminder(ReminderEntity entity, ReminderEnvelope envelope, IActorRef? sender = null) =>
-        spawned[entity.EntityId].Tell(envelope, sender ?? ActorRefs.NoSender);
+    public IActorRef Spawn(ActorSystem system, string id, Props props)
+    {
+        // Recovery can schedule a reminder as soon as the actor starts. Keep lookups out until its ref is registered.
+        lock (_gate)
+            return _spawned[id] = system.ActorOf(props);
+    }
+
+    public IActorRef? TryResolve(ReminderEntity entity)
+    {
+        lock (_gate)
+            return _spawned.GetValueOrDefault(entity.EntityId);
+    }
+
+    public void DeliverReminder(ReminderEntity entity, ReminderEnvelope envelope, IActorRef? sender = null)
+    {
+        IActorRef target;
+        lock (_gate)
+            target = _spawned[entity.EntityId];
+        target.Tell(envelope, sender ?? ActorRefs.NoSender);
+    }
 }
 
 public sealed class DurableObserverSpecs(ITestOutputHelper output) : ObserverSpecsBase(output)
