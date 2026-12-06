@@ -135,6 +135,8 @@ dotnet test
 
 The solution targets `net11.0` and enables preview C# features (C# 15 unions are used throughout). Package versions are managed centrally; Akka.NET packages are pinned to 1.6.0-beta8, including Akka.Reminders.
 
+Upgrading an application from 0.1.0-alpha.11? See [Migrate to 0.2](docs/migrating-to-0.2.md).
+
 | Package | Contents |
 |---|---|
 | `Aaron.Akka.Durable` | Entity definitions, decisions and work, entity refs, the entity runtime, and Akka.Hosting integration. Everything is in the `Akka.Durable` namespace. |

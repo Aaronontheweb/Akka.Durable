@@ -26,7 +26,7 @@ public sealed class InvoiceUpgrade : IReadEventAdapter
 }
 ```
 
-This change assumes that both continuations live on the same declaring type and have the same signature. If the argument or context shape changes, update those values and the stored method reference together. Apply the same technique to domain events that need conversion. In Akka.Persistence.Sql hosting, bind with `journalBuilder: journal => journal.AddReadEventAdapter<InvoiceUpgrade>("invoice-upgrade", [typeof(StoredCall)])`.
+This change assumes that both continuations use pins and have the same signature. They can live on different types. If the argument or context shape changes, update those values and the stored method reference together. Apply the same technique to domain events that need conversion. In Akka.Persistence.Sql hosting, bind with `journalBuilder: journal => journal.AddReadEventAdapter<InvoiceUpgrade>("invoice-upgrade", [typeof(StoredCall)])`.
 
 An event adapter runs on journal replay. A snapshot can also contain pending work. For a migration using a read event adapter, keep the required journal history and recover from it without a snapshot that covers the entries you need to update. Check an entity's outstanding names with `GetPendingWorkAsync()`.
 

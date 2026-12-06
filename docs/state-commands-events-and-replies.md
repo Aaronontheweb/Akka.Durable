@@ -43,7 +43,7 @@ Match the state and command. This arm accepts a payment that matches the balance
         .Reply(payment, new PaymentAccepted()),
 ```
 
-`Reply` uses the command's declared reply type. The runtime sends the reply after the journal write. In `Evolve`, the corresponding arm is small.
+`Reply` uses the command's declared reply type. Use `ctx.Reply(payment, reply)` when the decision only needs to reply. Use `ctx.Schedule(key, delay, command)` when it only needs to set a timer. The runtime sends the reply after the journal write. In `Evolve`, the corresponding arm is small.
 
 ```csharp
 (Issued invoice, PaymentRecorded) => new Paid(invoice.Total),

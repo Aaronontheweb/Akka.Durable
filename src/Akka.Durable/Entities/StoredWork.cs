@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using Akka.Serialization.V2;
 
 namespace Akka.Durable;
@@ -11,12 +12,16 @@ public interface IStoredWork : IDurableJournalRecord
 }
 
 /// <summary>A reference to a service operation or static continuation.</summary>
-[AkkaSerializable(Manifest = "durable-work-method-v1")]
+[AkkaSerializable(Manifest = "durable-work-method-v2")]
 public sealed record StoredMethod(
     [property: AkkaField(0)] string Name,
-    [property: AkkaField(1)] string DeclaringType,
-    [property: AkkaField(2)] string Assembly,
-    [property: AkkaField(3)] string Signature) : IDurableEntityProtocol;
+    [property: AkkaField(1)] string? DeclaringType,
+    [property: AkkaField(2)] string? Assembly,
+    [property: AkkaField(3)] string Signature) : IDurableEntityProtocol
+{
+    /// <summary>True when the name resolves through the host's durable pin index.</summary>
+    public bool IsPinned => DeclaringType is null && Assembly is null;
+}
 
 /// <summary>One argument in a stored call.</summary>
 public enum StoredArgumentKind
@@ -26,32 +31,54 @@ public enum StoredArgumentKind
     Delivery,
 }
 
-[AkkaSerializable(Manifest = "durable-work-argument-v1")]
+// slopwatch-ignore-start: SW002 The generated serializer reads and writes the same value through its encoded property.
+[SuppressMessage("Akka.Serialization", "AKKASG046", Justification = "EncodedValue serializes this property.")]
+// slopwatch-ignore-end
+[AkkaSerializable(Manifest = "durable-work-argument-v2")]
 public sealed record StoredArgument(
     [property: AkkaField(0)] int Kind,
-    [property: AkkaField(1)] object? Value = null) : IDurableEntityProtocol;
+    object? Value = null) : IDurableEntityProtocol
+{
+    internal StoredArgument(object? EncodedValue, int Kind) : this(Kind, WorkValues.Decode(EncodedValue)) { }
+
+    [AkkaField(1)]
+    internal object? EncodedValue => WorkValues.Encode(Value);
+}
 
 /// <summary>The delivery contract captured when a decision issues work.</summary>
-[AkkaSerializable(Manifest = "durable-work-options-v1")]
+// slopwatch-ignore-start: SW002 The generated serializer reads and writes the same value through its encoded property.
+[SuppressMessage("Akka.Serialization", "AKKASG046", Justification = "EncodedContext serializes this property.")]
+// slopwatch-ignore-end
+[AkkaSerializable(Manifest = "durable-work-options-v3")]
 public sealed record StoredWorkOptions(
     [property: AkkaField(0)] DateTimeOffset IssuedAt,
     [property: AkkaField(1)] TimeSpan FirstWait,
     [property: AkkaField(2)] TimeSpan MaxWait,
     [property: AkkaField(3)] int AttemptLimit,
-    [property: AkkaField(4)] object? Context = null,
+    object? Context = null,
     [property: AkkaField(5)] StoredMethod? Then = null,
     [property: AkkaField(6)] StoredMethod? GaveUp = null,
     [property: AkkaField(7)] StoredMethod? Guard = null,
     [property: AkkaField(8)] DateTimeOffset? NotAfter = null,
     [property: AkkaField(9)] string? Description = null,
     [property: AkkaField(10)] ImmutableDictionary<string, string>? Headers = null,
-    [property: AkkaField(11)] bool HasAnswer = false) : IDurableEntityProtocol
+    [property: AkkaField(11)] bool HasAnswer = false,
+    [property: AkkaField(12)] bool GiveUpHasReason = false) : IDurableEntityProtocol
 {
+    internal StoredWorkOptions(DateTimeOffset IssuedAt, TimeSpan FirstWait, TimeSpan MaxWait, int AttemptLimit,
+        StoredMethod? Then, StoredMethod? GaveUp, StoredMethod? Guard, DateTimeOffset? NotAfter,
+        string? Description, ImmutableDictionary<string, string>? Headers, bool HasAnswer, bool GiveUpHasReason, object? EncodedContext)
+        : this(IssuedAt, FirstWait, MaxWait, AttemptLimit, WorkValues.Decode(EncodedContext), Then, GaveUp,
+            Guard, NotAfter, Description, Headers, HasAnswer, GiveUpHasReason) { }
+
+    [AkkaField(4)]
+    internal object? EncodedContext => WorkValues.Encode(Context);
+
     internal RetryPolicy Policy => new(FirstWait, MaxWait, AttemptLimit == 0 ? null : AttemptLimit);
 }
 
 /// <summary>A call to an application service, written with the decision's events.</summary>
-[AkkaSerializable(Manifest = "durable-stored-call-v1")]
+[AkkaSerializable(Manifest = "durable-stored-call-v2")]
 public sealed record StoredCall(
     [property: AkkaField(0)] StoredMethod Method,
     [property: AkkaField(1)] ImmutableArray<StoredArgument> Arguments,
@@ -61,7 +88,7 @@ public sealed record StoredCall(
 }
 
 /// <summary>A request to another entity, with the target's typed command as its payload.</summary>
-[AkkaSerializable(Manifest = "durable-stored-ask-v1")]
+[AkkaSerializable(Manifest = "durable-stored-ask-v2")]
 public sealed record StoredAsk(
     [property: AkkaField(0)] string EntityType,
     [property: AkkaField(1)] string EntityId,
@@ -73,7 +100,7 @@ public sealed record StoredAsk(
 }
 
 /// <summary>A signal to a workflow.</summary>
-[AkkaSerializable(Manifest = "durable-stored-signal-v1")]
+[AkkaSerializable(Manifest = "durable-stored-signal-v2")]
 public sealed record StoredSignal(
     [property: AkkaField(0)] string WorkflowType,
     [property: AkkaField(1)] string WorkflowId,
@@ -84,7 +111,7 @@ public sealed record StoredSignal(
 }
 
 /// <summary>A start request for a durable workflow.</summary>
-[AkkaSerializable(Manifest = "durable-stored-start-v1")]
+[AkkaSerializable(Manifest = "durable-stored-start-v2")]
 public sealed record StoredStart(
     [property: AkkaField(0)] string WorkflowType,
     [property: AkkaField(1)] string WorkflowId,

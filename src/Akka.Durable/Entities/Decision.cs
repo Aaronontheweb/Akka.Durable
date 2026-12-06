@@ -47,7 +47,8 @@ public sealed record Handled<TCommand, TEvent>(
     ImmutableArray<TEvent> Events,
     ImmutableArray<EntityEffect> Effects)
 {
-    internal bool RetryRequested { get; init; }
+    /// <summary>True when an answer continuation asks for another attempt of the same work.</summary>
+    public bool RetryRequested { get; internal init; }
 
     /// <summary>Records work with the decision. Items in one batch can be dispatched in any order.</summary>
     public Handled<TCommand, TEvent> Then(params WorkItem[] work)

@@ -9,9 +9,9 @@ InvoiceWork.Call((IRecipientDirectory directory) => directory.LookupAsync(issue.
     Retry.Once, with: issue, then: OnLookup, gaveUp: OnLookupFailed);
 ```
 
-`gaveUp:` takes the state, the value passed in `with:`, and the context. Use it to decide what a bounded request means when its attempts are exhausted.
+`gaveUp:` takes the state, the value passed in `with:`, and the context. Add a `WorkGiveUpReason` parameter after the state when the decision needs to distinguish a rejected guard, an expired deadline and exhausted retries.
 
-The state can change while work is outstanding. Use `@while:` to check the current state before each attempt and `notAfter:` to set the last time the runtime can send it. If a check stops delivery, the runtime invokes the give-up continuation when one is supplied.
+The state can change while work is outstanding. Use `@while:` to check the current state before each attempt and `notAfter:` to set the last time the runtime can send it. A try at that time is allowed. If a check stops delivery, the runtime invokes the give-up continuation when one is supplied.
 
 Return `ctx.RetryLater()` by itself when the reply asks for the same request again. The original work keeps its ID and policy. Return a decision with `Then(nextWork)` when the next call depends on the answer.
 

@@ -89,6 +89,47 @@ public sealed class WorkContractSpecs
     }
 
     [Theory]
+    [InlineData("ctx.Schedule(\"retry\", TimeSpan.Zero, new CardPayment())", "CS1503")]
+    [InlineData("ctx.Reply(new AskIntent(), new Declined())", "CS1503|CS0411")]
+    [InlineData("ctx.Schedule(\"retry\", TimeSpan.Zero, new IntentCommand())", null)]
+    [InlineData("ctx.Reply(new AskIntent(), new Confirmed())", null)]
+    [InlineData("ctx.Then(Confirm(new CardPayment(), new Asked(\"payment\", 1, ctx.UtcNow)))", null)]
+    public void Short_decisions_preserve_the_command_and_reply_types(string expression, string? error)
+    {
+        var source = Caller.Replace("public static class PaymentIntent", """
+            public sealed class AskIntent : IReplies<IntentCommand, Confirmed>
+            {
+                public IntentCommand ToCommand() => new();
+            }
+
+            public static class PaymentIntent
+            """, StringComparison.Ordinal).Replace("private static readonly BoundedRetry", $$"""
+            public static IntentDecision Decide(IntentContext ctx) => {{expression}};
+
+            private static readonly BoundedRetry
+            """, StringComparison.Ordinal);
+        var (compilation, _) = Compile(source);
+        if (error is null)
+            Assert.Empty(Problems(compilation));
+        else
+            Assert.Contains(Assert.Single(Problems(compilation)).Id, error.Split('|'));
+    }
+
+    [Theory]
+    [InlineData("WorkGiveUpReason", true)]
+    [InlineData("string", false)]
+    public void Give_up_can_take_a_typed_reason(string reasonType, bool valid)
+    {
+        var source = Caller.Replace("OnConfirmGaveUp(IntentState state, Asked asked",
+            $"OnConfirmGaveUp(IntentState state, {reasonType} reason, Asked asked", StringComparison.Ordinal);
+        var (compilation, _) = Compile(source);
+        if (valid)
+            Assert.Empty(Problems(compilation));
+        else
+            Assert.Contains(Problems(compilation), diagnostic => diagnostic.Id is "CS0123" or "CS1503");
+    }
+
+    [Theory]
     [InlineData("Asked asked, IntentContext ctx) =>\n        answer switch", "string asked, IntentContext ctx) =>\n        answer switch", "CS1503|CS0123")]
     [InlineData("union ConfirmAnswer(Confirmed, Declined)", "union ConfirmAnswer(Confirmed, Declined, Pending)", "CS8509")]
     [InlineData("then: OnConfirmed, gaveUp: OnConfirmGaveUp", "then: OnConfirmed", "CS1503|CS7036|CS1929")]

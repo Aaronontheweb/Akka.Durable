@@ -2,7 +2,21 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Use the `Aaron.Akka.Durable.TestKit` package. A scenario starts with events, applies them to the initial state and decides one command.
+## Test with your own framework
+
+The core package lets a test read work and feed an outcome into a continuation. Pass the entity's current state and a decision context, just as the runtime does.
+
+```csharp
+var work = decision.WorkItems().Single();
+var call = (StoredCall)work.Inspect();
+var next = work.Answer(currentState, ctx, (LookupReply)new Known());
+```
+
+The stored work shape exposes arguments, targets, context and retry settings. Use `work.GiveUp(currentState, ctx, reason)` for a give-up. A handled decision's `RetryRequested` property tells you whether the continuation asked for another try.
+
+## Use the xUnit helpers
+
+The `Aaron.Akka.Durable.TestKit` package builds on the same core API. A scenario starts with events, applies them to the initial state and decides one command.
 
 ```csharp
 var scenario = DeciderScenario.For(Invoice.Definition);
@@ -22,6 +36,6 @@ scenario.Given(new VerificationStarted(request))
     .ThenReplied(request, new InvoiceAccepted(new EntityId("test-entity")));
 ```
 
-Use `WhenWorkGaveUp(work)` to test the give-up path. If the continuation asks for another attempt, check the outcome's `RetryRequested` property.
+Use `WhenWorkGaveUp(work, reason)` to test a give-up path. If the continuation asks for another attempt, check the outcome's `RetryRequested` property.
 
 Use `DurableEntityTestKit` to test the runtime. Register the services the work calls in `ConfigureTestServices`. It hosts entities with a test journal and in-memory reminders. Override `VerifyMessageSerialization` to check serialization of sent messages. Use a real serializing journal to check that pending work survives a restart. See [Versioning entities](entity-versioning.md) for a test that reads a journal written by an older build.

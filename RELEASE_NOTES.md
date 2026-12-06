@@ -1,3 +1,18 @@
+#### 0.2.0-alpha.2 December 5th 2026 ####
+
+**Entity work follow-ups from the first application port.** Calls carry common scalar values directly. Pinned methods can move. Pure decision tests can read work and drive its continuations with the core package.
+
+* **Call values.** Common scalar arguments and `with:` values use the framework serializer. Bind custom values in an application serializer. A missing binding refuses the decision before the write.
+* **Method pins.** The host checks for duplicate pins at startup. The pin resolves a stored method by name, and the runtime checks the signature before dispatch.
+* **Give-up and deadlines.** A bounded continuation can take a `WorkGiveUpReason`. A try exactly at `notAfter` is allowed.
+* **Short decisions.** Start with `ctx.Then`, `ctx.Schedule` or `ctx.Reply` when the decision has no events to write.
+* **Pure tests.** Use `WorkItems`, `Inspect`, `Answer` and `GiveUp` from the core package. The TestKit uses the same API.
+* **Fix: retry wake failures.** The entity reports a refused retry reminder and passivates. The earlier stored wake can then bring the entity back and resume the work.
+
+**What you change from 0.2.0-alpha.1.** Remove any extra tick added to a call deadline. Give operation and continuation pins distinct names. For trimmed builds, use `WithDurableMethodContainer(typeof(YourType))` to preserve methods that cold recovery needs and your build would otherwise remove. Reset alpha.1 data that contains stored work before running alpha.2. Alpha.2 uses new stored-work manifests.
+
+See [Migrate to 0.2](docs/migrating-to-0.2.md) for changes from 0.1.0-alpha.11.
+
 #### 0.2.0-alpha.1 December 5th 2026 ####
 
 **Typed work and continuations for entities.** A decision can record a call with its events. The result reaches a named static continuation with the current state and the context carried by the request.

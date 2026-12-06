@@ -15,17 +15,18 @@ internal static class WorkRuntime
     private static readonly ConcurrentDictionary<StoredMethod, MethodInfo> Operations = new();
     private static readonly ConcurrentDictionary<StoredMethod, MethodInfo> Continuations = new();
 
-    internal static IStoredWork Store(WorkItem item, DateTimeOffset now, ImmutableDictionary<string, string>? headers)
+    internal static IStoredWork Store(WorkItem item, DateTimeOffset now, ImmutableDictionary<string, string>? headers,
+        WorkMethodIndex? index = null, bool remember = true)
     {
         var continuation = item.Continuations;
         var options = new StoredWorkOptions(now, item.Policy.First, item.Policy.Max, item.Policy.Attempts ?? 0,
-            continuation.Context, RememberContinuation(continuation.Then),
-            RememberContinuation(continuation.GaveUp), RememberContinuation(continuation.Guard),
-            continuation.NotAfter, item.Description, headers, continuation.HasAnswer);
+            continuation.Context, RememberContinuation(continuation.Then, index, remember),
+            RememberContinuation(continuation.GaveUp, index, remember), RememberContinuation(continuation.Guard, index, remember),
+            continuation.NotAfter, item.Description, headers, continuation.HasAnswer, continuation.GiveUpHasReason);
 
         return item.Request switch
         {
-            CallRequest request => new StoredCall(RememberOperation(request.Call),
+            CallRequest request => new StoredCall(RememberOperation(request.Call, index, remember),
                 [.. request.Call.Arguments.Select(ToStoredArgument)], options),
             AskRequest request => new StoredAsk(request.Type.Value, request.Id.Value, request.Command,
                 request.ReplyType.ToString(), options),
@@ -43,27 +44,44 @@ internal static class WorkRuntime
         _ => throw new InvalidOperationException("Unknown service argument kind."),
     };
 
-    public static StoredMethod RememberOperation(ServiceCall call)
+    private static StoredMethod RememberOperation(ServiceCall call, WorkMethodIndex? index, bool remember)
     {
-        var reference = Reference(call.ServiceType, call.Method, call.Operation);
-        Remember(Operations, reference, call.Method);
+        var pinned = call.Method.IsDefined(typeof(DurableOperationAttribute), inherit: false);
+        var reference = Reference(call.ServiceType, call.Method, call.Operation, pinned);
+        if (pinned)
+            index?.Verify(reference, call.Method, call.ServiceType);
+        else if (remember)
+            Remember(Operations, reference, call.Method);
         return reference;
     }
 
-    public static StoredMethod? RememberContinuation(MethodInfo? method)
+    private static StoredMethod? RememberContinuation(MethodInfo? method, WorkMethodIndex? index, bool remember)
     {
         if (method is null)
             return null;
-        var reference = Reference(method.DeclaringType!, method, WorkNames.Continuation(method));
-        Remember(Continuations, reference, method);
+        var pinned = method.IsDefined(typeof(DurableContinuationAttribute), inherit: false);
+        var reference = Reference(method.DeclaringType!, method, WorkNames.Continuation(method), pinned);
+        if (pinned)
+            index?.Verify(reference, method, service: null);
+        else if (remember)
+            Remember(Continuations, reference, method);
         return reference;
     }
 
-    public static MethodInfo Operation(StoredMethod reference) =>
-        Operations.GetOrAdd(reference, r => Find(r, operation: true));
+    public static (MethodInfo Method, Type Service) Operation(StoredMethod reference, WorkMethodIndex index)
+    {
+        if (reference.IsPinned)
+        {
+            var entry = index.Resolve(reference, operation: true);
+            return (entry.Method, entry.Service!);
+        }
+        return (Operations.GetOrAdd(reference, r => Find(r, operation: true)), ResolveType(reference));
+    }
 
-    public static MethodInfo? Continuation(StoredMethod? reference) =>
-        reference is null ? null : Continuations.GetOrAdd(reference, r => Find(r, operation: false));
+    public static MethodInfo? Continuation(StoredMethod? reference, WorkMethodIndex index) =>
+        reference is null ? null : reference.IsPinned
+            ? index.Resolve(reference, operation: false).Method
+            : Continuations.GetOrAdd(reference, r => Find(r, operation: false));
 
     public static object? Invoke(MethodInfo method, object? target, object?[] arguments)
     {
@@ -88,11 +106,10 @@ internal static class WorkRuntime
         return (Decision<TCommand, TEvent>)Invoke(method, null, arguments)!;
     }
 
-    public static async Task<object?> Call(StoredCall call, IServiceProvider services, WorkDelivery delivery,
+    public static async Task<object?> Call(StoredCall call, WorkMethodIndex index, IServiceProvider services, WorkDelivery delivery,
         CancellationToken cancellationToken)
     {
-        var method = Operation(call.Method);
-        var serviceType = ResolveType(call.Method);
+        var (method, serviceType) = Operation(call.Method, index);
         var service = services.GetRequiredService(serviceType);
         var arguments = call.Arguments.Select<StoredArgument, object?>(argument => argument.Kind switch
         {
@@ -118,11 +135,23 @@ internal static class WorkRuntime
     private static object? TaskResult(MethodInfo method, Task task) =>
         method.ReturnType.GetProperty("Result")!.GetValue(task);
 
-    private static StoredMethod Reference(Type type, MethodInfo method, string name) =>
-        new(name, type.FullName!, type.Assembly.GetName().Name!, Signature(method));
+    private static StoredMethod Reference(Type type, MethodInfo method, string name, bool pinned) =>
+        new(name, pinned ? null : type.FullName, pinned ? null : type.Assembly.GetName().Name, Signature(method, pinned));
 
-    private static string Signature(MethodInfo method) =>
-        $"{method.ReturnType}({string.Join(",", method.GetParameters().Select(parameter => parameter.ParameterType))})";
+    internal static string Signature(MethodInfo method, bool pinned) =>
+        $"{TypeName(method.ReturnType, pinned)}({string.Join(",", method.GetParameters().Select(parameter => TypeName(parameter.ParameterType, pinned)))})";
+
+    private static string TypeName(Type type, bool pinned)
+    {
+        if (!pinned) return type.ToString();
+        if (type.IsArray)
+            return $"{TypeName(type.GetElementType()!, pinned)}[{(type.IsSZArray ? "" : type.GetArrayRank() == 1 ? "*" : new string(',', type.GetArrayRank() - 1))}]";
+        var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+        var name = $"{definition.FullName}@{definition.Assembly.GetName().Name}";
+        return type.IsConstructedGenericType
+            ? $"{name}<{string.Join(",", type.GenericTypeArguments.Select(argument => TypeName(argument, pinned)))}>"
+            : name;
+    }
 
     private static void Remember(ConcurrentDictionary<StoredMethod, MethodInfo> methods, StoredMethod reference, MethodInfo method)
     {
@@ -140,7 +169,10 @@ internal static class WorkRuntime
         var flags = operation ? BindingFlags.Instance | BindingFlags.Public
             : BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         var matches = type.GetMethods(flags)
-            .Where(method => !method.IsGenericMethod && Signature(method) == reference.Signature)
+            .Where(method => !method.IsGenericMethod && Signature(method, pinned: false) == reference.Signature)
+            .Where(method => operation
+                ? !method.IsDefined(typeof(DurableOperationAttribute), inherit: false)
+                : !method.IsDefined(typeof(DurableContinuationAttribute), inherit: false))
             .Where(method => (operation ? WorkNames.Operation(type, method) : WorkNames.Continuation(method)) == reference.Name)
             .Take(2).ToArray();
         if (matches.Length == 1)
@@ -154,7 +186,7 @@ internal static class WorkRuntime
     internal static Type ResolveType(StoredMethod reference) =>
         AppDomain.CurrentDomain.GetAssemblies()
             .FirstOrDefault(assembly => assembly.GetName().Name == reference.Assembly)
-            ?.GetType(reference.DeclaringType) ?? throw Missing(reference, "cannot be found");
+            ?.GetType(reference.DeclaringType!) ?? throw Missing(reference, "cannot be found");
 
     private static InvalidOperationException Missing(StoredMethod reference, string problem) =>
         new($"Stored durable method '{reference.Name}' ({reference.DeclaringType}, {reference.Assembly}) {problem}. " +

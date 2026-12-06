@@ -3,6 +3,7 @@ using Akka.Actor;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Fixtures.Campaigns;
 using Akka.Serialization;
+using Akka.Serialization.V2;
 using Xunit;
 
 namespace Akka.Durable.Tests;
@@ -13,6 +14,7 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
         BootstrapSetup.Create().And(SerializationSetup.Create(system =>
             [DurableEntitySerializer.CreateSerializerDetails(system),
              CounterSerializer.CreateSerializerDetails(system),
+             WorkValueSerializer.CreateSerializerDetails(system),
              CampaignSerializer.CreateSerializerDetails(system)])));
 
     private static readonly ImmutableDictionary<string, string> Headers =
@@ -41,7 +43,7 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
         var request = new IncrementViaService(3, true);
         var call = Assert.IsType<StoredCall>(WorkRuntime.Store(Counter.Compute(request), DateTimeOffset.UnixEpoch,
             headers ? Headers : null));
-        var read = RoundTrip(call, "durable-stored-call-v1");
+        var read = RoundTrip(call, "durable-stored-call-v2");
 
         Assert.Equal(call.Arguments.ToArray(), read.Arguments.ToArray());
         Assert.Equal(call.Options.Then, read.Options.Then);
@@ -61,6 +63,42 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
     }
 
     [Fact]
+    public void Scalar_arguments_and_context_round_trip_with_their_exact_types()
+    {
+        object?[] values =
+        [
+            null, false, byte.MaxValue, sbyte.MinValue, short.MinValue, ushort.MaxValue, int.MinValue, uint.MaxValue,
+            long.MinValue, ulong.MaxValue, 1.25f, -1.25d, 123.456m, 'Ω', "test",
+            Guid.Parse("747fe18a-c533-42e1-a1eb-a8fb0ba3927f"), DateTime.UnixEpoch.AddTicks(7),
+            DateTimeOffset.UnixEpoch.ToOffset(TimeSpan.FromHours(5)).AddTicks(7), TimeSpan.FromTicks(-7),
+        ];
+
+        foreach (var value in values)
+        {
+            var arg = new StoredArgument((int)StoredArgumentKind.Value, value);
+            var opts = new StoredWorkOptions(DateTimeOffset.UnixEpoch, default, default, 1, value, GiveUpHasReason: true);
+            var readArg = RoundTrip(arg, "durable-work-argument-v2");
+            var readOpts = RoundTrip(opts, "durable-work-options-v3");
+            Assert.Equal(value?.GetType(), readArg.Value?.GetType());
+            Assert.Equal(value?.GetType(), readOpts.Context?.GetType());
+            Assert.Equal(value, readArg.Value);
+            Assert.Equal(value, readOpts.Context);
+            Assert.True(readOpts.GiveUpHasReason);
+        }
+    }
+
+    [Fact]
+    public void A_plain_application_value_can_use_an_existing_serializer_binding()
+    {
+        var value = new ReceiptId("r-42");
+        var arg = new StoredArgument((int)StoredArgumentKind.Value, value);
+        var options = new StoredWorkOptions(DateTimeOffset.UnixEpoch, default, default, 1, value);
+
+        Assert.Equal(value, RoundTrip(arg, "durable-work-argument-v2").Value);
+        Assert.Equal(value, RoundTrip(options, "durable-work-options-v3").Context);
+    }
+
+    [Fact]
     public void Ask_signal_start_and_work_bookkeeping_have_their_own_manifests()
     {
         var entity = new EntityId("c-1");
@@ -69,9 +107,9 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
         var signal = Assert.IsType<StoredSignal>(WorkRuntime.Store(Campaign.Definition.Of(workflow).Signal(new Paid()), DateTimeOffset.UnixEpoch, Headers));
         var start = Assert.IsType<StoredStart>(WorkRuntime.Store(Campaign.Definition.Start(workflow,
             Billing.InputOf(entity, DateTimeOffset.UnixEpoch)), DateTimeOffset.UnixEpoch, Headers));
-        Assert.Equal(ask.Command, RoundTrip(ask, "durable-stored-ask-v1").Command);
-        Assert.Equal(signal.Signal, RoundTrip(signal, "durable-stored-signal-v1").Signal);
-        Assert.Equal(start.Input, RoundTrip(start, "durable-stored-start-v1").Input);
+        Assert.Equal(ask.Command, RoundTrip(ask, "durable-stored-ask-v2").Command);
+        Assert.Equal(signal.Signal, RoundTrip(signal, "durable-stored-signal-v2").Signal);
+        Assert.Equal(start.Input, RoundTrip(start, "durable-stored-start-v2").Input);
         RoundTrip(new WorkAttemptStarted(2, 3, DateTimeOffset.UnixEpoch), "durable-work-attempt-v1");
         RoundTrip(new WorkSettled(2, (int)WorkStage.GaveUp), "durable-work-settled-v1");
     }
@@ -102,4 +140,16 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
             _system.Serialization.Deserialize([0x80], 22560, manifest));
         Assert.Contains($"Unknown generated serializer manifest [{manifest}]", error.Message);
     }
+}
+
+[AkkaSerializable(Manifest = "test-receipt-id-v1")]
+internal sealed record ReceiptId([property: AkkaField(0)] string Value);
+
+internal interface IWorkValueTestProtocol;
+
+[AkkaSerializer<IWorkValueTestProtocol>("work-value-test", 22561)]
+[AkkaSerializerIncludes<ReceiptId>]
+internal sealed partial class WorkValueSerializer : AkkaSerializer
+{
+    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
 }

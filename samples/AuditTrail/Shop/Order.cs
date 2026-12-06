@@ -70,10 +70,10 @@ public static class Order
                     Retry.Once, then: OnReserved, gaveUp: OnReservationGaveUp))
                 .Schedule("expire", expireAfter, new Expire())
                 .Reply(c, new OrderReply("placed")),
-            PlaceOrder c => ctx.None().Reply(c, new OrderReply(state.Status)),
+            PlaceOrder c => ctx.Reply(c, new OrderReply(state.Status)),
 
             PayOrder c when state.Status == "placed" => ctx.Persist(new OrderPaid()).Reply(c, new OrderReply("paid")),
-            PayOrder c => ctx.None().Reply(c, new OrderReply(state.Status)),
+            PayOrder c => ctx.Reply(c, new OrderReply(state.Status)),
 
             // The timer fired. Only an unpaid order expires.
             Expire when state.Status == "placed" => ctx.Persist(new OrderExpired()),

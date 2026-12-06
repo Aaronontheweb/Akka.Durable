@@ -53,6 +53,14 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
 
     public static Work<TState, TCommand, TEvent> Call<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService, TResult, TWith>(
+        Expression<Func<TService, Task<TResult>>> call, BoundedRetry policy, TWith with,
+        Func<TState, TResult, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then,
+        Func<TState, WorkGiveUpReason, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp,
+        Func<TState, TWith, bool>? @while = null, DateTimeOffset? notAfter = null) =>
+        CreateCall(typeof(TService), call, policy, with, then, RequireGiveUp(gaveUp), @while, notAfter, giveUpHasReason: true);
+
+    public static Work<TState, TCommand, TEvent> Call<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService, TResult, TWith>(
         Expression<Func<TService, Task<TResult>>> call, UnboundedRetry policy, TWith with,
         Func<TState, TResult, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then,
         Func<TState, TWith, bool>? @while = null, DateTimeOffset? notAfter = null) =>
@@ -71,6 +79,14 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
         Func<TState, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp,
         Func<TState, bool>? @while = null, DateTimeOffset? notAfter = null) =>
         CreateCall(typeof(TService), call, policy, null, then, RequireGiveUp(gaveUp), @while, notAfter);
+
+    public static Work<TState, TCommand, TEvent> Call<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService, TResult>(
+        Expression<Func<TService, Task<TResult>>> call, BoundedRetry policy,
+        Func<TState, TResult, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then,
+        Func<TState, WorkGiveUpReason, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp,
+        Func<TState, bool>? @while = null, DateTimeOffset? notAfter = null) =>
+        CreateCall(typeof(TService), call, policy, null, then, RequireGiveUp(gaveUp), @while, notAfter, giveUpHasReason: true);
 
     public static Work<TState, TCommand, TEvent> Call<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService, TResult>(
@@ -94,12 +110,28 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
         CreateCall(typeof(TService), call, policy, null, then, RequireGiveUp(gaveUp), @while, notAfter, hasAnswer: false);
 
     public static Work<TState, TCommand, TEvent> Call<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService>(
+        Expression<Func<TService, Task>> call, BoundedRetry policy,
+        Func<TState, WorkGiveUpReason, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp,
+        Func<TState, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>>? then = null,
+        Func<TState, bool>? @while = null, DateTimeOffset? notAfter = null) =>
+        CreateCall(typeof(TService), call, policy, null, then, RequireGiveUp(gaveUp), @while, notAfter, hasAnswer: false, giveUpHasReason: true);
+
+    public static Work<TState, TCommand, TEvent> Call<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService, TWith>(
         Expression<Func<TService, Task>> call, BoundedRetry policy, TWith with,
         Func<TState, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp,
         Func<TState, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>>? then = null,
         Func<TState, TWith, bool>? @while = null, DateTimeOffset? notAfter = null) =>
         CreateCall(typeof(TService), call, policy, with, then, RequireGiveUp(gaveUp), @while, notAfter, hasAnswer: false);
+
+    public static Work<TState, TCommand, TEvent> Call<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService, TWith>(
+        Expression<Func<TService, Task>> call, BoundedRetry policy, TWith with,
+        Func<TState, WorkGiveUpReason, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp,
+        Func<TState, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>>? then = null,
+        Func<TState, TWith, bool>? @while = null, DateTimeOffset? notAfter = null) =>
+        CreateCall(typeof(TService), call, policy, with, then, RequireGiveUp(gaveUp), @while, notAfter, hasAnswer: false, giveUpHasReason: true);
 
     public static Work<TState, TCommand, TEvent> Call<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService, TWith>(
@@ -123,6 +155,15 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
         new(target.Request(command), policy ?? throw new ArgumentNullException(nameof(policy)),
             Bind(with, then, RequireGiveUp(gaveUp), @while, notAfter, hasAnswer: true));
 
+    public static Work<TState, TCommand, TEvent> Ask<TTarget, TReply, TWith>(EntityTarget<TTarget> target,
+        IReplies<TTarget, TReply> command, BoundedRetry policy, TWith with,
+        Func<TState, TReply, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then,
+        Func<TState, WorkGiveUpReason, TWith, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp,
+        Func<TState, TWith, bool>? @while = null, DateTimeOffset? notAfter = null)
+        where TReply : notnull =>
+        new(target.Request(command), policy ?? throw new ArgumentNullException(nameof(policy)),
+            Bind(with, then, RequireGiveUp(gaveUp), @while, notAfter, hasAnswer: true, giveUpHasReason: true));
+
     public static Work<TState, TCommand, TEvent> Ask<TTarget, TReply>(EntityTarget<TTarget> target,
         IReplies<TTarget, TReply> command, BoundedRetry policy,
         Func<TState, TReply, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then,
@@ -131,21 +172,29 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
         new(target.Request(command), policy ?? throw new ArgumentNullException(nameof(policy)),
             Bind(null, then, RequireGiveUp(gaveUp), null, null, hasAnswer: true));
 
+    public static Work<TState, TCommand, TEvent> Ask<TTarget, TReply>(EntityTarget<TTarget> target,
+        IReplies<TTarget, TReply> command, BoundedRetry policy,
+        Func<TState, TReply, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then,
+        Func<TState, WorkGiveUpReason, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> gaveUp)
+        where TReply : notnull =>
+        new(target.Request(command), policy ?? throw new ArgumentNullException(nameof(policy)),
+            Bind(null, then, RequireGiveUp(gaveUp), null, null, hasAnswer: true, giveUpHasReason: true));
+
     private static Work<TState, TCommand, TEvent> CreateCall(
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type service,
         LambdaExpression call, RetryPolicy policy, object? context, Delegate? then, Delegate? gaveUp,
-        Delegate? guard, DateTimeOffset? notAfter, bool hasAnswer = true) =>
+        Delegate? guard, DateTimeOffset? notAfter, bool hasAnswer = true, bool giveUpHasReason = false) =>
         new(new CallRequest(ServiceCall.Capture(service, call)), policy ?? throw new ArgumentNullException(nameof(policy)),
-            Bind(context, then, gaveUp, guard, notAfter, hasAnswer));
+            Bind(context, then, gaveUp, guard, notAfter, hasAnswer, giveUpHasReason));
 
     private static Continuations Bind(object? context, Delegate? then, Delegate? gaveUp, Delegate? guard,
-        DateTimeOffset? notAfter, bool hasAnswer)
+        DateTimeOffset? notAfter, bool hasAnswer, bool giveUpHasReason = false)
     {
         WorkNames.RequireNamedStatic(then, nameof(then));
         WorkNames.RequireNamedStatic(gaveUp, nameof(gaveUp));
         WorkNames.RequireNamedStatic(guard, "while");
         return new Continuations(typeof(TState), typeof(TCommand), typeof(TEvent), context,
-            then?.Method, gaveUp?.Method, guard?.Method, notAfter, hasAnswer);
+            then?.Method, gaveUp?.Method, guard?.Method, notAfter, hasAnswer, giveUpHasReason);
     }
 
     private static Delegate RequireGiveUp(Delegate gaveUp) =>
@@ -198,4 +247,4 @@ internal sealed record TargetWork(WorkRequest Target, RetryPolicy RetryPolicy) :
 }
 
 internal readonly record struct Continuations(Type? StateType, Type? CommandType, Type? EventType,
-    object? Context, MethodInfo? Then, MethodInfo? GaveUp, MethodInfo? Guard, DateTimeOffset? NotAfter, bool HasAnswer);
+    object? Context, MethodInfo? Then, MethodInfo? GaveUp, MethodInfo? Guard, DateTimeOffset? NotAfter, bool HasAnswer, bool GiveUpHasReason);
