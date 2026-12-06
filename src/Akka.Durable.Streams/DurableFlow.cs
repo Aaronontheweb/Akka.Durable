@@ -33,7 +33,7 @@ public static class DurableFlow
         Func<TIn, (WorkflowId Id, TInput Input)> plan,
         int parallelism,
         TimeSpan timeout)
-        where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflows);
         ArgumentNullException.ThrowIfNull(plan);
@@ -91,7 +91,7 @@ public static class DurableFlow
         Func<TIn, (WorkflowId Id, TSignal Signal, string SignalId)> plan,
         int parallelism,
         TimeSpan timeout)
-        where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflows);
         ArgumentNullException.ThrowIfNull(plan);
@@ -155,7 +155,7 @@ public static class DurableFlow
         Func<TIn, WorkflowRunStatus<TOutcome>, bool> until,
         int parallelism,
         TimeSpan timeout)
-        where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflows);
         ArgumentNullException.ThrowIfNull(idOf);

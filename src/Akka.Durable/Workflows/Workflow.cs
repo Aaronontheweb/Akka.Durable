@@ -6,16 +6,26 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Akka.Durable;
 
-/// <summary>A workflow replays its input and recorded answers from the beginning of Run.</summary>
-public abstract class Workflow<TInput, TSignal, TOutcome>
+/// <summary>A C# workflow replays its input and recorded answers from the beginning of Run.</summary>
+public abstract class Workflow<TInput, TSignal, TOutcome> : WorkflowBase<TInput, TSignal, TOutcome>
     where TInput : notnull where TSignal : IUnion where TOutcome : notnull
 {
-    protected abstract Durable<TOutcome> Run(TInput input, WorkflowContext<TSignal> ctx);
-
     /// <summary>Declares the address used to host and reference this workflow type.</summary>
     protected static WorkflowType<TInput, TSignal, TOutcome> Define<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TWorkflow>(string? name = null)
         where TWorkflow : Workflow<TInput, TSignal, TOutcome> =>
+        DefineWorkflow<TWorkflow>(name);
+}
+
+/// <summary>Shared execution contract for workflow authoring APIs.</summary>
+public abstract class WorkflowBase<TInput, TSignal, TOutcome>
+    where TInput : notnull where TSignal : notnull where TOutcome : notnull
+{
+    protected abstract Durable<TOutcome> Run(TInput input, WorkflowContext<TSignal> ctx);
+
+    internal static WorkflowType<TInput, TSignal, TOutcome> DefineWorkflow<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TWorkflow>(string? name = null)
+        where TWorkflow : WorkflowBase<TInput, TSignal, TOutcome> =>
         new(new WorkflowTypeName(name ?? typeof(TWorkflow).FullName!),
             static services => ActivatorUtilities.CreateInstance<TWorkflow>(services), WorkflowHosting.Shard<TWorkflow>);
 
@@ -25,9 +35,9 @@ public abstract class Workflow<TInput, TSignal, TOutcome>
 
 /// <summary>A typed workflow address. The name is part of the run's persistence ID.</summary>
 public sealed class WorkflowType<TInput, TSignal, TOutcome>
-    where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+    where TInput : notnull where TSignal : notnull where TOutcome : notnull
 {
-    internal WorkflowType(WorkflowTypeName name, Func<IServiceProvider, Workflow<TInput, TSignal, TOutcome>> activate,
+    internal WorkflowType(WorkflowTypeName name, Func<IServiceProvider, WorkflowBase<TInput, TSignal, TOutcome>> activate,
         HostWorkflowShard shard)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name.Value);
@@ -35,7 +45,7 @@ public sealed class WorkflowType<TInput, TSignal, TOutcome>
     }
 
     public WorkflowTypeName Name { get; }
-    internal Func<IServiceProvider, Workflow<TInput, TSignal, TOutcome>> Activate { get; }
+    internal Func<IServiceProvider, WorkflowBase<TInput, TSignal, TOutcome>> Activate { get; }
     internal HostWorkflowShard Shard { get; }
 
     public WorkflowTarget<TSignal> Of(WorkflowId id) => new(Name, id);
@@ -77,7 +87,7 @@ public sealed record WorkflowCallFailure(string Error, DateTimeOffset At)
 }
 
 /// <summary>Replayed operations available to the workflow's Run method.</summary>
-public sealed partial class WorkflowContext<TSignal> where TSignal : IUnion
+public sealed partial class WorkflowContext<TSignal> where TSignal : notnull
 {
     internal WorkflowContext(WorkflowId id, WorkflowTypeName type, string persistenceId, WorkflowReplay replay) =>
         (Id, Type, _persistenceId, Replay) = (id, type, persistenceId, replay);
@@ -92,6 +102,9 @@ public sealed partial class WorkflowContext<TSignal> where TSignal : IUnion
 
     /// <summary>The clock at this step. A replay uses the time already recorded here.</summary>
     public DateTimeOffset Now => Replay.Inline(new WorkflowStepKey("Now"), WorkflowAnswers.Value<DateTimeOffset>);
+
+    internal WorkflowAwait<DateTimeOffset> ReadTime() =>
+        Replay.Await(new WorkflowStepKey("Now"), WorkflowAnswers.Value<DateTimeOffset>);
 
     /// <summary>Consumes the next signal from the inbox.</summary>
     public WorkflowAwait<TSignal> Wait() => Replay.Await(new WorkflowStepKey("Wait"), WorkflowAnswers.Signal<TSignal>);
@@ -154,7 +167,7 @@ public sealed class WorkflowCall<TResult>
         var stored = WorkRuntime.DescribeCall(_call, _policy, _hasAnswer, _description);
         var key = new WorkflowStepKey("Call", WorkflowIdentity.TypeName(_call.ServiceType),
             $"{stored.Operation} {WorkRuntime.Signature(_call.Method, pinned: true)}", _expression);
-        return _replay.Await(key, Read, new WorkflowCallRequest(_call, stored), _description);
+        return _replay.Await(key, Read, new WorkflowCallRequest(_call, stored, _hasAnswer ? typeof(TResult) : null), _description);
     }
 
     private TResult Read(StoredWorkflowStep step)
@@ -191,7 +204,7 @@ internal static class WorkflowIdentity
 }
 
 internal sealed record WorkflowWait(DateTimeOffset Until, ChildAddress? Child = null);
-internal sealed record WorkflowCallRequest(ServiceCall Call, StoredCall Stored);
+internal sealed record WorkflowCallRequest(ServiceCall Call, StoredCall Stored, Type? AnswerType);
 
 internal static class WorkflowAnswers
 {

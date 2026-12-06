@@ -21,7 +21,14 @@ public static class WorkflowHosting
     public static AkkaConfigurationBuilder WithDurableWorkflow<TInput, TSignal, TOutcome>(
         this AkkaConfigurationBuilder builder, WorkflowType<TInput, TSignal, TOutcome> workflow,
         ShardedHosting? sharding = null, EntityOptions? options = null)
-        where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
+        Host(builder, workflow, sharding, options, static signal => typeof(IUnion).IsAssignableFrom(signal));
+
+    internal static AkkaConfigurationBuilder Host<TInput, TSignal, TOutcome>(
+        AkkaConfigurationBuilder builder, WorkflowType<TInput, TSignal, TOutcome> workflow,
+        ShardedHosting? sharding, EntityOptions? options, Func<Type, bool> isSignalUnion,
+        Func<Type, bool>? requiresCallPayloadBinding = null)
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflow);
         var name = new EntityTypeName(workflow.Name.Value);
@@ -37,13 +44,17 @@ public static class WorkflowHosting
 
         builder.WithActors((system, _) =>
         {
+            if (!isSignalUnion(typeof(TSignal)))
+                throw new InvalidOperationException($"Workflow [{name.Value}] needs a closed signal union. " +
+                    $"[{typeof(TSignal)}] is not a supported union for this host.");
             var types = new[] { typeof(TInput), typeof(TSignal), typeof(TOutcome) };
             DurableEntityHostingExtensions.EnsureSerializable(system, "Workflow", name,
                 types.Where(type => !WorkValues.IsScalar(type)).ToArray());
         });
 
         Props ForId(string id, IServiceProvider services) =>
-            Props.Create(() => new WorkflowRunActor<TInput, TSignal, TOutcome>(new WorkflowId(id), workflow, settings, services));
+            Props.Create(() => new WorkflowRunActor<TInput, TSignal, TOutcome>(new WorkflowId(id), workflow, settings, services,
+                requiresCallPayloadBinding));
 
         void Register(ActorSystem system, IActorRef region, IServiceProvider services) =>
             WorkTargetRoute.Register(system, workflow: true, name.Value,
@@ -68,10 +79,10 @@ public static class WorkflowHosting
 
     private static void ValidateDependencies<TInput, TSignal, TOutcome>(
         WorkflowType<TInput, TSignal, TOutcome> workflow, IServiceProvider services, ILoggingAdapter log)
-        where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         var scope = services.CreateAsyncScope();
-        Workflow<TInput, TSignal, TOutcome>? instance = null;
+        WorkflowBase<TInput, TSignal, TOutcome>? instance = null;
         try
         {
             instance = workflow.Activate(scope.ServiceProvider);

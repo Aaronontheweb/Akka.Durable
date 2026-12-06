@@ -10,13 +10,14 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Akka.Durable;
 
 internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : ReceivePersistentActor, IWorkflowJournal
-    where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+    where TInput : notnull where TSignal : notnull where TOutcome : notnull
 {
     private readonly WorkflowId _id;
     private readonly WorkflowType<TInput, TSignal, TOutcome> _type;
     private readonly EntityOptions _options;
     private readonly IServiceProvider _services;
     private readonly ITimeProvider _time;
+    private readonly Func<Type, bool>? _requiresCallPayloadBinding;
     private readonly ILoggingAdapter _log = Context.GetLogger();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly HeaderPropagation _headers;
@@ -36,12 +37,13 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private bool _inFlight;
     private IReminderClient? _reminders;
     private AsyncServiceScope? _scope;
-    private Workflow<TInput, TSignal, TOutcome>? _workflow;
+    private WorkflowBase<TInput, TSignal, TOutcome>? _workflow;
 
     public WorkflowRunActor(WorkflowId id, WorkflowType<TInput, TSignal, TOutcome> type, EntityOptions options,
-        IServiceProvider services)
+        IServiceProvider services, Func<Type, bool>? requiresCallPayloadBinding = null)
     {
         (_id, _type, _options, _services) = (id, type, options, services);
+        _requiresCallPayloadBinding = requiresCallPayloadBinding;
         _headers = services.GetService<HeaderPropagation>() ?? HeaderPropagation.None;
         _observers = services.GetServices<IDurableObserver>().ToArray();
         _time = Context.System.Scheduler;
@@ -249,10 +251,17 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     {
         switch (operation.Request)
         {
-            case WorkflowCallRequest call when _services.GetRequiredService<IServiceProviderIsService>()
-                .IsService(call.Call.ServiceType) is false:
-                throw new InvalidOperationException($"Workflow call '{call.Stored.Operation}' needs service " +
-                    $"{call.Call.ServiceType}. Register it with dependency injection.");
+            case WorkflowCallRequest call:
+                if (!_services.GetRequiredService<IServiceProviderIsService>().IsService(call.Call.ServiceType))
+                    throw new InvalidOperationException($"Workflow call '{call.Stored.Operation}' needs service " +
+                        $"{call.Call.ServiceType}. Register it with dependency injection.");
+                if (_requiresCallPayloadBinding is not null)
+                {
+                    if (call.AnswerType is { } answerType) ValidateCallPayload(answerType);
+                    foreach (var argument in call.Stored.BusinessArguments)
+                        if (argument is not null) ValidateCallPayload(argument.GetType());
+                }
+                break;
             case AskRequest ask:
                 WorkTargetRoute.Get(Context.System, workflow: false, ask.Type.Value);
                 break;
@@ -260,6 +269,14 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 ValidateChild(child);
                 break;
         }
+    }
+
+    private void ValidateCallPayload(Type type)
+    {
+        if (_requiresCallPayloadBinding!(type)
+            && !DurableEntityHostingExtensions.HasOwnSerializer(Context.System.Serialization, type))
+            throw new InvalidOperationException($"Workflow {PersistenceId} cannot store call payload [{type}]. " +
+                "Register a serializer binding for this type.");
     }
 
     private void Wait(WorkflowOperation operation, Action<Exception?>? reply, RunWake? fired)

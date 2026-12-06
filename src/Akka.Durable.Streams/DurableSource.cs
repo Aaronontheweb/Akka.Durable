@@ -42,7 +42,7 @@ public static class DurableSource
     public static Source<StateSnapshot<WorkflowRunStatus<TOutcome>>, NotUsed> Watch<
         TInput, TSignal, TOutcome>(
         WorkflowRunRef<TInput, TSignal, TOutcome> workflow)
-        where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflow);
         return Source.From(() => workflow.WatchStatusAsync());

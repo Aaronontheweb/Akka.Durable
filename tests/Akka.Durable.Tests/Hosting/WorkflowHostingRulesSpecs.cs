@@ -81,6 +81,24 @@ public sealed class WorkflowHostingRulesSpecs
         await host.StopAsync(ct);
     }
 
+    public sealed class OpenSignal : WorkflowBase<string, string, string>
+    {
+        public static readonly WorkflowType<string, string, string> Definition = DefineWorkflow<OpenSignal>("open-signal");
+        protected override async Durable<string> Run(string input, WorkflowContext<string> ctx) => await ctx.Wait();
+    }
+
+    [Fact]
+    public async Task The_CSharp_host_rejects_an_implementation_without_a_closed_signal_union()
+    {
+        using var host = new HostBuilder().ConfigureServices(services =>
+            services.AddAkka("workflow-union-requirement", builder => builder.WithDurableWorkflow(OpenSignal.Definition))).Build();
+        var ct = TestContext.Current.CancellationToken;
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync(ct));
+        Assert.Contains("Workflow [open-signal] needs a closed signal union", error.ToString());
+        Assert.Contains(typeof(string).FullName!, error.ToString());
+        await host.StopAsync(ct);
+    }
+
     public sealed class Incompatible : Workflow<string, CrashSignal, int>
     {
         public static readonly WorkflowType<string, CrashSignal, int> Definition = Define<Incompatible>("crash-child");

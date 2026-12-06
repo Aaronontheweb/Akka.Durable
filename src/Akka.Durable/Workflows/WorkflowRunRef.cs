@@ -13,7 +13,7 @@ public readonly union StartResult<TOutcome>(Started, AlreadyRunning, AlreadyFini
 
 /// <summary>A typed reference to one durable run.</summary>
 public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
-    where TInput : notnull where TSignal : IUnion where TOutcome : notnull
+    where TInput : notnull where TSignal : notnull where TOutcome : notnull
 {
     private readonly WorkTargetRoute _route;
     private readonly HeaderPropagation _headers;

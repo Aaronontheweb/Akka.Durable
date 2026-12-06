@@ -185,7 +185,7 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
     public static Work<TState, TCommand, TEvent> Start<TInput, TSignal, TOutcome>(
         WorkflowType<TInput, TSignal, TOutcome> workflow, WorkflowId id, TInput input,
         Func<TState, TOutcome, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then)
-        where TInput : notnull where TSignal : IUnion where TOutcome : notnull =>
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
         new(workflow.Request(id, input), Retry.Default,
             Bind(null, then ?? throw new ArgumentNullException(nameof(then)), null, null, null, hasAnswer: true));
 

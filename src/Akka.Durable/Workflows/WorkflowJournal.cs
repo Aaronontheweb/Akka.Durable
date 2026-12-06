@@ -128,7 +128,8 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
         return false;
     }
 
-    private sealed class WorkflowSuspended : Exception;
 }
+
+internal sealed class WorkflowSuspended : Exception;
 
 internal sealed record WorkflowOperation(int Step, WorkflowStepKey Key, object? Request, string? Description);

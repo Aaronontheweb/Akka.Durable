@@ -89,6 +89,16 @@ public readonly struct WorkflowAwait<T> : INotifyCompletion, IDurableAwaiter
     public bool IsCompleted { get; }
     public T GetResult() => IsCompleted ? _value : throw InvalidAwait();
 
+    internal T ReadForReplay()
+    {
+        if (IsCompleted) return _value;
+        (_suspend ?? throw InvalidAwait())();
+        throw new WorkflowSuspended();
+    }
+
+    internal WorkflowAwait<TResult> Map<TResult>(Func<T, TResult> project) =>
+        IsCompleted ? new(project(_value)) : new(_suspend ?? throw InvalidAwait());
+
     public void OnCompleted(Action continuation) => throw InvalidAwait();
     void IDurableAwaiter.Suspend() => (_suspend ?? throw InvalidAwait())();
 

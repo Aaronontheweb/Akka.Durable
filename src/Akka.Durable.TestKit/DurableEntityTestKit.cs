@@ -102,7 +102,7 @@ public abstract class DurableEntityTestKit(
     /// <summary>A typed reference to a workflow run.</summary>
     protected WorkflowRunRef<TInput, TSignal, TOutcome> WorkflowRun<TInput, TSignal, TOutcome>(
         WorkflowType<TInput, TSignal, TOutcome> workflow, string workflowId)
-        where TInput : notnull where TSignal : System.Runtime.CompilerServices.IUnion where TOutcome : notnull =>
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
         workflow.Ref(Sys, new WorkflowId(workflowId));
 
     /// <summary>Reads pending work grouped by operation and continuation.</summary>

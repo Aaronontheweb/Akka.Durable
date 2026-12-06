@@ -10,13 +10,13 @@ public sealed record WorkflowChildOutcome<TOutcome>(TOutcome Outcome);
 /// <summary>The result of waiting for a child, an incoming signal or a deadline.</summary>
 public readonly union WorkflowChildWaitResult<TSignal, TOutcome>(WorkflowChildOutcome<TOutcome>, WorkflowSignal<TSignal>, WorkflowDeadline);
 
-public sealed partial class WorkflowContext<TSignal> where TSignal : IUnion
+public sealed partial class WorkflowContext<TSignal> where TSignal : notnull
 {
     /// <summary>Starts a child at this position. Replay uses the same child ID.</summary>
     public WorkflowHandle<TChildSignal, TOutcome> Start<TInput, TChildSignal, TOutcome>(
         WorkflowType<TInput, TChildSignal, TOutcome> workflow, TInput input,
         [CallerArgumentExpression(nameof(input))] string? expression = null)
-        where TInput : notnull where TChildSignal : IUnion where TOutcome : notnull
+        where TInput : notnull where TChildSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflow);
         ArgumentNullException.ThrowIfNull(input);
@@ -31,7 +31,7 @@ public sealed partial class WorkflowContext<TSignal> where TSignal : IUnion
 
     /// <summary>Waits for the first accepted child outcome, signal or deadline.</summary>
     public WorkflowAwait<WorkflowChildWaitResult<TSignal, TOutcome>> Wait<TChildSignal, TOutcome>(
-        WorkflowHandle<TChildSignal, TOutcome> child, DateTimeOffset until) where TChildSignal : IUnion
+        WorkflowHandle<TChildSignal, TOutcome> child, DateTimeOffset until) where TChildSignal : notnull
     {
         ArgumentNullException.ThrowIfNull(child);
         child.CheckOwner(Replay);
@@ -47,7 +47,7 @@ public sealed partial class WorkflowContext<TSignal> where TSignal : IUnion
 
     /// <summary>Waits for all listed children and returns their outcomes in handle order.</summary>
     public WorkflowAwait<ImmutableArray<TOutcome>> WhenAll<TChildSignal, TOutcome>(
-        params WorkflowHandle<TChildSignal, TOutcome>[] children) where TChildSignal : IUnion
+        params WorkflowHandle<TChildSignal, TOutcome>[] children) where TChildSignal : notnull
     {
         ArgumentNullException.ThrowIfNull(children);
         if (children.Length == 0) throw new ArgumentException("Supply at least one child handle.", nameof(children));
@@ -72,7 +72,7 @@ public sealed partial class WorkflowContext<TSignal> where TSignal : IUnion
 }
 
 /// <summary>A child started by this workflow. Await it to read the child's typed outcome.</summary>
-public sealed class WorkflowHandle<TSignal, TOutcome> where TSignal : IUnion
+public sealed class WorkflowHandle<TSignal, TOutcome> where TSignal : notnull
 {
     private readonly WorkflowReplay _replay;
     internal ChildAddress Address { get; }
