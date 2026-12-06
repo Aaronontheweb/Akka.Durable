@@ -1,3 +1,8 @@
+#### 0.2.0-alpha.4 December 6th 2026 ####
+
+* **Fix: workflow reminders.** A settled step removes its wake from Akka.Reminders. A child removes its outcome delivery wake after the parent acknowledges the outcome. If removal fails, a late wake leaves the settled step alone.
+* **Fix: waiting before a workflow starts.** `WaitForOutcome` waits through `NotStarted` until the run finishes, parks or the caller cancels.
+
 #### 0.2.0-alpha.3 December 5th 2026 ####
 
 **Durable await workflows.** Write a process as an `async Durable<TOutcome>` method. The journal keeps each step's answer and identity. A replay uses those answers and parks at the first incompatible step.

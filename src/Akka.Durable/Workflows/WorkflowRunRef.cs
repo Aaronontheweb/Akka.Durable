@@ -59,13 +59,14 @@ public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
         StateSubscription.WaitAsync(_system, _route.Actor, new EntityId(Id.Value), ReadSnapshot, until, cancellationToken,
             observeSameSequence: true);
 
-    /// <summary>Returns the outcome, or fails if the run has never started or is parked.</summary>
+    /// <summary>Waits for the outcome, including before the run starts. Fails if the run parks.</summary>
     public async Task<TOutcome> WaitForOutcome(CancellationToken cancellationToken)
     {
-        var snapshot = await WaitForStatusAsync(status => status.State != WorkflowRunState.Running, cancellationToken)
+        var snapshot = await WaitForStatusAsync(status => status.State is WorkflowRunState.Finished or WorkflowRunState.Parked,
+                cancellationToken)
             .ConfigureAwait(false);
         if (snapshot.State.State == WorkflowRunState.Finished) return snapshot.State.Outcome!;
-        throw new InvalidOperationException(snapshot.State.Error ?? $"Workflow run '{Id.Value}' has not started.");
+        throw new InvalidOperationException(snapshot.State.Error ?? $"Workflow run '{Id.Value}' is parked.");
     }
 
     /// <summary>Watches the run's live status, including the terminal snapshot when the run finishes.</summary>

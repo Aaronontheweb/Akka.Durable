@@ -61,6 +61,7 @@ public sealed class SwitchableReminderStorage : IConditionalReminderMutationStor
     private readonly ConcurrentDictionary<string, int> _deliveries = new();
     private volatile bool _failing;
     private int _failedWrites;
+    private int _failedRemovals;
 
     public bool Failing
     {
@@ -73,6 +74,9 @@ public sealed class SwitchableReminderStorage : IConditionalReminderMutationStor
 
     /// <summary>The writes refused while <see cref="Failing"/> was set.</summary>
     public int FailedWrites => Volatile.Read(ref _failedWrites);
+
+    public string? RefuseRemovalOf { get; set; }
+    public int FailedRemovals => Volatile.Read(ref _failedRemovals);
 
     /// <summary>The reminders stored for an entity.</summary>
     public int Writes(string entityId) => _writes.GetValueOrDefault(entityId);
@@ -106,8 +110,16 @@ public sealed class SwitchableReminderStorage : IConditionalReminderMutationStor
         return committed;
     }
 
-    public Task<ReminderProtocol.RemindersCancelled> CancelReminderAsync(ReminderEntity entity, ReminderKey key, CancellationToken ct = default) =>
-        _inner.CancelReminderAsync(entity, key, ct);
+    public Task<ReminderProtocol.RemindersCancelled> CancelReminderAsync(ReminderEntity entity, ReminderKey key, CancellationToken ct = default)
+    {
+        if (key.Name == RefuseRemovalOf)
+        {
+            Interlocked.Increment(ref _failedRemovals);
+            throw new InvalidOperationException("The reminder storage refused the removal.");
+        }
+
+        return _inner.CancelReminderAsync(entity, key, ct);
+    }
 
     public Task<IReadOnlyList<ScheduledReminder>> GetRemindersForEntityAsync(
         ReminderEntity entity, int take = 10, int skip = 0, CancellationToken ct = default) =>

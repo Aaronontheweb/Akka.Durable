@@ -302,7 +302,7 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
     }
 
     [Fact]
-    public async Task WaitForOutcome_throws_InvalidOperationException_when_the_workflow_has_not_been_started()
+    public async Task WaitForOutcome_subscribed_before_start_returns_the_outcome_after_the_workflow_finishes()
     {
         var region = CreateTestProbe();
         var workflow = WorkflowAt(region.Ref, "w");
@@ -310,8 +310,11 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         var wait = workflow.WaitForOutcome(Ct);
         var watcher = await ExpectSubscribe(region, "w");
         watcher.Tell(new EntityStateReply(NotStarted(), 0), region.Ref);
+        await Assert.ThrowsAsync<TimeoutException>(() => wait.WaitAsync(Short, Ct));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => wait.WaitAsync(MustHappen, Ct));
+        watcher.Tell(new EntityStateReply(Running(1), 1), region.Ref);
+        watcher.Tell(new EntityStateReply(Finished(new OrderPlaced("charge")), 2), region.Ref);
+        Assert.Equal(new OrderPlaced("charge"), (await wait.WaitAsync(MustHappen, Ct)).Value);
         await region.ExpectNoMsgAsync(Short, Ct);
     }
 

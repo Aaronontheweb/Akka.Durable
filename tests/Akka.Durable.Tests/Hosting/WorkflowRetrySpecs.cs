@@ -57,10 +57,13 @@ public abstract class WorkflowRetrySpecs(ITestOutputHelper output) : WorkflowRet
         Assert.Equal(WorkflowAnswerKind.Value, Assert.Single((await run.GetStatusAsync(AskCancellation())).History).AnswerKind);
     }
 
-    [Fact]
-    public async Task A_stored_retry_wakes_a_stopped_run_at_the_original_due_date()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stored_retry_wakes_a_stopped_run_at_the_original_due_date_and_settles_its_wake(bool refuseRemoval)
     {
         FailFirst(1);
+        if (refuseRemoval) ReminderStorage.RefuseRemovalOf = "durable-run-1";
         var run = Run("wake");
         await run.Start(new AwaitInvoice("wake"), AskCancellation());
         var wake = await AwaitRetry("wake", 1, Minute);
@@ -70,6 +73,19 @@ public abstract class WorkflowRetrySpecs(ITestOutputHelper output) : WorkflowRet
         Assert.Single(Provider.Attempts);
         wake.Deliver(Sys);
         Assert.Equal("17", await run.WaitForOutcome(AskCancellation()));
+        if (refuseRemoval)
+        {
+            Assert.Equal(1, ReminderStorage.FailedRemovals);
+            var leftover = Assert.Single(await RemindersOf("wake"));
+            Assert.Equal(wake.Key, leftover.Key);
+            leftover.Deliver(Sys);
+        }
+        else Assert.Empty(await RemindersOf("wake"));
+
+        var status = await run.GetStatusAsync(AskCancellation());
+        Assert.Equal("17", status.Outcome);
+        Assert.Null(status.NextWake);
+        Assert.Single(status.History);
         Assert.Equal([1, 2], Provider.Attempts.Select(delivery => delivery.Attempt));
     }
 }
