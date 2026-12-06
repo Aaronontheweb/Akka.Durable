@@ -17,6 +17,15 @@ internal interface IWorkScalar
 
 internal static class WorkValues
 {
+    private static readonly HashSet<Type> ScalarTypes =
+    [
+        typeof(bool), typeof(byte), typeof(sbyte), typeof(short), typeof(ushort), typeof(int), typeof(uint),
+        typeof(long), typeof(ulong), typeof(float), typeof(double), typeof(decimal), typeof(char), typeof(string),
+        typeof(Guid), typeof(DateTime), typeof(DateTimeOffset), typeof(TimeSpan),
+    ];
+
+    public static bool IsScalar(Type type) => ScalarTypes.Contains(type);
+
     public static object? Encode(object? value) => value switch
     {
         bool scalar => new WorkScalar<bool>(scalar),

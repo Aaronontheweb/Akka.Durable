@@ -22,6 +22,9 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     EntityTypeName EntityType,
     DateTimeOffset UtcNow)
 {
+    /// <summary>The durable step ID of a workflow ask. Use it to recognize redelivery when a reply can be lost.</summary>
+    public string? DeliveryId { get; init; }
+
     /// <summary>
     /// The effect handlers registered with <c>AddWorkflowEffectHandler</c>, with their retry policies. Set by the host. The
     /// workflow host reads a piece of work's policy here. Null outside a host: no work has a policy.

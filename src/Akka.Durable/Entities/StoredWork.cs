@@ -105,7 +105,8 @@ public sealed record StoredSignal(
     [property: AkkaField(0)] string WorkflowType,
     [property: AkkaField(1)] string WorkflowId,
     [property: AkkaField(2)] object Signal,
-    [property: AkkaField(3)] StoredWorkOptions Options) : IStoredWork, IDurableEntityProtocol
+    [property: AkkaField(3)] StoredWorkOptions Options,
+    [property: AkkaField(4)] SignalWhenNotStarted WhenNotStarted = SignalWhenNotStarted.Retry) : IStoredWork, IDurableEntityProtocol
 {
     public string Operation => $"{WorkflowType}.Signal";
 }

@@ -289,6 +289,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
         // Before Command<TCommand>: a command that travels with headers is unwrapped here.
         Command<Carried>(carried => HandleForeign(carried.Command, Sender, carried.Headers));
+        Command<RunEntityAsk>(asked => HandleWorkflowAsk(asked, Sender, headers: null));
 
         Command<TCommand>(command => HandleCommand(command, Sender, reminder: null, headers: null));
         Command<EffectCompleted>(HandleEffectCompleted);
@@ -316,9 +317,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     }
 
     private void HandleCommand(TCommand command, IActorRef origin, ReminderEnvelope? reminder,
-        ImmutableDictionary<string, string>? headers)
+        ImmutableDictionary<string, string>? headers, string? deliveryId = null)
     {
-        var decision = _definition.Decide(State, command, NewContext());
+        var decision = _definition.Decide(State, command, NewContext() with { DeliveryId = deliveryId });
 
         // A stashed timer comes back through HandleReminder when the stash is released, so it fires once: when decided.
         if (reminder is not null && decision is not Stashed) headers = FireTimer(reminder.Key.Name);
@@ -392,6 +393,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     /// <param name="headers">The headers of the carried command, otherwise null.</param>
     private void HandleForeign(object message, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {
+        if (message is RunEntityAsk asked)
+        {
+            HandleWorkflowAsk(asked, origin, headers);
+            return;
+        }
         if (message is TCommand command)
         {
             HandleCommand(command, origin, reminder: null, headers);
@@ -412,6 +418,14 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
             "Declare the type with Accepts<{2}>, or send one of its commands.",
             EntityType.Value, _entityId.Value, type);
         Unhandled(message);
+    }
+
+    private void HandleWorkflowAsk(RunEntityAsk asked, IActorRef origin, ImmutableDictionary<string, string>? headers)
+    {
+        if (asked.Command is TCommand command && command is not IUnion { Value: null })
+            HandleCommand(command, origin, reminder: null, headers, asked.DeliveryId);
+        else
+            origin.Tell(new Status.Failure(new ArgumentException($"Workflow ask to {PersistenceId} requires a valid {typeof(TCommand)} command.")));
     }
 
     /// <summary>Handles an attempt outcome from typed work or the workflow engine.</summary>
@@ -473,6 +487,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         var origin = OriginOf(completed.Sequence);
         if (completed.Failure is { } failure)
             RetryWork(pending, pending.Work, origin, failure);
+        else if (completed.Outcome is WorkflowOutcomePending)
+            RetryWork(pending, pending.Work, origin, failure: null, awaitingOutcome: true);
         else
             FinishWork(pending, pending.Work, WorkStage.Acknowledged, completed.Outcome, origin);
     }

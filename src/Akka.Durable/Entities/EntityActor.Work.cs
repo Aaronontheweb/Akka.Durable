@@ -77,11 +77,21 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 break;
             case StoredSignal signal:
                 ValidateTarget(signal.WorkflowType, workflow: true, signal.Signal, isInput: false);
-                if (!recovering) EnsureWorkSerializer(work, signal.Signal);
+                if (!recovering) EnsureWorkValueSerializer(work, signal.Signal);
+                if (options.HasAnswer) answer = typeof(WorkflowSignalStatus);
                 break;
             case StoredStart start:
                 ValidateTarget(start.WorkflowType, workflow: true, start.Input, isInput: true);
-                if (!recovering) EnsureWorkSerializer(work, start.Input);
+                var workflow = WorkTargetRoute.Get(Context.System, workflow: true, start.WorkflowType);
+                if (workflow.IsTemporary)
+                    throw new InvalidOperationException($"Durable work cannot start temporary workflow '{start.WorkflowType}'.");
+                if (!recovering)
+                {
+                    EnsureWorkValueSerializer(work, start.Input);
+                    workflow.ValidateStart?.Invoke();
+                }
+                if (options.HasAnswer)
+                    answer = workflow.Outcome ?? throw new InvalidOperationException($"Workflow '{start.WorkflowType}' cannot return a durable outcome.");
                 break;
         }
 
@@ -200,19 +210,37 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                     throw new InvalidOperationException($"Work '{ask.Operation}' expected a {ask.ReplyType} reply, but received {answer.GetType()}.");
                 return answer;
             case StoredStart start:
-                await WorkTargetRoute.Get(system, workflow: true, start.WorkflowType)
-                    .Ask(start.WorkflowId, (WfCommand)new WfStart(start.Input), headers, cancellationToken).ConfigureAwait(false);
+                var target = WorkTargetRoute.Get(system, workflow: true, start.WorkflowType);
+                if (target.Outcome is not null)
+                {
+                    var started = (RunStartReply)await target.Ask(start.WorkflowId,
+                        new RunStart(WorkValues.Encode(start.Input)!), headers, cancellationToken).ConfigureAwait(false);
+                    if (!start.Options.HasAnswer) return null;
+                    return started.Finished is { } finished ? WorkValues.Decode(finished.Outcome) : WorkflowOutcomePending.Instance;
+                }
+                await target.Ask(start.WorkflowId, (WfCommand)new WfStart(start.Input), headers, cancellationToken).ConfigureAwait(false);
                 return null;
             case StoredSignal signal:
-                var reply = await WorkTargetRoute.Get(system, workflow: true, signal.WorkflowType)
-                    .Ask(signal.WorkflowId, (WfCommand)new WfDeliver(signal.Signal, WantsReply: true, SignalId: delivery.Id),
-                        headers, cancellationToken).ConfigureAwait(false);
-                if (reply is WfDeliveryReply { Value: WfNotStartedReply })
+                var recipient = WorkTargetRoute.Get(system, workflow: true, signal.WorkflowType);
+                var status = recipient.Outcome is not null
+                    ? ((RunSignalReply)await recipient.Ask(signal.WorkflowId,
+                        new RunSignal(delivery.Id, WorkValues.Encode(signal.Signal)!), headers, cancellationToken).ConfigureAwait(false)).Status
+                    : await SignalLegacy(recipient, signal, delivery, headers, cancellationToken).ConfigureAwait(false);
+                if (status == WorkflowSignalStatus.NotStarted && signal.WhenNotStarted == SignalWhenNotStarted.Retry)
                     throw new InvalidOperationException($"Workflow '{signal.WorkflowType}/{signal.WorkflowId}' has not started.");
-                return null;
+                return status;
             default:
                 throw new InvalidOperationException($"Unknown work '{work.Operation}'.");
         }
+    }
+
+    private static async Task<WorkflowSignalStatus> SignalLegacy(WorkTargetRoute recipient, StoredSignal signal,
+        WorkDelivery delivery, System.Collections.Immutable.ImmutableDictionary<string, string>? headers,
+        CancellationToken cancellationToken)
+    {
+        var reply = await recipient.Ask(signal.WorkflowId,
+            (WfCommand)new WfDeliver(signal.Signal, WantsReply: true, SignalId: delivery.Id), headers, cancellationToken).ConfigureAwait(false);
+        return reply is WfDeliveryReply { Value: WfNotStartedReply } ? WorkflowSignalStatus.NotStarted : WorkflowSignalStatus.Accepted;
     }
 
     private void FinishWork(PendingWork pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
@@ -246,7 +274,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             [new WorkSettled(pending.Sequence, (int)stage)], then);
     }
 
-    private void RetryWork(PendingWork pending, IStoredWork work, IActorRef origin, Exception? failure)
+    private void RetryWork(PendingWork pending, IStoredWork work, IActorRef origin, Exception? failure, bool awaitingOutcome = false)
     {
         var policy = work.Options.Policy;
         if (!policy.Allows(pending.Attempt + 1))
@@ -260,7 +288,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
         var now = _timeProvider.Now;
         var after = RetryWakeAt(work, now + policy.WaitAfter(pending.Attempt));
-        if (now - work.Options.IssuedAt >= _options.FirstWorkAlertAfter &&
+        if (!awaitingOutcome && now - work.Options.IssuedAt >= _options.FirstWorkAlertAfter &&
             (!_workAlerts.TryGetValue(pending.Sequence, out var previous) || now - previous >= _options.WorkAlertInterval))
         {
             _workAlerts[pending.Sequence] = now;
@@ -326,4 +354,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     private sealed record ContinueWork(long Sequence, int Attempt, WorkStage Stage, object? Answer)
         : INoSerializationVerificationNeeded;
+
+    private sealed class WorkflowOutcomePending
+    {
+        public static readonly WorkflowOutcomePending Instance = new();
+    }
 }
