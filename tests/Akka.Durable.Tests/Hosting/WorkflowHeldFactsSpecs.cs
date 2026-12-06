@@ -10,6 +10,7 @@ public abstract class WorkflowHeldFactsSpecs(ITestOutputHelper output) : Checkou
     [InlineData(true)]
     public async Task A_signal_held_during_charge_is_applied_only_when_the_checkout_reaches_its_wait(bool restart)
     {
+        Services.ChargePolicy = Retry.Every(TimeSpan.FromSeconds(1), 2);
         var gate = Gate();
         Services.ChargeAnswer = ct => gate.Task.WaitAsync(ct);
         var run = CheckoutRef("held");

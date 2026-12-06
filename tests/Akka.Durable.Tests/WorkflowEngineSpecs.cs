@@ -25,6 +25,7 @@ public sealed class WorkflowEngineSpecs(ITestOutputHelper output) : CheckoutWork
     [Fact]
     public async Task A_late_attempt_answer_cannot_replace_the_committed_answer()
     {
+        Services.ChargePolicy = Retry.Every(TimeSpan.FromSeconds(1), 2);
         var blocked = Gate();
         Services.ChargeAnswer = _ => blocked.Task;
         var run = CheckoutRef("late");

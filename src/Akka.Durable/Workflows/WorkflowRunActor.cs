@@ -31,7 +31,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private WorkflowOperation? _current;
     private Exception? _parked;
     private RunAttempt? _attempt;
-    private RunAttemptFailed? _failed;
+    private RunAttemptFailed? _lastFailure;
     private RunWake? _wake;
     private bool _inFlight;
     private IReminderClient? _reminders;
@@ -292,19 +292,19 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     }
 
     private void Answer(WorkflowOperation operation, WorkflowAnswerKind kind, object? result, Action<Exception?>? reply,
-        string? signalId = null, DateTimeOffset? at = null, ImmutableArray<string> children = default) =>
-        Append(new StoredWorkflowStep(operation.Step, operation.Key, kind, Encode(result), signalId, at ?? Now, children),
+        string? signalId = null, DateTimeOffset? at = null, ImmutableArray<string> children = default, int? attempts = null) =>
+        Append(new StoredWorkflowStep(operation.Step, operation.Key, kind, Encode(result), signalId, at ?? Now, children, attempts),
             () => Advance(reply));
 
     private void RunWork(WorkflowOperation operation, Action<Exception?>? reply, RunWake? fired)
     {
         var policy = operation.Request is WorkflowCallRequest call ? call.Stored.Options.Policy : Retry.Default;
         var number = _attempt?.Number ?? 1;
-        if (_failed is { } failed)
+        if (_lastFailure is { } failed && failed.Number == number)
         {
             if (!policy.Allows(number + 1))
             {
-                Answer(operation, WorkflowAnswerKind.GaveUp, failed.Error, reply, at: failed.At);
+                Answer(operation, WorkflowAnswerKind.GaveUp, failed.Error, reply, at: failed.At, attempts: number);
                 return;
             }
             var due = failed.At + policy.WaitAfter(number);
@@ -315,8 +315,15 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             }
             number++;
         }
+        else if (_attempt is not null && !policy.Allows(number + 1))
+        {
+            // The final attempt was started, but recovery has no committed answer for it.
+            var error = _lastFailure?.Error ?? $"Attempt {number} was interrupted before its answer was committed.";
+            Answer(operation, WorkflowAnswerKind.GaveUp, error, reply, attempts: number);
+            return;
+        }
 
-        // A restart before the answer is ambiguous. Redeliver with the same ID and the same attempt number.
+        // An unanswered attempt with room left in the policy can be redelivered under the same identity.
         // First store a wake so a stopped host can reactivate this run even without an application read.
         var attempt = new RunAttempt(operation.Step, operation.Key, number, Now);
         Schedule(operation.Step, attempt.At + _options.WorkTimeout + policy.WaitAfter(number),
@@ -571,7 +578,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 if (_attempt?.Step == step.Step)
                 {
                     _attempt = null;
-                    _failed = null;
+                    _lastFailure = null;
                 }
                 break;
             case RunFinished finish:
@@ -579,10 +586,9 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 break;
             case RunAttempt attempt:
                 _attempt = attempt;
-                _failed = null;
                 break;
             case RunAttemptFailed failed:
-                _failed = failed;
+                _lastFailure = failed;
                 break;
             default:
                 throw new InvalidOperationException($"Unexpected workflow record {record.GetType()} in {PersistenceId}.");

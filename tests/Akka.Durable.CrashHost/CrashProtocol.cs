@@ -52,16 +52,22 @@ public interface ICrashProvider
     Task<string> Charge(WorkDelivery delivery, CancellationToken cancellationToken);
 }
 
-public sealed class CrashProvider(string file, bool block) : ICrashProvider
+public sealed class CrashProvider(string file, bool block, bool blockFinalRetry = false) : ICrashProvider
 {
     private readonly TaskCompletionSource<string> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Called { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource FinalAttemptCalled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async Task<string> Charge(WorkDelivery delivery, CancellationToken cancellationToken)
     {
         await File.AppendAllTextAsync(file, delivery.Id + Environment.NewLine, cancellationToken);
         Called.TrySetResult();
-        return block ? await _answer.Task.WaitAsync(cancellationToken) : "paid";
+        if (blockFinalRetry)
+        {
+            if (delivery.Attempt == 1) throw new InvalidOperationException("provider unavailable");
+            FinalAttemptCalled.TrySetResult();
+        }
+        return block || blockFinalRetry ? await _answer.Task.WaitAsync(cancellationToken) : "paid";
     }
 }
 
@@ -97,4 +103,27 @@ public sealed class CrashParent : Workflow<string, CrashSignal, string>
         var reply = await ctx.Entity(CrashEntity.Definition.At(new EntityId(input))).Ask(new Confirm(outcome));
         return reply.Value;
     }
+}
+
+
+public sealed class CrashBoundedCall(ICrashProvider provider) : Workflow<string, CrashSignal, string>
+{
+    public static readonly WorkflowType<string, CrashSignal, string> Definition = Define<CrashBoundedCall>("crash-bounded");
+
+    protected override async Durable<string> Run(string input, WorkflowContext<CrashSignal> ctx) =>
+        await ctx.Call(() => provider.Charge(Durable.Delivery, Durable.Token),
+            Retry.Every(TimeSpan.FromSeconds(1), 2),
+            gaveUp: failure => $"{failure.Reason}/{failure.Attempts}/{failure.Error}");
+}
+
+public sealed class CrashDeadline : Workflow<DateTimeOffset, CrashSignal, string>
+{
+    public static readonly WorkflowType<DateTimeOffset, CrashSignal, string> Definition = Define<CrashDeadline>("crash-deadline");
+
+    protected override async Durable<string> Run(DateTimeOffset input, WorkflowContext<CrashSignal> ctx) =>
+        (await ctx.Wait(until: input)) switch
+        {
+            WorkflowDeadline deadline => deadline.At.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            WorkflowSignal<CrashSignal> => "signaled",
+        };
 }

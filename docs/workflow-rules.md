@@ -14,7 +14,9 @@ A replay checks the step kind, target, operation and source expression where one
 
 An unanswered request can run again. A service gets the same ID in `Durable.Delivery.Id`. A workflow question carries that ID in the entity's `DecisionContext.DeliveryId`. The receiver uses a stable business key or the delivery ID to recognize a repeat. The workflow journals the answer before it takes another step.
 
-A service call resolves its receiver from a fresh DI scope. Use the default retry for work that must get an answer. Use a bounded retry with `gaveUp:` when the workflow has a decision to make after the last try. Keep the give-up function pure. `.Describe(...)` adds the business context to status and failure logs.
+A service call resolves its receiver from a fresh DI scope. A call with no retry policy retries until it gets an answer. It records each failure and waits one second before the first retry. The wait doubles after each failure up to one minute.
+
+Use a bounded retry with `gaveUp:` when the workflow has a decision to make after the last try. The give-up answer includes `RetriesExhausted`, the number of started attempts, and the last error. If the host stops during the last attempt, recovery exhausts the call. It uses the last recorded error, or reports the interruption if no error was recorded. Keep the give-up function pure because replay can evaluate it again. `.Describe(...)` adds the business context to status and failure logs.
 
 ## Signals and deadlines
 

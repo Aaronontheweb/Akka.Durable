@@ -68,7 +68,13 @@ public sealed record WorkflowSignal<TSignal>(TSignal Signal);
 public readonly union WorkflowWaitResult<TSignal>(WorkflowSignal<TSignal>, WorkflowDeadline);
 
 /// <summary>The last permitted attempt of a workflow call failed.</summary>
-public sealed record WorkflowCallFailure(string Error, DateTimeOffset At);
+public sealed record WorkflowCallFailure(string Error, DateTimeOffset At)
+{
+    public WorkGiveUpReason Reason => WorkGiveUpReason.RetriesExhausted;
+
+    /// <summary>The total started attempts, when the stored answer includes the count.</summary>
+    public int? Attempts { get; init; }
+}
 
 /// <summary>Replayed operations available to the workflow's Run method.</summary>
 public sealed partial class WorkflowContext<TSignal> where TSignal : IUnion
@@ -154,7 +160,7 @@ public sealed class WorkflowCall<TResult>
     private TResult Read(StoredWorkflowStep step)
     {
         if (step.AnswerKind == WorkflowAnswerKind.GaveUp && _gaveUp is not null)
-            return _gaveUp(new WorkflowCallFailure((string)step.ReadAnswer()!, step.At));
+            return _gaveUp(new WorkflowCallFailure((string)step.ReadAnswer()!, step.At) { Attempts = step.Attempts });
         if (!_hasAnswer && step.AnswerKind == WorkflowAnswerKind.Value && Done.Instance is TResult done)
             return done;
         return WorkflowAnswers.Value<TResult>(step);

@@ -11,7 +11,7 @@ using LinqToDB;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-var provider = new CrashProvider(args[1], args[2] == "block-provider");
+var provider = new CrashProvider(args[1], args[2] == "block-provider", args[2] == "block-final-retry");
 CrashChildInboxGate.Path = args[1] + ".child-delivery";
 using var host = new HostBuilder().ConfigureServices(services =>
 {
@@ -28,7 +28,9 @@ using var host = new HostBuilder().ConfigureServices(services =>
         .WithDurableEntity(CrashEntity.Definition)
         .WithDurableWorkflow(CrashWorkflow.Definition)
         .WithDurableWorkflow(CrashParent.Definition)
-        .WithDurableWorkflow(CrashChild.Definition));
+        .WithDurableWorkflow(CrashChild.Definition)
+        .WithDurableWorkflow(CrashBoundedCall.Definition)
+        .WithDurableWorkflow(CrashDeadline.Definition));
 }).Build();
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 var ct = timeout.Token;
@@ -37,6 +39,8 @@ var system = host.Services.GetRequiredService<ActorSystem>();
 var runId = new WorkflowId("order");
 var run = CrashWorkflow.Definition.Ref(system, runId);
 var parent = CrashParent.Definition.Ref(system, runId);
+var bounded = CrashBoundedCall.Definition.Ref(system, runId);
+var deadline = CrashDeadline.Definition.Ref(system, runId);
 var child = CrashChild.Definition.Ref(system, new WorkflowId(ChildAddress.IdFor(CrashParent.Definition.Name.Value, runId.Value, 1)));
 var entity = host.Services.GetRequiredService<IDurableEntityRefs<CrashCommand, ReplyCount, Replied>>().Get(new EntityId(runId.Value));
 
@@ -46,8 +50,17 @@ while (await Console.In.ReadLineAsync(ct) is { } command)
     object? reply = command switch
     {
         "start" => (await run.Start(runId.Value, ct)).Value?.GetType().Name,
+        "start-bounded" => (await bounded.Start(runId.Value, ct)).Value?.GetType().Name,
+        "final-attempt-called" => await Called(provider.FinalAttemptCalled),
+        "bounded-outcome" => await bounded.WaitForOutcome(ct),
+        "bounded-history" => (await bounded.GetStatusAsync(ct)).History.Single().AnswerKind,
+        "bounded-outcomes" => await CountOutcomes(CrashBoundedCall.Definition.Name, runId),
+        "start-deadline" => await StartDeadline(),
+        "deadline-outcome" => await deadline.WaitForOutcome(ct),
+        "deadline-history" => (await deadline.GetStatusAsync(ct)).History.Single().AnswerKind,
+        "deadline-outcomes" => await CountOutcomes(CrashDeadline.Definition.Name, runId),
         "start-parent" => (await parent.Start(runId.Value, ct)).Value?.GetType().Name,
-        "provider-called" => await ProviderCalled(),
+        "provider-called" => await Called(provider.Called),
         "wait-signal" => (await run.WaitForStatusAsync(status => status.Step == 2, ct)).State.History.Length,
         "wait-child" => (await parent.WaitForStatusAsync(status => status.Step == 2, ct)).State.History.Length,
         "signal" => await run.Signal(new Approve("approved"), "approve-once", ct),
@@ -67,10 +80,17 @@ while (await Console.In.ReadLineAsync(ct) is { } command)
 }
 await host.StopAsync(ct);
 
-async Task<string> ProviderCalled()
+async Task<string> Called(TaskCompletionSource call)
 {
-    await provider.Called.Task.WaitAsync(ct);
+    await call.Task.WaitAsync(ct);
     return "called";
+}
+
+async Task<long> StartDeadline()
+{
+    var due = DateTimeOffset.UtcNow.AddSeconds(5);
+    await deadline.Start(due, ct);
+    return due.UtcTicks;
 }
 
 async Task<int> CountOutcomes(WorkflowTypeName type, WorkflowId id)

@@ -20,7 +20,8 @@ public sealed record StoredWorkflowStep(
     [property: AkkaField(3)] object? EncodedAnswer = null,
     [property: AkkaField(4)] string? SignalId = null,
     [property: AkkaField(5)] DateTimeOffset At = default,
-    [property: AkkaField(6)] ImmutableArray<string> Children = default) : IDurableJournalRecord, IDurableEntityProtocol
+    [property: AkkaField(6)] ImmutableArray<string> Children = default,
+    [property: AkkaField(7)] int? Attempts = null) : IDurableJournalRecord, IDurableEntityProtocol
 {
     /// <summary>The application answer after decoding any scalar wrapper.</summary>
     public object? ReadAnswer() => WorkValues.Decode(EncodedAnswer);

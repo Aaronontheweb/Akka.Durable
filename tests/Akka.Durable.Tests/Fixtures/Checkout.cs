@@ -85,6 +85,7 @@ public sealed partial class CheckoutSerializer : AkkaSerializer
 
 public interface ICheckoutServices
 {
+    BoundedRetry ChargePolicy { get; }
     Task<CheckoutFact> Reserve(string order, WorkDelivery delivery, CancellationToken cancellation);
     Task<CheckoutFact> Charge(string order, int total, WorkDelivery delivery, CancellationToken cancellation);
     Task<CheckoutFact> Undo(string order, WorkDelivery delivery, CancellationToken cancellation);
@@ -95,6 +96,7 @@ public sealed class CheckoutServices : ICheckoutServices
 {
     public System.Collections.Concurrent.ConcurrentQueue<(string Operation, WorkDelivery Delivery)> Issued { get; } = new();
     public Func<CancellationToken, Task<CheckoutFact>> ReserveAnswer { get; set; } = _ => Task.FromResult<CheckoutFact>(new Reserved("reservation"));
+    public BoundedRetry ChargePolicy { get; set; } = Retry.Once;
     public Func<CancellationToken, Task<CheckoutFact>> ChargeAnswer { get; set; } = _ => Task.FromResult<CheckoutFact>(new Charged("charge"));
     public Func<CancellationToken, Task<CheckoutFact>> UndoAnswer { get; set; } = _ => Task.FromResult<CheckoutFact>(new Undone());
 
@@ -152,7 +154,7 @@ public sealed class Checkout(ICheckoutServices services) : Workflow<PlaceOrder, 
         while (true)
         {
             var charged = await ctx.Call(() => services.Charge(input.Order, input.Total, Durable.Delivery, Durable.Token),
-                Retry.Once, gaveUp: _ => new WorkStuck("charge", WorkGiveUpReason.RetriesExhausted));
+                services.ChargePolicy, gaveUp: _ => new WorkStuck("charge", WorkGiveUpReason.RetriesExhausted));
             var pending = await ctx.Wait(until: ctx.Now);
             if (pending.Value is WorkflowSignal<CheckoutSignal> { Signal.Value: CancelRequested stopped })
             {

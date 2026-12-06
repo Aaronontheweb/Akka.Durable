@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Akka.Durable.CrashHost;
 using Xunit;
 
@@ -67,6 +68,56 @@ public sealed class WorkflowProcessCrashSpecs : IDisposable
         Assert.Equal("1", await reader.Send("parent-outcomes", ct));
         Assert.Equal("1", await reader.Send("child-outcomes", ct));
         Assert.False(File.Exists(Calls));
+        await reader.Stop(ct);
+    }
+
+    [Fact]
+    public async Task Killing_the_last_bounded_attempt_gives_up_once_with_the_attempt_count_and_last_error()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        using (var writer = await CrashProcess.Start(Database, Calls, "block-final-retry", ct))
+        {
+            Assert.Equal("Started", await writer.Send("start-bounded", ct));
+            Assert.Equal("called", await writer.Send("final-attempt-called", ct));
+            Assert.Equal("0", await writer.Send("bounded-outcomes", ct));
+            await writer.Kill(ct);
+        }
+
+        using var reader = await CrashProcess.Start(Database, Calls, "normal", ct);
+        Assert.Equal("RetriesExhausted/2/provider unavailable", await reader.Send("bounded-outcome", ct));
+        Assert.Equal("GaveUp", await reader.Send("bounded-history", ct));
+        Assert.Equal("1", await reader.Send("bounded-outcomes", ct));
+        var deliveries = await File.ReadAllLinesAsync(Calls, ct);
+        Assert.Equal(2, deliveries.Length);
+        Assert.Equal(deliveries[0], deliveries[1]);
+        await reader.Stop(ct);
+    }
+
+    [Fact]
+    public async Task A_deadline_that_passes_with_no_host_running_is_answered_on_recovery()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        long dueTicks;
+        using (var writer = await CrashProcess.Start(Database, Calls, "normal", ct))
+        {
+            dueTicks = long.Parse(await writer.Send("start-deadline", ct), CultureInfo.InvariantCulture);
+            Assert.Equal("0", await writer.Send("deadline-outcomes", ct));
+            await writer.Kill(ct);
+            Assert.True(DateTimeOffset.UtcNow.UtcTicks < dueTicks, "The writer must exit before the deadline.");
+        }
+
+        var untilDue = new DateTimeOffset(dueTicks, TimeSpan.Zero).AddMilliseconds(50) - DateTimeOffset.UtcNow;
+        if (untilDue > TimeSpan.Zero) await Task.Delay(untilDue, ct);
+        Assert.True(DateTimeOffset.UtcNow.UtcTicks >= dueTicks, "The deadline must have passed before the reader starts.");
+
+        using var reader = await CrashProcess.Start(Database, Calls, "normal", ct);
+        Assert.Equal(dueTicks.ToString(CultureInfo.InvariantCulture), await reader.Send("deadline-outcome", ct));
+        Assert.Equal("Deadline", await reader.Send("deadline-history", ct));
+        Assert.Equal("1", await reader.Send("deadline-outcomes", ct));
         await reader.Stop(ct);
     }
 

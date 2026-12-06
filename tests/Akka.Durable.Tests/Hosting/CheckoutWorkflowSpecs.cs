@@ -112,6 +112,7 @@ public abstract class CheckoutWorkflowSpecs(ITestOutputHelper output) : Checkout
     [InlineData(true)]
     public async Task Restart_reuses_committed_answers_and_redelivers_only_unanswered_work(bool finishBeforeRestart)
     {
+        Services.ChargePolicy = Retry.Every(TimeSpan.FromSeconds(1), 2);
         var charge = Gate();
         Services.ChargeAnswer = ct => charge.Task.WaitAsync(ct);
         var run = CheckoutRef("recover");
