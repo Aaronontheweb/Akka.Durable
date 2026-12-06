@@ -8,7 +8,7 @@ An entity uses synchronous `Decide` and `Evolve` functions. It can record a serv
 
 Use `GetPendingWorkAsync()` to see outstanding work by operation and continuation. An observer can see work attempts, outcomes, and stuck alerts. The runtime restores headers before each attempt.
 
-Entities run locally or with Cluster Sharding. A caller can read, wait for, or watch state. Streams put bounded Akka.Streams stages over entity and workflow references.
+Entities run locally or with Cluster Sharding. A caller can read, wait for, or watch state. The core package includes bounded Akka.Streams stages over entity and workflow references in the `Akka.Durable.Streams` namespace.
 
 The Native AOT smoke checks command conversion, typed replies, construction of calls and asks, enum arguments, and replay of a durable workflow call.
 

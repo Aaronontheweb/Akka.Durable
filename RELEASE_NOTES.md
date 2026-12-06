@@ -9,7 +9,7 @@
 
 **What you change from 0.2.0-alpha.2.** To move a workflow, use a `Workflow<TInput, TSignal, TOutcome>` class and a typed address. Move cancellation into the signal union. Drain alpha.2 runs before cutover and start new runs with clean workflow storage. This release removes `WorkflowDefinition`, the old refs, workflow effect handlers and the `durable-wf-*` serializers. Keep the default input version on the old path when you later change a durable-await workflow.
 
-* **Streams.** Workflow stages use the durable run refs. `Notify` takes a stable signal ID and reports inbox delivery. `Until` and `Watch` observe run status.
+* **Streams in core.** Remove the `Aaron.Akka.Durable.Streams` package reference when upgrading from 0.2.0-alpha.2. The core package includes the same Streams API in the `Akka.Durable.Streams` namespace. Workflow stages use the durable run refs. `Notify` takes a stable signal ID and reports inbox delivery. `Until` and `Watch` observe run status.
 * **Recovery checks.** Process-kill tests recover the SQLite journal. A two-node test moves a sharded run during its wait.
 
 * **Enum values.** Standalone enum arguments and `with:` values use the framework serializer. Recovery fails with the type and value when a stored number is no longer valid for the enum.

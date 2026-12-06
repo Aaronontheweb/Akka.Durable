@@ -100,7 +100,7 @@ A workflow uses an `async Durable<TOutcome>` method. Its journal keeps the answe
 
 ## Feed a stream. Start a workflow per element.
 
-`Aaron.Akka.Durable.Streams` puts Akka.Streams stages over entity refs and durable run refs. Every stage is bounded: you give it a `parallelism` and a `timeout`. A deadline that passes is an answer, `TimedOut`, and not a stream failure. Every output carries its input.
+Install `Aaron.Akka.Durable` to use the Akka.Streams stages for entity refs and durable run refs. Import the `Akka.Durable.Streams` namespace. Each flow bounds its work with `parallelism` and `timeout`. A deadline that passes is an answer, `TimedOut`, and not a stream failure. Every output carries its input.
 
 ```csharp
 orders
@@ -143,8 +143,8 @@ Upgrading an application from 0.1.0-alpha.11? See [Migrate to 0.2](docs/migratin
 
 | Package | Contents |
 |---|---|
-| `Aaron.Akka.Durable` | Entity definitions, decisions and work, entity refs, the entity runtime, and Akka.Hosting integration. Everything is in the `Akka.Durable` namespace. |
-| `Aaron.Akka.Durable.Streams` | Akka.Streams flows and sources over the refs: start workflows, ask entities, notify workflows, wait for a state, and watch it. In the `Akka.Durable.Streams` namespace. |
+| `Aaron.Akka.Durable` | Durable entities, workflows, Akka.Hosting integration, and flows and sources in the `Akka.Durable.Streams` namespace. |
+| `Aaron.Akka.Durable.FSharp` | F# workflow authoring and payload serialization. |
 | `Aaron.Akka.Durable.TestKit` | Test helpers built on Akka.Hosting.TestKit, in the `Akka.Durable.TestKit` namespace |
 
 ## Guide

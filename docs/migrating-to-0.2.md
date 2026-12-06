@@ -104,6 +104,8 @@ Pass the typed address to `WithDurableWorkflow`. Register call services with DI 
 
 In F#, derive from `FSharpWorkflow` and write `Run` with `durable { }`. Keep the signal and outcome as F# discriminated unions. See [Write a workflow in F#](workflows-in-fsharp.md).
 
+Remove the `Aaron.Akka.Durable.Streams` package reference. Its last version is 0.2.0-alpha.2. Core now includes the same `Akka.Durable.Streams` namespace.
+
 For a workflow Streams stage, pass `id => Definition.Ref(system, id)` instead of `IWorkflowRefs`. `Notify` takes an ID, a typed signal and a stable signal ID. It emits `WorkflowSignalStatus`. The workflow takes an accepted signal from the inbox at its next wait. `Until` and `Watch` now report `WorkflowRunStatus<TOutcome>`.
 
 Alpha.3 removes the alpha.2 workflow engine and its `durable-wf-*` serializers. Drain alpha.2 runs on alpha.2 before cutover. Start new runs with clean workflow storage. Include the old workflow journals, snapshots and reminder rows in the storage cutover. Alpha.3 cannot recover those runs. To upgrade the code of a run started by the new engine, see [Workflow versioning](workflow-versioning.md).

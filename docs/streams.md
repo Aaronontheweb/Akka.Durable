@@ -2,7 +2,7 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-The package `Aaron.Akka.Durable.Streams` puts Akka.Streams stages over entity refs and workflow refs. Use it when the work comes from a stream: a queue, a file, a batch. Each element starts a workflow, sends a command, or waits for a state. The namespace is `Akka.Durable.Streams`.
+Install `Aaron.Akka.Durable` to use the Akka.Streams stages for entity and workflow refs. Use them when work comes from a queue, a file, or a batch. Each element starts a workflow, sends a command, or waits for a state. The namespace is `Akka.Durable.Streams`.
 
 There are five stages:
 
