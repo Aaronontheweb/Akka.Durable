@@ -163,4 +163,75 @@ public sealed class WorkContractSpecs
 
     private static IEnumerable<Diagnostic> Problems(CSharpCompilation compilation) =>
         compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+    private const string Workflows = """
+        using System;
+        using System.Threading.Tasks;
+        using Akka.Durable;
+
+        public sealed record VoidRequested;
+        public sealed record InvoicePaid;
+        public sealed record RetryRequested;
+        public sealed record ChildCancel;
+        public sealed record CardCharged;
+        public sealed record CardDeclined;
+        public sealed record CardExpired;
+        public readonly union InvoiceSignal(VoidRequested, InvoicePaid);
+        public readonly union CardSignal(ChildCancel);
+        public readonly union CardOutcome(CardCharged, CardDeclined);
+
+        public sealed class Pay : Workflow<string, CardSignal, CardOutcome>
+        {
+            public static readonly WorkflowType<string, CardSignal, CardOutcome> Definition = Define<Pay>();
+
+            protected override async Durable<CardOutcome> Run(string input, WorkflowContext<CardSignal> ctx) =>
+                (await ctx.Wait()) switch { ChildCancel => new CardDeclined() };
+        }
+
+        public sealed class Invoice : Workflow<string, InvoiceSignal, bool>
+        {
+            public static readonly WorkflowType<string, InvoiceSignal, bool> Definition = Define<Invoice>();
+
+            protected override async Durable<bool> Run(string input, WorkflowContext<InvoiceSignal> ctx)
+            {
+                var payment = ctx.Start(Pay.Definition, input);
+                var first = await ctx.Wait(until: ctx.Now);
+                if (first.Value is WorkflowSignal<InvoiceSignal> received)
+                {
+                    return received.Signal switch { VoidRequested => false, InvoicePaid => true };
+                }
+                return (await payment) switch { CardCharged => true, CardDeclined => false };
+            }
+        }
+
+        public static class Sender
+        {
+            public static WorkItem TellInvoice() => Invoice.Definition.Of(new WorkflowId("invoice")).Signal(new InvoicePaid());
+            public static Task<WorkflowSignalStatus> SignalInvoice(WorkflowRunRef<string, InvoiceSignal, bool> run) =>
+                run.Signal(new InvoicePaid());
+        }
+        """;
+
+    [Fact]
+    public void A_workflow_and_its_callers_compile_with_exhaustive_switches_and_typed_signals()
+    {
+        var (compilation, _) = Compile(Workflows);
+        Assert.Empty(Problems(compilation));
+    }
+
+    [Theory]
+    [InlineData("union InvoiceSignal(VoidRequested, InvoicePaid)", "union InvoiceSignal(VoidRequested, InvoicePaid, RetryRequested)", "CS8509")]
+    [InlineData("union CardOutcome(CardCharged, CardDeclined)", "union CardOutcome(CardCharged, CardDeclined, CardExpired)", "CS8509")]
+    [InlineData(".Signal(new InvoicePaid())", ".Signal(new ChildCancel())", "CS1503")]
+    [InlineData("run.Signal(new InvoicePaid())", "run.Signal(new ChildCancel())", "CS1503")]
+    [InlineData("Workflow<string, InvoiceSignal, bool>", "Workflow<string, string, bool>", "CS0311")]
+    [InlineData("(await ctx.Wait()) switch { ChildCancel", "(await ctx.Wait()) switch { VoidRequested", "CS8121")]
+    public void Workflow_waits_and_sends_enforce_their_protocols(string before, string after, string error)
+    {
+        var position = Workflows.IndexOf(before, StringComparison.Ordinal);
+        Assert.True(position >= 0);
+        var source = string.Concat(Workflows.AsSpan(0, position), after, Workflows.AsSpan(position + before.Length));
+        var (compilation, _) = Compile(source);
+        Assert.Contains(Problems(compilation), problem => problem.Id == error);
+    }
 }

@@ -37,7 +37,22 @@ if (WorkRuntime.Continue(method, 0, command, context, hasAnswer: true, result) i
     Handled<Command, Event> { Events: [{ Value: Added { Value: 3 } }] })
     throw new InvalidOperationException("Pinned dispatch or continuation lookup failed.");
 
-Console.WriteLine("Native AOT smoke passed: typed work, pinned dispatch and continuation lookup.");
+var workflow = SmokeWorkflow.Definition.Activate(provider);
+var workflowId = new WorkflowId("smoke");
+var journal = new SmokeJournal();
+var firstReplay = new WorkflowReplay(journal);
+if (workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflow.Definition.Name, "smoke", firstReplay), out _)
+    || firstReplay.Pending is not { Request: WorkflowCallRequest call } pending)
+    throw new InvalidOperationException("The workflow did not suspend at its durable call.");
+var answer = await WorkRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, provider,
+    new WorkDelivery("smoke/1", 1), CancellationToken.None);
+journal.Append(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.Value).WithAnswer(answer), static () => { });
+var secondReplay = new WorkflowReplay(journal);
+if (!workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflow.Definition.Name, "smoke", secondReplay), out var outcome)
+    || outcome != 6)
+    throw new InvalidOperationException("The workflow did not replay its committed answer.");
+
+Console.WriteLine("Native AOT smoke passed: typed work, pinned dispatch, continuation lookup and workflow replay.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>
 {
@@ -62,4 +77,28 @@ public sealed class Calculator
 {
     [DurableOperation("smoke.calculate")]
     public Task<int> CalculateAsync(int value, CancellationToken ct) => Task.FromResult(value);
+}
+
+public sealed record SmokeCancel;
+public readonly union SmokeSignal(SmokeCancel);
+
+public sealed class SmokeWorkflow(Calculator calculator) : Workflow<int, SmokeSignal, int>
+{
+    public static readonly WorkflowType<int, SmokeSignal, int> Definition = Define<SmokeWorkflow>();
+
+    protected override async Durable<int> Run(int input, WorkflowContext<SmokeSignal> ctx) =>
+        input + await ctx.Call(() => calculator.CalculateAsync(input, Durable.Token));
+}
+
+internal sealed class SmokeJournal : IWorkflowJournal
+{
+    private StoredWorkflowStep? _step;
+
+    public StoredWorkflowStep? Read(int step) => _step?.Step == step ? _step : null;
+
+    public void Append(IDurableJournalRecord record, Action committed)
+    {
+        _step = (StoredWorkflowStep)record;
+        committed();
+    }
 }
