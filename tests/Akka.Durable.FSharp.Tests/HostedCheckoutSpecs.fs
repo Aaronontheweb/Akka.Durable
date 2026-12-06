@@ -200,6 +200,11 @@ let private system (host: IHost) = host.Services.GetRequiredService<ActorSystem>
 let private checkout host = Checkout.Definition.Ref(system host, WorkflowId order.Order)
 
 [<Fact>]
+let ``the FSharp definition factory retains its compiler inlining guard`` () =
+    let factory = nonNull (typeof<FSharpWorkflow<PlaceOrder, CheckoutSignal, CheckoutOutcome>>.GetMethod("Define"))
+    Assert.True(factory.IsDefined(typeof<NoCompilerInliningAttribute>, false))
+
+[<Fact>]
 let ``FSharp checkout reserves and charges in order with native payloads`` () = task {
     use fixture = new Fixture()
     let provider = CheckoutService()

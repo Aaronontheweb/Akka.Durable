@@ -95,5 +95,7 @@ type FSharpWorkflow<'Input, 'Signal, 'Outcome when 'Input : not null and 'Signal
     override this.Run(input, context: WorkflowContext<'Signal>) =
         this.Run(input, FSharpWorkflowContext(context))
 
+    // Only this assembly can call the core factory through InternalsVisibleTo.
+    [<NoCompilerInlining>]
     static member Define<'Workflow when 'Workflow :> FSharpWorkflow<'Input, 'Signal, 'Outcome>>(name: string) =
         WorkflowBase<'Input, 'Signal, 'Outcome>.DefineWorkflow<'Workflow>(name)
