@@ -26,7 +26,6 @@ public interface IDurableObserver
 | `Command` | A command sent to the entity. | `null` |
 | `Timer` | A timer that fired. | The timer's key. |
 | `WorkAnswer` | A work continuation. | The work ID. |
-| `AfterRecovery` | The library's own work after the entity recovered. No command decided it, so `Command` is `null`. Only workflows have this today. | `null` |
 
 The library's own records are not events. Work requests, attempts and settlements appear only through `WorkMoved`. A union event or command is shown as the case it holds.
 

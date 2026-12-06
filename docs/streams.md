@@ -166,7 +166,7 @@ return DurableSource.Watch(order)
     {
         Open => new OrderView("Open", "Waiting for the warehouse"),
         Packed p => new OrderView("Packed", $"Handed to {p.Carrier}"),
-        Arrived a => new OrderView("Delivered", $"Tracking {a.Tracking}"),
+        Arrived a => new OrderView("Arrived", $"Tracking {a.Tracking}"),
     })
     // Watching an entity never ends by itself. Stop at the last state you care about.
     .TakeWhile(view => !view.IsDelivered, inclusive: true)

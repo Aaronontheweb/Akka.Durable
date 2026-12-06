@@ -38,6 +38,6 @@ Pass the same signal ID if you retry delivery. The run stores accepted signals i
 
 `GetStatusAsync` reports the current step, operation and description. `PendingCall` names the outstanding service call. `NextWake` gives the active reminder time. `History` contains committed answers in step order. `ConsumedSignals` lists the IDs of the signals a step consumed. A finished run reports its outcome. A parked run reports the replay error and its step. `WaitForStatusAsync` waits for a matching live status. `WatchStatusAsync` streams snapshots through the finished snapshot. `WaitForOutcome` returns the finished outcome.
 
-The alpha.2 `WorkflowDefinition` API has its own [workflow guide](https://github.com/Aaronontheweb/Akka.Durable/blob/0.2.0-alpha.2/docs/workflows.md).
+See [Migrate to 0.2](migrating-to-0.2.md#move-an-alpha2-workflow-to-durable-await) to move an alpha.2 workflow.
 
 Next: [Workflow tutorial](workflow-tutorial.md).

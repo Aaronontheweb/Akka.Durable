@@ -4,7 +4,7 @@ Part of the [Akka.Durable guide](../README.md#guide).
 
 ## Replace entity effects with work
 
-| In 0.1.0-alpha.11 | In 0.2.0-alpha.2 |
+| In 0.1.0-alpha.11 | In 0.2.0-alpha.3 |
 |---|---|
 | Effect record, entity `IEffectHandler` and `AddEffectHandler` | Call an ordinary DI service with `Work<…>.Call`. Put the call in a decision with `Then`. |
 | `Execute` or `Run` in an entity decision | Use `Call` and `Then`. Use `ctx.Then(work)` when there is no event to write. |
@@ -16,10 +16,10 @@ Part of the [Akka.Durable guide](../README.md#guide).
 | Retry policy on the entity handler registration | Pass the retry policy on the call. Bounded policies require `gaveUp:`. |
 | `Send` to an entity or `Tell` from a decision | Use a typed `Ask` for an entity command that declares `IReplies`, or `Signal` for a workflow signal. Use `Call` for another service or destination. |
 | `.Uses(workflow)`, `.Start(workflow, …)` and `.Notify(workflow, …)` on a decision | Remove `.Uses`. Host the workflow with `WithDurableWorkflow`. Record `workflow.Start(id, input)` or `workflow.Of(id).Signal(signal)` with `Then`. |
-| `.Cancel(workflow, …)` from an entity decision | Put the cancellation in an application service call using the workflow ref's `Cancel` method. |
+| `.Cancel(workflow, …)` from an entity decision | Send a case from the workflow's signal union. Chain the next action from the signal's continuation when order matters. |
 | `EntityOptions.EffectTimeout` | Use `EntityOptions.WorkTimeout`. It applies to each try. |
-| `WorkflowDefinition` initializer named `Start` | Set the initializer with `InitialState`. `Start(id, input)` creates work for an entity to start a workflow. |
-| Workflow handler registered with `AddEffectHandler` | Use `AddWorkflowEffectHandler<TEffect, TOutcome, THandler>`. Workflow handlers keep their retry policy on the registration. |
+| `WorkflowDefinition` initializer named `Start` | Put the workflow sequence in `Run`. `Start(id, input)` creates work for an entity to start a workflow. |
+| Workflow handler registered with `AddEffectHandler` | Register the service in DI. Call it with `ctx.Call` and pass the retry policy on the call. |
 | `EffectMoved`, `EffectObserved`, `EffectStage` and `CauseKind.EffectAnswer` | Use `WorkMoved`, `WorkObserved`, `WorkStage` and `CauseKind.WorkAnswer`. |
 
 `Ask` and `Tell` on refs used by application code still work. The table applies to work returned by a decision.
@@ -60,7 +60,9 @@ static ReceiptDecision OnSendFailed(ReceiptState state, WorkGiveUpReason reason,
 
 Register `IReceiptSender` with DI. Pin `SendAsync` with `[DurableOperation("receipts.send.v1")]` on the service contract if it needs a stable name. Pin a continuation with `[DurableContinuation("receipts.sent.v1")]` the same way. Keep the method signature stable when moving a pin.
 
-For a pure test, get the work with `decision.WorkItems()`. Use `item.Inspect()` to read its arguments and policy. Call `item.Answer(state, ctx)` or `item.GiveUp(state, ctx, reason)` to check the next decision.
+The framework stores standalone enum call arguments and `with:` values. It stores the enum type and underlying number. Keep the type and the numbers already in your journal, or use a clean store for those records. Recovery fails if it cannot resolve the type or find the stored value.
+
+For a pure test, get the work with `decision.WorkItems()`. Call `item.Inspect()` and read `StoredCall.BusinessArguments` for the business values. Use `StoredCall.Arguments` to include the injected token and delivery slots. Call `item.Answer(state, ctx)` or `item.GiveUp(state, ctx, reason)` to check the next decision.
 
 ## Move an alpha.2 workflow to durable await
 
@@ -98,11 +100,13 @@ public sealed class AwaitPayment : Workflow<InvoiceInput, InvoiceSignal, Invoice
 }
 ```
 
-Pass the typed address to `WithDurableWorkflow`. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use `Work.Start` with `then:` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
+Pass the typed address to `WithDurableWorkflow`. Register call services with DI and remove `AddWorkflowEffectHandler` registrations. Move retry and give-up decisions to each `ctx.Call`. Use `WorkDelivery` with `Durable.Delivery` for a stable call ID. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use `Work.Start` with `then:` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
+
+F# code can host and call the workflow through its typed address. Write `Run` in C#. The F# `task` builder returns a regular `Task`.
 
 For a workflow Streams stage, pass `id => Definition.Ref(system, id)` instead of `IWorkflowRefs`. `Notify` takes an ID, a typed signal and a stable signal ID. It emits `WorkflowSignalStatus`. The workflow takes an accepted signal from the inbox at its next wait. `Until` and `Watch` now report `WorkflowRunStatus<TOutcome>`.
 
-The new engine has its own journal records. Begin a new run with the new engine and drain any old runs before switching off their host. To upgrade the code of a run started by the new engine, see [Workflow versioning](workflow-versioning.md).
+Alpha.3 removes the alpha.2 workflow engine and its `durable-wf-*` serializers. Drain alpha.2 runs on alpha.2 before cutover. Start new runs with clean workflow storage. Include the old workflow journals, snapshots and reminder rows in the storage cutover. Alpha.3 cannot recover those runs. To upgrade the code of a run started by the new engine, see [Workflow versioning](workflow-versioning.md).
 
 ## Stored data
 

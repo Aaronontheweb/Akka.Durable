@@ -6,12 +6,13 @@
 * **Child workflows.** Start children at deterministic IDs. Wait for a child's outcome or join several children. An entity can also attach an outcome continuation when it starts a workflow.
 * **Run inspection.** Read the current step, pending call, next wake and committed answers by run ID. An Akka.Persistence read adapter can update a stored step.
 
-**What you change from 0.2.0-alpha.2.** To move a workflow, use a `Workflow<TInput, TSignal, TOutcome>` class and a typed address. Move cancellation into the signal union. Start new runs with the new format. Keep the default input version on the old path when you later change a durable-await workflow.
+**What you change from 0.2.0-alpha.2.** To move a workflow, use a `Workflow<TInput, TSignal, TOutcome>` class and a typed address. Move cancellation into the signal union. Drain alpha.2 runs before cutover and start new runs with clean workflow storage. This release removes `WorkflowDefinition`, the old refs, workflow effect handlers and the `durable-wf-*` serializers. Keep the default input version on the old path when you later change a durable-await workflow.
 
 * **Streams.** Workflow stages use the durable run refs. `Notify` takes a stable signal ID and reports inbox delivery. `Until` and `Watch` observe run status.
 * **Recovery checks.** Process-kill tests recover the SQLite journal. A two-node test moves a sharded run during its wait.
 
-The legacy workflow engine is still present in this draft. Its retirement remains release work.
+* **Enum values.** Standalone enum arguments and `with:` values use the framework serializer. Recovery fails with the type and value when a stored number is no longer valid for the enum.
+* **Work inspection.** `StoredCall.BusinessArguments` shows the business values in order. `StoredCall.Arguments` exposes every slot, including the delivery and cancellation placeholders.
 
 #### 0.2.0-alpha.2 December 5th 2026 ####
 
