@@ -1,3 +1,15 @@
+#### 0.2.0-alpha.3 Unreleased ####
+
+**Durable await workflows.** Write a process as an `async Durable<TOutcome>` method. The journal keeps each step's answer and identity. A replay uses those answers and parks at the first incompatible step.
+
+* **Calls, signals and deadlines.** Use `ctx.Call` for service I/O, a typed entity `Ask` for commands, and `Wait` for signals and deadlines. Signals have a durable inbox. Deadlines use Akka.Reminders.
+* **Child workflows.** Start children at deterministic IDs. Wait for a child's outcome or join several children. An entity can also attach an outcome continuation when it starts a workflow.
+* **Run inspection.** Read the current step, pending call, next wake and committed answers by run ID. An Akka.Persistence read adapter can update a stored step.
+
+**What you change from 0.2.0-alpha.2.** To move a workflow, use a `Workflow<TInput, TSignal, TOutcome>` class and a typed address. Move cancellation into the signal union. Start new runs with the new format. Keep the default input version on the old path when you later change a durable-await workflow.
+
+The legacy workflow engine and its Streams stages are still present in this draft. Their retirement and the Sdkbin migration checks remain open.
+
 #### 0.2.0-alpha.2 December 5th 2026 ####
 
 **Entity work follow-ups from the first application port.** Calls carry common scalar values directly. Pinned methods can move. Pure decision tests can read work and drive its continuations with the core package.

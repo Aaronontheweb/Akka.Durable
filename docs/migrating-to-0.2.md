@@ -62,6 +62,14 @@ Register `IReceiptSender` with DI. Pin `SendAsync` with `[DurableOperation("rece
 
 For a pure test, get the work with `decision.WorkItems()`. Use `item.Inspect()` to read its arguments and policy. Call `item.Answer(state, ctx)` or `item.GiveUp(state, ctx, reason)` to check the next decision.
 
+## Move an alpha.2 workflow to durable await
+
+Keep the input, outside signal cases and outcome union. Put the sequence in an `async Durable<TOutcome> Run` method on a `Workflow<TInput, TSignal, TOutcome>` class. Put I/O in `ctx.Call` and use the timed `Wait` overload for business dates. Move the cancel case into the signal union.
+
+Pass the typed address to `WithDurableWorkflow`. Use `Definition.Ref(system, id)` for application calls. Use `Work.Start` with `then:` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for the new shape.
+
+The new engine has its own journal records. Begin a new run with the new engine and drain any old runs before switching off their host. To upgrade the code of a run started by the new engine, see [Workflow versioning](workflow-versioning.md).
+
 ## Stored data
 
 Pending 0.1 entity effect records do not recover in 0.2. Drain pending work while the application is still on 0.1, or reset the affected data before starting 0.2. Stop writers before switching versions.

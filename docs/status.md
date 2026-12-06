@@ -10,15 +10,15 @@ Use `GetPendingWorkAsync()` to see outstanding work by operation and continuatio
 
 Entities run locally or with Cluster Sharding. A caller can read, wait for, or watch state. Streams put bounded Akka.Streams stages over entity and workflow references.
 
-The Native AOT smoke checks command conversion, typed replies, and construction of calls and asks.
+The Native AOT smoke checks command conversion, typed replies, construction of calls and asks, and replay of a durable workflow call.
 
 ```sh
 dotnet publish tests/Akka.Durable.AotSmoke -c Release -r linux-x64 -p:PublishAot=true -o ./artifacts/aot-smoke
 ./artifacts/aot-smoke/Akka.Durable.AotSmoke
 ```
 
-## Workflow direction
+## Durable await
 
-The current engine runs workflows defined with `WorkflowDefinition`. It has typed input and facts, reminders, retries and a final outcome. An entity can start a workflow by ID and deliver signals to it.
+The working tree adds `Workflow<TInput, TSignal, TOutcome>` for runs that replay an async method. A run can call services, ask entities, wait for signals and deadlines, and start and join children. An entity can receive a run's outcome in a named continuation. A run status shows its pending step, next wake and committed answers.
 
-Durable await, child workflows and outcome continuations are planned for alpha.2. Temporary workflows are planned for alpha.3.
+The alpha.2 workflow engine and its tests are still present. The legacy Streams workflow stages use that engine. Retirement of the old engine and the Sdkbin migration checks remain release work. Temporary workflows are planned for alpha.4.

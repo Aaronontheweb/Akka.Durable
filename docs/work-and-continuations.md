@@ -41,7 +41,7 @@ The runtime checks `@while` against the current state before each try. A false g
 
 - `TargetEntity.At(id).Ask(command)` sends an entity command. Use `PaymentWork.Ask(target, command, policy, then: ...)` to bind a continuation to the command's reply type. With no continuation, any reply acknowledges the work.
 - `SomeWorkflow.Of(id).Signal(signal)` sends a case from that workflow's signal protocol. Delivery continues until the workflow acknowledges it.
-- `SomeWorkflow.Start(id, input)` starts a workflow by ID. In alpha.1, the start acknowledgement settles the work. An outcome continuation is planned for the durable-await workflow engine.
+- `SomeWorkflow.Start(id, input)` starts a workflow by ID. The start acknowledgement settles the work. `InvoiceWork.Start(workflow, id, input, then: OnOutcome)` waits for the outcome and gives it to the continuation.
 
 ## Keep stored names stable
 
@@ -57,4 +57,4 @@ Use `.Describe(...)` to give stuck-work alerts the business context. By default,
 
 ## Workflow lifetimes
 
-A durable workflow keeps its progress across a process restart. Its deadlines use the reminder store. Temporary workflows are planned for alpha.3. They keep progress in memory and release their resources on completion. A temporary run loses its progress when the process stops. Entity start work targets durable workflows.
+A durable workflow keeps its progress across a process restart. Its deadlines use the reminder store. Temporary workflows are planned for alpha.4. They keep progress in memory and release their resources on completion. A temporary run loses its progress when the process stops. Entity start work targets durable workflows.
