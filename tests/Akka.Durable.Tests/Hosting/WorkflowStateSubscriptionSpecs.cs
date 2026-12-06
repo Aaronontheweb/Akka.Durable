@@ -1,168 +1,148 @@
-using Akka.Durable.Tests.Fixtures.Checkouts;
+using Akka.Cluster.Hosting;
+using Akka.Durable.TestKit;
+using Akka.Hosting;
+using Akka.Remote.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-/// <summary>
-/// What a caller sees from <c>WatchStateAsync</c>, <c>WaitForStateAsync</c> and <c>WaitForOutcome</c> on a workflow
-/// ref, in local and in sharded hosting.
-/// </summary>
-public abstract class WorkflowStateSubscriptionSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
-{
-    private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(400);
+using Snapshot = StateSnapshot<WorkflowRunStatus<string>>;
 
-    // The first message of a sharded host waits for the cluster and the shard coordinator.
+/// <summary>Run status subscriptions in local and sharded hosting.</summary>
+public abstract class WorkflowStateSubscriptionSpecs(ITestOutputHelper output) : DurableEntityTestKit(output)
+{
+    private readonly TaskCompletionSource<int> _price = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(400);
+    protected abstract bool Sharded { get; }
     protected override TimeSpan DefaultAskTimeout => TimeSpan.FromSeconds(30);
 
-    private static TaskCompletionSource<CheckoutFact> Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
+        services.AddSingleton<IAwaitPrice>(new AwaitPriceService(_price.Task));
 
-    /// <summary>The task has not finished after a short real window.</summary>
+    protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider)
+    {
+        if (Sharded)
+            builder.WithRemoting("localhost", 0).WithClustering().AddStartup((system, _) =>
+            {
+                var cluster = Akka.Cluster.Cluster.Get(system);
+                cluster.Join(cluster.SelfAddress);
+            });
+        builder.WithCustomSerializer(AwaitInvoiceSerializer.CreateSerializerDetails)
+            .WithDurableWorkflow(AwaitPriceV1.Definition, Sharded ? new ShardedHosting() : null);
+    }
+
+    private WorkflowRunRef<AwaitInvoice, AwaitInvoiceSignal, string> Run(string id) =>
+        AwaitPriceV1.Definition.Ref(Sys, new WorkflowId(id));
+
     private Task StillWaiting(Task task) =>
         Assert.ThrowsAsync<TimeoutException>(() => task.WaitAsync(Short, TestCancellation));
 
-    private static string Label(StateSnapshot<WorkflowStatus<CheckoutState, CheckoutOutcome>> snapshot) =>
-        snapshot.State.Value switch
-        {
-            WorkflowNotStarted => "not started",
-            WorkflowRunning<CheckoutState> running => running.StateName,
-            WorkflowFinished<CheckoutOutcome> finished => $"finished {finished.Outcome.Value!.GetType().Name}",
-            _ => "unknown",
-        };
-
     [Fact]
-    public async Task WatchStateAsync_gives_not_started_then_each_state_then_the_outcome_and_ends()
+    public async Task WatchStatusAsync_gives_not_started_then_each_step_then_the_outcome_and_ends()
     {
-        var reserve = Gate();
-        var charge = Gate();
-        Services.Reserve = (_, ct) => reserve.Task.WaitAsync(ct);
-        Services.Charge = (_, ct) => charge.Task.WaitAsync(ct);
-        var checkout = CheckoutRef("w1");
-        await using var reader = StreamReader<StateSnapshot<WorkflowStatus<CheckoutState, CheckoutOutcome>>>
-            .Open(checkout.WatchStateAsync, TestCancellation);
-
-        var read = new List<StateSnapshot<WorkflowStatus<CheckoutState, CheckoutOutcome>>>();
+        var run = Run("w1");
+        await using var reader = StreamReader<Snapshot>.Open(run.WatchStatusAsync, TestCancellation);
+        var read = new List<Snapshot>();
         var first = await reader.NextAsync();
         read.Add(first);
-        Assert.IsType<WorkflowNotStarted>(first.State.Value);
+        Assert.Equal(WorkflowRunState.NotStarted, first.State.State);
         Assert.Equal(0, first.SequenceNr);
 
-        Assert.IsType<Started>((await checkout.Start(new PlaceOrder("w1", 500), AskCancellation())).Value);
-        read.AddRange(await reader.ReadUntilAsync(s => Label(s) == nameof(Reserving)));
+        Assert.IsType<Started>((await run.Start(new AwaitInvoice("w1"), AskCancellation())).Value);
+        read.AddRange(await reader.ReadUntilAsync(s => s.State.PendingCall is not null));
+        Assert.Equal(1, read[^1].State.Step);
 
-        reserve.SetResult((CheckoutFact)new Reserved("res-w1"));
-        read.AddRange(await reader.ReadUntilAsync(s => Label(s) == nameof(Charging)));
+        _price.SetResult(100);
+        read.AddRange(await reader.ReadUntilAsync(s => s.State.Step == 2));
+        Assert.Equal(100, Assert.Single(read[^1].State.History).ReadAnswer());
 
-        charge.SetResult((CheckoutFact)new Charged("charge-w1"));
-        read.AddRange(await reader.ReadUntilAsync(s => s.State.Value is WorkflowFinished<CheckoutOutcome>));
-
-        // The stream ends on its own, after the finished snapshot.
+        await run.Signal(new AwaitVoid("cancelled", "operator"), "cancel", AskCancellation());
+        read.AddRange(await reader.ReadUntilAsync(s => s.State.State == WorkflowRunState.Finished));
         await reader.ExpectEndAsync();
 
-        var labels = read.Select(Label).Aggregate(new List<string>(), (all, label) =>
-        {
-            if (all.Count == 0 || all[^1] != label) all.Add(label);
-            return all;
-        });
-        Assert.Equal(["not started", nameof(Reserving), nameof(Charging), $"finished {nameof(OrderPlaced)}"], labels);
-
-        var finished = Assert.IsType<WorkflowFinished<CheckoutOutcome>>(read[^1].State.Value);
-        Assert.Equal(new OrderPlaced("charge-w1"), finished.Outcome.Value);
+        Assert.Equal("100/cancelled/operator", read[^1].State.Outcome);
         Assert.Equal(read.Select(s => s.SequenceNr).Order(), read.Select(s => s.SequenceNr));
-        Assert.Equal(await checkout.GetStateAsync(AskCancellation()), read[^1]);
+        var latest = await run.WaitForStatusAsync(s => s.State == WorkflowRunState.Finished, AskCancellation());
+        Assert.Equal(read[^1].SequenceNr, latest.SequenceNr);
+        Assert.Equal(read[^1].State.History.AsEnumerable(), latest.State.History);
+        Assert.Equal(read[^1].State.Outcome, latest.State.Outcome);
     }
 
     [Fact]
-    public async Task WatchStateAsync_of_a_finished_workflow_gives_the_outcome_and_ends()
+    public async Task WatchStatusAsync_of_a_finished_workflow_gives_the_outcome_and_ends()
     {
-        var checkout = CheckoutRef("w2");
-        await checkout.Start(new PlaceOrder("w2", 100), AskCancellation());
-        await checkout.WaitForOutcome(AskCancellation());
-
-        await using var reader = StreamReader<StateSnapshot<WorkflowStatus<CheckoutState, CheckoutOutcome>>>
-            .Open(checkout.WatchStateAsync, TestCancellation);
-
-        var only = await reader.NextAsync();
-        Assert.Equal("finished OrderPlaced", Label(only));
+        var run = Run("w2");
+        await Finish(run);
+        await using var reader = StreamReader<Snapshot>.Open(run.WatchStatusAsync, TestCancellation);
+        Assert.Equal("100/cancelled/operator", (await reader.NextAsync()).State.Outcome);
         await reader.ExpectEndAsync();
     }
 
     [Fact]
     public async Task WaitForOutcome_returns_the_outcome_of_a_workflow_that_finishes_later()
     {
-        var reserve = Gate();
-        Services.Reserve = (_, ct) => reserve.Task.WaitAsync(ct);
-        var checkout = CheckoutRef("w3");
-        await checkout.Start(new PlaceOrder("w3", 100), AskCancellation());
-
-        var wait = checkout.WaitForOutcome(AskCancellation());
+        var run = Run("w3");
+        await run.Start(new AwaitInvoice("w3"), AskCancellation());
+        var wait = run.WaitForOutcome(AskCancellation());
         await StillWaiting(wait);
-
-        reserve.SetResult((CheckoutFact)new Reserved("res-w3"));
-
-        Assert.Equal(new OrderPlaced("charge-w3"), (await wait).Value);
+        await run.Signal(new AwaitVoid("cancelled", "operator"), "cancel", AskCancellation());
+        _price.SetResult(100);
+        Assert.Equal("100/cancelled/operator", await wait);
     }
 
     [Fact]
     public async Task WaitForOutcome_returns_the_outcome_of_a_workflow_that_is_already_finished()
     {
-        var checkout = CheckoutRef("w4");
-        await checkout.Start(new PlaceOrder("w4", 100), AskCancellation());
-        await checkout.WaitForOutcome(AskCancellation());
-
-        Assert.Equal(new OrderPlaced("charge-w4"), (await checkout.WaitForOutcome(AskCancellation())).Value);
+        var run = Run("w4");
+        await Finish(run);
+        Assert.Equal("100/cancelled/operator", await run.WaitForOutcome(AskCancellation()));
     }
 
     [Fact]
-    public async Task WaitForOutcome_throws_InvalidOperationException_for_a_workflow_that_has_not_been_started()
-    {
-        var checkout = CheckoutRef("never");
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => checkout.WaitForOutcome(AskCancellation()));
-    }
+    public async Task WaitForOutcome_throws_InvalidOperationException_for_a_workflow_that_has_not_been_started() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run("never").WaitForOutcome(AskCancellation()));
 
     [Fact]
     public async Task WaitForOutcome_throws_OperationCanceledException_when_its_token_fires()
     {
-        var reserve = Gate();
-        Services.Reserve = (_, ct) => reserve.Task.WaitAsync(ct);
-        var checkout = CheckoutRef("w5");
-        await checkout.Start(new PlaceOrder("w5", 100), AskCancellation());
+        var run = Run("w5");
+        await run.Start(new AwaitInvoice("w5"), AskCancellation());
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestCancellation);
-        var wait = checkout.WaitForOutcome(cts.Token);
+        var wait = run.WaitForOutcome(cts.Token);
         await StillWaiting(wait);
-
         await cts.CancelAsync();
-
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
     }
 
     [Fact]
-    public async Task WaitForStateAsync_returns_the_first_status_that_satisfies_the_predicate()
+    public async Task WaitForStatusAsync_returns_the_first_status_that_satisfies_the_predicate()
     {
-        var charge = Gate();
-        Services.Charge = (_, ct) => charge.Task.WaitAsync(ct);
-        var checkout = CheckoutRef("w6");
-
-        var wait = checkout.WaitForStateAsync(
-            status => status.Value is WorkflowRunning<CheckoutState> { State.Value: Charging }, AskCancellation());
-        await checkout.Start(new PlaceOrder("w6", 100), AskCancellation());
-
+        var run = Run("w6");
+        var wait = run.WaitForStatusAsync(status => status.Step == 2, AskCancellation());
+        await run.Start(new AwaitInvoice("w6"), AskCancellation());
+        _price.SetResult(100);
         var found = await wait;
-
-        Assert.Equal(nameof(Charging), Label(found));
-        Assert.Equal(await checkout.GetStateAsync(AskCancellation()), found);
-        charge.SetResult((CheckoutFact)new Charged("c"));
+        Assert.Equal("Wait", found.State.Operation?.Kind);
+        Assert.Equal(100, Assert.Single(found.State.History).ReadAnswer());
+        Assert.Equal(found.SequenceNr, (await run.WaitForStatusAsync(status => status.Step == 2, AskCancellation())).SequenceNr);
     }
 
     [Fact]
-    public async Task WaitForStateAsync_returns_at_once_when_the_workflow_already_satisfies_the_predicate()
+    public async Task WaitForStatusAsync_returns_at_once_when_the_workflow_already_satisfies_the_predicate()
     {
-        var checkout = CheckoutRef("w7");
-
-        var found = await checkout.WaitForStateAsync(s => s.Value is WorkflowNotStarted, AskCancellation(TimeSpan.FromSeconds(10)));
-
-        Assert.Equal("not started", Label(found));
+        var found = await Run("w7").WaitForStatusAsync(status => status.State == WorkflowRunState.NotStarted, AskCancellation());
+        Assert.Equal(WorkflowRunState.NotStarted, found.State.State);
         Assert.Equal(0, found.SequenceNr);
+    }
+
+    private async Task Finish(WorkflowRunRef<AwaitInvoice, AwaitInvoiceSignal, string> run)
+    {
+        await run.Start(new AwaitInvoice(run.Id.Value), AskCancellation());
+        await run.Signal(new AwaitVoid("cancelled", "operator"), "cancel", AskCancellation());
+        _price.SetResult(100);
+        await run.WaitForOutcome(AskCancellation());
     }
 }
 

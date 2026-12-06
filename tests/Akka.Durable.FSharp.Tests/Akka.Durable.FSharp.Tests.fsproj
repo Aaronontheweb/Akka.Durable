@@ -7,9 +7,12 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="TypedRequestSpecs.fs" />
-    <Compile Include="WorkflowStateNameSpecs.fs" />
     <Compile Include="CheckoutWorkflowSpecs.fs" />
+    <Compile Include="HostedCheckoutSpecs.fs" />
+    <Compile Include="CompileSpecs.fs" />
+    <ProjectReference Include="../../src/Akka.Durable.FSharp/Akka.Durable.FSharp.fsproj" />
     <ProjectReference Include="../../src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />
+    <ProjectReference Include="../Akka.Durable.CrashHost/Akka.Durable.CrashHost.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FSharp.Core" />

@@ -1,5 +1,5 @@
 using Akka.Durable.Streams;
-using Akka.Durable.Tests.Fixtures.Checkouts;
+
 using Akka.Streams;
 using Akka.Streams.Dsl;
 
@@ -33,7 +33,13 @@ public sealed record PrintLabel(string Shipment);
 public sealed record LabelOutcome(string File);
 
 /// <summary>A request from a support tool to try an order again.</summary>
-public sealed record RetryRequest(string Order);
+public sealed record RetryRequest(string Order, string Id);
+public sealed record OperatorSaidRetry;
+public readonly union CheckoutSignal(OperatorSaidRetry);
+public sealed record PlaceOrder(string Order, int Total);
+public sealed record CheckoutOutcome(string Order);
+public sealed record AbortPrinting;
+public readonly union LabelSignal(AbortPrinting);
 
 public sealed record Open;
 public sealed record Packed(string Carrier);
@@ -43,7 +49,7 @@ public readonly union OrderState(Open, Packed, Arrived);
 /// <summary>What a page shows about one order.</summary>
 public sealed record OrderView(string Status, string Detail)
 {
-    public bool IsDelivered => Status == "Delivered";
+    public bool IsDelivered => Status == "Arrived";
 }
 
 public static class StreamDocSamples
@@ -51,7 +57,7 @@ public static class StreamDocSamples
     // The checkout workflow is the one from the Workflows page.
     public static Task StartPerOrder(
         Source<OrderMessage, NotUsed> orders,
-        IWorkflowRefs<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> checkouts,
+        Func<WorkflowId, WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome>> checkouts,
         Action<OrderMessage> retry,
         IMaterializer materializer)
     {
@@ -76,7 +82,7 @@ public static class StreamDocSamples
 
     public static Task<Done> StartThenCommit(
         Source<OrderMessage, NotUsed> orders,
-        IWorkflowRefs<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> checkouts,
+        Func<WorkflowId, WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome>> checkouts,
         Sink<(OrderMessage Input, Answer<StartResult<CheckoutOutcome>> Answer), NotUsed> park,
         Sink<OrderMessage, Task<Done>> commit,
         IMaterializer materializer)
@@ -121,7 +127,7 @@ public static class StreamDocSamples
 
     public static Task NotifyRetries(
         Source<RetryRequest, NotUsed> requests,
-        IWorkflowRefs<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> checkouts,
+        Func<WorkflowId, WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome>> checkouts,
         Action<string> report,
         IMaterializer materializer)
     {
@@ -129,19 +135,12 @@ public static class StreamDocSamples
         return requests
             .Via(DurableFlow.Notify(
                 checkouts,
-                (RetryRequest r) => (new WorkflowId(r.Order), new OperatorSaidRetry()),
+                (RetryRequest r) => (new WorkflowId(r.Order), (CheckoutSignal)new OperatorSaidRetry(), r.Id),
                 parallelism: 4,
                 timeout: TimeSpan.FromSeconds(5)))
             .Select(r => r.Answer switch
             {
-                // The answer is itself a union, so a switch names it first.
-                DeliveryResult<CheckoutOutcome> d => d switch
-                {
-                    Delivered => $"{r.Input.Order}: taken",
-                    Held => $"{r.Input.Order}: taken, decided when the work in flight ends",
-                    WorkflowNotStarted => $"{r.Input.Order}: no such checkout",
-                    AlreadyFinished<CheckoutOutcome> => $"{r.Input.Order}: already finished",
-                },
+                WorkflowSignalStatus d => $"{r.Input.Order}: {d}",
                 TimedOut => $"{r.Input.Order}: no answer in time",
                 Failed failed => $"{r.Input.Order}: failed, {failed.Error.Message}",
             })
@@ -151,8 +150,8 @@ public static class StreamDocSamples
 
     public static Task<Done> PrintLabels(
         Source<Shipment, NotUsed> shipments,
-        IWorkflowRefs<PrintLabel, string, string, LabelOutcome> labels,
-        Sink<(Shipment Input, Answer<StateSnapshot<WorkflowStatus<string, LabelOutcome>>> Answer), NotUsed> followUp,
+        Func<WorkflowId, WorkflowRunRef<PrintLabel, LabelSignal, LabelOutcome>> labels,
+        Sink<(Shipment Input, Answer<StateSnapshot<WorkflowRunStatus<LabelOutcome>>> Answer), NotUsed> followUp,
         Sink<Shipment, Task<Done>> attachToParcel,
         IMaterializer materializer)
     {
@@ -168,7 +167,7 @@ public static class StreamDocSamples
             .Via(DurableFlow.Until(
                 labels,
                 (Shipment s) => new WorkflowId($"label-{s.Number}"),
-                (s, status) => status is WorkflowFinished<LabelOutcome>,
+                (s, status) => status.State == WorkflowRunState.Finished,
                 parallelism: 8,
                 timeout: TimeSpan.FromSeconds(30)))
             // The label is not done in 30 seconds, or the wait failed: leave it to the follow-up.
@@ -189,7 +188,7 @@ public static class StreamDocSamples
             {
                 Open => new OrderView("Open", "Waiting for the warehouse"),
                 Packed p => new OrderView("Packed", $"Handed to {p.Carrier}"),
-                Arrived a => new OrderView("Delivered", $"Tracking {a.Tracking}"),
+                Arrived a => new OrderView("Arrived", $"Tracking {a.Tracking}"),
             })
             // Watching an entity never ends by itself. Stop at the last state you care about.
             .TakeWhile(view => !view.IsDelivered, inclusive: true)

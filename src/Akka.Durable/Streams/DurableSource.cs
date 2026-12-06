@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Akka.Streams.Dsl;
 
 namespace Akka.Durable.Streams;
@@ -30,20 +31,20 @@ public static class DurableSource
     }
 
     /// <summary>
-    /// The workflow's current snapshot, then one after each later write that holds events. Completes after the
-    /// <see cref="WorkflowFinished{TOutcome}"/> snapshot, because a finished workflow does not change.
+    /// The workflow's current status snapshot, then live changes. Completes after the
+    /// <see cref="WorkflowRunState.Finished"/> snapshot, because a finished workflow does not change.
     /// </summary>
     /// <remarks>
     /// A workflow that was never started does not complete this source. Bound it, as for an entity. When the stream
     /// stops, the subscription ends. A slow reader gets the newest snapshot it has not read, and always reads the
     /// finished one. Watching activates the workflow, so a source that stays materialized keeps it alive.
     /// </remarks>
-    public static Source<StateSnapshot<WorkflowStatus<TState, TOutcome>>, NotUsed> Watch<
-        TInput, TState, TFact, TOutcome>(
-        IWorkflowRef<TInput, TState, TFact, TOutcome> workflow)
-        where TState : notnull
+    public static Source<StateSnapshot<WorkflowRunStatus<TOutcome>>, NotUsed> Watch<
+        TInput, TSignal, TOutcome>(
+        WorkflowRunRef<TInput, TSignal, TOutcome> workflow)
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflow);
-        return Source.From(() => workflow.WatchStateAsync());
+        return Source.From(() => workflow.WatchStatusAsync());
     }
 }

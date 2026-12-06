@@ -54,7 +54,7 @@ public sealed record CampaignAnswered([property: AkkaField(0)] string Answer) : 
 
 /// <summary>A call to a workflow got no answer.</summary>
 [AkkaSerializable(Manifest = "billing-campaign-unreachable-v1")]
-public sealed record CampaignUnreachable([property: AkkaField(0)] GaveUpReason Reason) : IBillingProtocol;
+public sealed record CampaignUnreachable([property: AkkaField(0)] WorkGiveUpReason Reason) : IBillingProtocol;
 
 [AkkaSerializable(Manifest = "billing-command-v1")]
 public readonly union BillingCommand(
@@ -101,15 +101,15 @@ public static class Billing
         command switch
         {
             IssueBill c => ctx.Persist(new BillIssued())
-                .Then(Campaign.Definition.Start(CampaignOf(ctx.EntityId), InputOf(ctx.EntityId, c.DueAt)))
+                .Then(CampaignDelivery.Definition.Start(CampaignOf(ctx.EntityId), InputOf(ctx.EntityId, c.DueAt)))
                 .Reply(c, new BillingAck()),
 
             PayBill c => ctx.Persist(new BillPaid())
-                .Then(Campaign.Definition.Of(CampaignOf(ctx.EntityId)).Signal(new Paid()))
+                .Then(CampaignDelivery.Definition.Of(CampaignOf(ctx.EntityId)).Signal(new Paid()))
                 .Reply(c, new BillingAck()),
 
             StopCampaign c => ctx.None()
-                .Then(Campaign.Definition.Of(CampaignOf(ctx.EntityId)).Signal(new StopRequested(c.Reason, "billing")))
+                .Then(CampaignDelivery.Definition.Of(CampaignOf(ctx.EntityId)).Signal(new StopRequested(c.Reason, "billing")))
                 .Reply(c, new BillingAck()),
 
             CrashBilling => throw new InvalidOperationException("The billing entity was asked to crash."),

@@ -88,7 +88,7 @@ public sealed class HeaderHostingSpecs(ITestOutputHelper output) : DurableEntity
 
 /// <summary>
 /// The bump workflow sends a command to the railway from its work. Headers go as far as the workflow lives:
-/// after a restart, the work it re-derives has none.
+/// the start headers remain available when a run replays.
 /// </summary>
 public sealed class HeaderWorkflowSpecs(ITestOutputHelper output) : BumpWorkflowKit(output)
 {
@@ -102,7 +102,7 @@ public sealed class HeaderWorkflowSpecs(ITestOutputHelper output) : BumpWorkflow
 
     private Observations Seen => Host.Services.GetRequiredService<Observations>();
 
-    private EventSaved[] WorkflowEvents => [.. Seen.Events.Where(e => e.EntityType.Value == Bump.Definition.TypeName.Value)];
+    private EventSaved[] WorkflowEvents => [.. Seen.Events.Where(e => e.EntityType.Value == Bump.Definition.Name.Value)];
 
     [Fact]
     public async Task A_workflow_that_is_started_with_headers_carries_them_into_its_work_and_the_command_that_work_sends()
@@ -113,7 +113,9 @@ public sealed class HeaderWorkflowSpecs(ITestOutputHelper output) : BumpWorkflow
         await W1.WaitForOutcome(AskCancellation());
 
         // The start, and the fact that the railway's reply became: each decided with the headers of the start.
-        Assert.Equal(["WfStarted", "WfFactRecorded"], WorkflowEvents.Select(e => e.Event.GetType().Name));
+        Assert.IsType<RunStarted>(WorkflowEvents[0].Event);
+        Assert.Contains(WorkflowEvents, e => e.Event is StoredWorkflowStep { Key.Kind: "Ask" });
+        Assert.IsType<RunFinished>(WorkflowEvents[^1].Event);
         Assert.All(WorkflowEvents, e => HeaderAssert.Request("req-w", e.Headers));
 
         // The work ran with them restored, and its Send to the railway picked them up again.
@@ -122,26 +124,28 @@ public sealed class HeaderWorkflowSpecs(ITestOutputHelper output) : BumpWorkflow
     }
 
     [Fact]
-    public async Task Work_that_a_restart_re_derives_has_no_headers()
+    public async Task Replay_keeps_the_start_headers_when_a_wait_consumes_a_signal()
     {
         RequestIdPropagator.Current = "req-r";
-        await StartGated(Plan.Stay); // the work is in flight
+        await StartGated(Plan.Stay);
         RequestIdPropagator.Current = null;
         try
         {
+            Release();
+            await W1.WaitForStatusAsync(status => status.Step == 2, AskCancellation());
             await RestartWorkflow();
-
-            // After the restart the interrupted work gives up as a fact. The library decided it, not a command with headers.
-            await AwaitAssertAsync(() => Assert.Equal(["WfStarted", "WfFactRecorded"],
-                WorkflowEvents.Select(e => e.Event.GetType().Name)), cancellationToken: TestCancellation);
-            HeaderAssert.Request("req-r", WorkflowEvents[0].Headers);
-            Assert.Empty(WorkflowEvents[1].Headers);
+            await Notify(new BumpNoted("end: after restart"), "done");
+            await W1.WaitForOutcome(AskCancellation());
+            Assert.Single(WorkflowEvents, e => e.Event is RunStarted);
+            Assert.All(WorkflowEvents, e => HeaderAssert.Request("req-r", e.Headers));
+            Assert.Equal(1, Calls);
         }
         finally
         {
             Release();
         }
     }
+
 }
 
 /// <summary>
@@ -153,10 +157,7 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
         base.ConfigureTestServices(context, services);
-        services.AddSingleton<Observations>()
-            .AddDurableObserver<RecordingObserver>()
-            .AddDurableHeaderPropagator<RequestIdPropagator>();
-
+        services.AddDurableHeaderPropagator<RequestIdPropagator>();
     }
 
     [Fact]
@@ -166,7 +167,7 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
         await Issue("h1");
         RequestIdPropagator.Current = null;
 
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("h1");
+        await AwaitCampaign("h1", WorkflowRunState.Running);
 
         var seen = Host.Services.GetRequiredService<Observations>();
         var started = Assert.Single(seen.Work, e => e.Stage == WorkStage.Issued);
@@ -174,8 +175,8 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
         HeaderAssert.Is(RequestIdPropagator.Key, "req-b", started.Headers);
 
         // The library delivered the call with them restored, so the workflow's start carries them too.
-        var campaign = Assert.Single(seen.Events, e => e.EntityType.Value == Campaign.Definition.TypeName.Value);
-        Assert.IsType<WfStarted>(campaign.Event);
+        var campaign = Assert.Single(seen.Events, e => e.EntityType.Value == CampaignDelivery.BehindTransport.Name.Value && e.Event is RunStarted);
+        Assert.IsType<RunStarted>(campaign.Event);
         HeaderAssert.Is(RequestIdPropagator.Key, "req-b", campaign.Headers);
     }
 }

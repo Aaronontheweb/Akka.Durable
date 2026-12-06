@@ -99,29 +99,24 @@ public sealed class TypedContractSpecs
 
     public static TheoryData<string, bool> StatusReaders => new()
     {
-        { "Reserving => 0, Charging => 1, Undoing => 2, NeedsAttention => 3,", false },
-        { "Reserving => 0, Charging => 1, Undoing => 2,", true },
+        { "OrderPlaced => 0, OrderFailed => 1, OrderCancelled => 2,", false },
+        { "OrderPlaced => 0, OrderFailed => 1,", true },
     };
 
     /// <summary>
-    /// A status reader with no catch-all arm: the compiler checks it against every case of the state union, and
+    /// A status reader with no catch-all arm: the compiler checks it against every case of the outcome union, and
     /// reports CS8509 (an error under TreatWarningsAsErrors) when a case has no arm.
     /// </summary>
     [Theory]
     [MemberData(nameof(StatusReaders))]
-    public void A_status_reader_without_a_catch_all_arm_is_checked_against_every_state(string arms, bool reported)
+    public void A_status_reader_without_a_catch_all_arm_is_checked_against_every_outcome(string arms, bool reported)
     {
         var diagnostics = Diagnostics($$"""
             using Akka.Durable;
             using Akka.Durable.Tests.Fixtures.Checkouts;
             public static class Reader
             {
-                public static int Read(WorkflowStatus<CheckoutState, CheckoutOutcome> status) => status switch
-                {
-                    WorkflowNotStarted => -1,
-                    WorkflowRunning<CheckoutState> running => running.State switch { {{arms}} },
-                    WorkflowFinished<CheckoutOutcome> => -2,
-                };
+                public static int Read(WorkflowRunStatus<CheckoutOutcome> status) => status.Outcome switch { {{arms}} };
             }
             """);
 

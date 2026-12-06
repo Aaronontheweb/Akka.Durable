@@ -1,10 +1,13 @@
 using Akka.Durable.Tests.Fixtures;
 using Akka.Hosting;
 using Akka.Persistence.Sql.Hosting;
+using Akka.Reminders;
 using LinqToDB;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
+using CounterContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
+using CounterWork = Akka.Durable.Work<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 
 namespace Akka.Durable.Tests.Hosting;
 
@@ -25,16 +28,19 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
         return cts.Token;
     }
 
-    private async Task<IHost> StartHost(EntityDefinition<CounterState, CounterCommand, CounterEvent> definition)
+    private async Task<IHost> StartHost(EntityDefinition<CounterState, CounterCommand, CounterEvent> definition,
+        EnumService? service = null)
     {
         var host = new HostBuilder()
             .ConfigureServices(services =>
             {
                 services.AddDurableEntities();
+                if (service is not null) services.AddSingleton(service);
                 services.AddAkka("sql-round-trip", builder => builder
                     .WithSqlPersistence(
                         connectionString: $"Data Source={_databasePath}",
                         providerName: ProviderName.SQLiteMS)
+                    .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
                     .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
                     .WithDurableEntity(definition));
             })
@@ -91,6 +97,54 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
         WriteThenRecover(
             Counter.Definition with { Options = EntityOptions.Default with { SnapshotEvery = 2 } },
             expectedSnapshots: 1);
+
+    [Fact]
+    public async Task Standalone_enum_argument_and_context_survive_a_sqlite_restart()
+    {
+        var definition = Counter.Definition with
+        {
+            Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(3) },
+            Decide = (state, command, ctx) => command.Value is IncrementViaService request
+                ? ctx.Then(CounterWork.Call((EnumService service) => service.Read(EnumMode.Debit, Durable.Token),
+                    Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250)),
+                    with: EnumMode.Credit, then: EnumAnswer)).Reply(request, new Accepted())
+                : Counter.Decide(state, command, ctx),
+        };
+        var first = new EnumService(block: true);
+        using (var writer = await StartHost(definition, first))
+        {
+            await CounterRef(writer, "enum").Ask(new IncrementViaService(1, false), AskTimeout());
+            Assert.Equal(EnumMode.Debit, await first.Called.Task.WaitAsync(AskTimeout()));
+            await writer.StopAsync(Ct);
+        }
+
+        var second = new EnumService(block: false);
+        using var reader = await StartHost(definition, second);
+        var counter = CounterRef(reader, "enum");
+        var recovered = await counter.WaitForStateAsync(state => state.Count == 6, AskTimeout());
+        Assert.Equal(EnumMode.Debit, await second.Called.Task.WaitAsync(AskTimeout()));
+        Assert.Equal(6, recovered.State.Count);
+        Assert.Empty(await counter.GetPendingWorkAsync(AskTimeout()));
+        await reader.StopAsync(Ct);
+    }
+
+    private static Decision<CounterCommand, CounterEvent> EnumAnswer(CounterState state, int answer, EnumMode mode,
+        CounterContext ctx) => ctx.Persist(new Incremented(answer + (int)mode));
+
+    public enum EnumMode : sbyte { Debit = -4, Credit = 10 }
+
+    public sealed class EnumService(bool block)
+    {
+        private readonly TaskCompletionSource _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<EnumMode> Called { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<int> Read(EnumMode mode, CancellationToken cancellation)
+        {
+            Called.TrySetResult(mode);
+            if (block) await _answer.Task.WaitAsync(cancellation);
+            return (int)mode;
+        }
+    }
 
     public void Dispose()
     {

@@ -1,3 +1,20 @@
+#### 0.2.0-alpha.3 December 5th 2026 ####
+
+**Durable await workflows.** Write a process as an `async Durable<TOutcome>` method. The journal keeps each step's answer and identity. A replay uses those answers and parks at the first incompatible step.
+
+* **Calls, signals and deadlines.** Use `ctx.Call` for service I/O, a typed entity `Ask` for commands, and `Wait` for signals and deadlines. Signals have a durable inbox. Deadlines use Akka.Reminders.
+* **F# workflows.** Use `durable { }` in `FSharpWorkflow` with native F# signals and outcomes. `WithFSharpWorkflow` binds the protocol types. The builder rejects foreign awaits at compile time.
+* **Child workflows.** Start children at deterministic IDs. Wait for a child's outcome or join several children. An entity can also attach an outcome continuation when it starts a workflow.
+* **Run inspection.** Read the current step, pending call, next wake and committed answers by run ID. An Akka.Persistence read adapter can update a stored step.
+
+**What you change from 0.2.0-alpha.2.** To move a workflow, use a `Workflow<TInput, TSignal, TOutcome>` class and a typed address. Move cancellation into the signal union. Drain alpha.2 runs before cutover and start new runs with clean workflow storage. This release removes `WorkflowDefinition`, the old refs, workflow effect handlers and the `durable-wf-*` serializers. Keep the default input version on the old path when you later change a durable-await workflow.
+
+* **Streams in core.** Remove the `Aaron.Akka.Durable.Streams` package reference when upgrading from 0.2.0-alpha.2. The core package includes the same Streams API in the `Akka.Durable.Streams` namespace. Workflow stages use the durable run refs. `Notify` takes a stable signal ID and reports inbox delivery. `Until` and `Watch` observe run status.
+* **Recovery checks.** Process-kill tests recover the SQLite journal. A two-node test moves a sharded run during its wait.
+
+* **Enum values.** Standalone enum arguments and `with:` values use the framework serializer. Recovery fails with the type and value when a stored number is no longer valid for the enum.
+* **Work inspection.** `StoredCall.BusinessArguments` shows the business values in order. `StoredCall.Arguments` exposes every slot, including the delivery and cancellation placeholders.
+
 #### 0.2.0-alpha.2 December 5th 2026 ####
 
 **Entity work follow-ups from the first application port.** Calls carry common scalar values directly. Pinned methods can move. Pure decision tests can read work and drive its continuations with the core package.

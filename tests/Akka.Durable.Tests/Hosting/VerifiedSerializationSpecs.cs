@@ -41,18 +41,18 @@ public abstract class VerifiedSerializationWorkflowSpecs(ITestOutputHelper outpu
     [Fact]
     public async Task A_workflow_with_union_events_keeps_its_values_through_persists_a_restart_and_recovery()
     {
-        Services.Send = (_, _) => Task.FromResult<CampaignFact>(new ReminderSent());
         var longTime = TimeSpan.FromHours(1);
         var campaign = CampaignRef("v1");
         await campaign.Start(
             new Invoice("v1", DateTimeOffset.UtcNow + longTime, longTime, longTime, Reminders: 2), AskCancellation());
-        await campaign.Notify(new SendNow(), AskCancellation());
+        await campaign.Signal(new SendNow(), "now", AskCancellation());
 
-        await AwaitRunning("v1", running => Assert.Equal(new Pausing(1), StateOf(running)));
+        Assert.IsType<SendNow>(Assert.IsType<CampaignFact>(Assert.Single((await campaign.GetStatusAsync(AskCancellation())).History).ReadAnswer()).Value);
 
-        await RestartWorkflow("v1");
+        await StopWorkflow("v1");
+        await campaign.WaitForStatusAsync(s => s.Step == 2, AskCancellation());
 
-        await AwaitRunning("v1", running => Assert.Equal(new Pausing(1), StateOf(running)));
+        Assert.IsType<SendNow>(Assert.IsType<CampaignFact>(Assert.Single((await campaign.GetStatusAsync(AskCancellation())).History).ReadAnswer()).Value);
     }
 }
 

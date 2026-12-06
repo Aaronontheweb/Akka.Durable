@@ -82,7 +82,7 @@ await foreach (var snapshot in invoices.Get(id).WatchStateAsync(ct))
     await WriteStatusAsync(snapshot.State, snapshot.SequenceNr, ct);
 ```
 
-You get the current state first, then a snapshot after each write that holds events, after the entity applies the write. Every snapshot carries the journal's sequence number as the version of the state, and a slow reader of the stream gets the newest one. This is a live, best-effort push held in memory: nothing is journaled, a state can be missed while the entity restarts or moves, and a reaction that must happen belongs in recorded work. Workflow refs have the same two calls, and `WaitForOutcome` is built on the wait. See [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it).
+You get the current state first, then a snapshot after each write that holds events, after the entity applies the write. Every snapshot carries the journal's sequence number as the version of the state, and a slow reader of the stream gets the newest one. This is a live, best-effort push held in memory: nothing is journaled, a state can be missed while the entity restarts or moves, and a reaction that must happen belongs in recorded work. See [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it).
 
 ## You do not need to build an outbox. Akka.Durable has one.
 
@@ -94,9 +94,13 @@ ctx.Persist(new InvoicePaid(payment))
 
 The call and the event commit together. The library retries the call until it succeeds. Give the receiver the stable work ID in `Durable.Delivery.Id` so it can recognize retries. See [Work and continuations](docs/work-and-continuations.md).
 
+## Run a durable workflow
+
+A workflow uses an `async Durable<TOutcome>` method. Its journal keeps the answers to service calls, entity asks, signals, deadlines and child workflows. A restart runs the method again from its input with those answers. A typed signal union lets the compiler check how a wait handles each outcome. See the [workflow tutorial](docs/workflow-tutorial.md).
+
 ## Feed a stream. Start a workflow per element.
 
-`Aaron.Akka.Durable.Streams` puts Akka.Streams stages over the refs. Every stage is bounded: you give it a `parallelism` and a `timeout`. A deadline that passes is an answer, `TimedOut`, and not a stream failure. Every output carries its input.
+Install `Aaron.Akka.Durable` to use the Akka.Streams stages for entity refs and durable run refs. Import the `Akka.Durable.Streams` namespace. Each flow bounds its work with `parallelism` and `timeout`. A deadline that passes is an answer, `TimedOut`, and not a stream failure. Every output carries its input.
 
 ```csharp
 orders
@@ -114,10 +118,10 @@ orders
     }, materializer);
 ```
 
-`orders` is a `Source<OrderMessage, NotUsed>`: your queue. `Start` emits once the start is stored. It does not wait for the workflow to finish.
+`orders` is a `Source<OrderMessage, NotUsed>`. Resolve `checkouts` with `id => Checkout.Definition.Ref(system, id)`. `Start` emits once the start is stored. It does not wait for the workflow to finish.
 
 - `DurableFlow.Ask` sends a command to an entity and emits its reply.
-- `DurableFlow.Notify` sends a fact to a running workflow and emits whether it was taken.
+- `DurableFlow.Notify` sends a signal with a stable ID and emits its inbox delivery status.
 - `DurableFlow.Until` waits until an entity's state, or a workflow's status, satisfies a condition. Use it after `Start` to wait for a short workflow.
 - `DurableSource.Watch` is one entity's or one workflow's state as a source.
 
@@ -139,8 +143,8 @@ Upgrading an application from 0.1.0-alpha.11? See [Migrate to 0.2](docs/migratin
 
 | Package | Contents |
 |---|---|
-| `Aaron.Akka.Durable` | Entity definitions, decisions and work, entity refs, the entity runtime, and Akka.Hosting integration. Everything is in the `Akka.Durable` namespace. |
-| `Aaron.Akka.Durable.Streams` | Akka.Streams flows and sources over the refs: start workflows, ask entities, notify workflows, wait for a state, and watch it. In the `Akka.Durable.Streams` namespace. |
+| `Aaron.Akka.Durable` | Durable entities, workflows, Akka.Hosting integration, and flows and sources in the `Akka.Durable.Streams` namespace. |
+| `Aaron.Akka.Durable.FSharp` | F# workflow authoring and payload serialization. |
 | `Aaron.Akka.Durable.TestKit` | Test helpers built on Akka.Hosting.TestKit, in the `Akka.Durable.TestKit` namespace |
 
 ## Guide
@@ -162,7 +166,9 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 | [Sending commands](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/sending-commands.md) | Entity refs, `Ask` and `Tell`, and entity IDs inside messages. |
 | [Reading state](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md) | State-aware refs, and what a state read sees. |
 | [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it) | `WaitForStateAsync` and `WatchStateAsync`, and what a state subscription guarantees. |
-| [Workflows](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflows.md) | Finite processes that start once and end with an outcome: states, work, retry policies on work, the fact table, and workflow refs. |
+| [Workflows](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflows.md) | Start, signal and inspect a durable run. |
+| [Workflow tutorial](docs/workflow-tutorial.md) | Collect a card payment through a workflow. |
+| [Workflow versioning](docs/workflow-versioning.md) | Keep old runs replayable as the workflow changes. |
 | [Workflow rules](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflow-rules.md) | Rules for writing a workflow that stays correct across restarts. |
 | [Streams](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/streams.md) | Akka.Streams stages for entities and workflows: `Start`, `Ask`, `Notify`, `Until` and `Watch`. Bounded, and a missed deadline is an answer. |
 | [Testing](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/testing.md) | Decisions as plain functions, and the hosted TestKit. |

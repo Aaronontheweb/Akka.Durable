@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Akka.Durable;
 
@@ -180,6 +181,21 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
         new(target.Request(command), policy ?? throw new ArgumentNullException(nameof(policy)),
             Bind(null, then, RequireGiveUp(gaveUp), null, null, hasAnswer: true, giveUpHasReason: true));
 
+    /// <summary>Starts a workflow and passes its outcome to the entity's continuation.</summary>
+    public static Work<TState, TCommand, TEvent> Start<TInput, TSignal, TOutcome>(
+        WorkflowType<TInput, TSignal, TOutcome> workflow, WorkflowId id, TInput input,
+        Func<TState, TOutcome, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then)
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
+        new(workflow.Request(id, input), Retry.Default,
+            Bind(null, then ?? throw new ArgumentNullException(nameof(then)), null, null, null, hasAnswer: true));
+
+    /// <summary>Sends a workflow signal, then runs the continuation after delivery settles.</summary>
+    public static Work<TState, TCommand, TEvent> Signal<TSignal>(WorkflowTarget<TSignal> target, TSignal signal,
+        Func<TState, WorkflowSignalStatus, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> then,
+        SignalWhenNotStarted whenNotStarted = SignalWhenNotStarted.Retry) =>
+        new(target.Request(signal, whenNotStarted), Retry.Default,
+            Bind(null, then ?? throw new ArgumentNullException(nameof(then)), null, null, null, hasAnswer: true));
+
     private static Work<TState, TCommand, TEvent> CreateCall(
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type service,
         LambdaExpression call, RetryPolicy policy, object? context, Delegate? then, Delegate? gaveUp,
@@ -227,17 +243,23 @@ public sealed class WorkflowTarget<TSignal>
 
     internal WorkflowTarget(WorkflowTypeName type, WorkflowId id) => (_type, _id) = (type, id);
 
-    public WorkItem Signal(TSignal signal)
+    public WorkItem Signal(TSignal signal, SignalWhenNotStarted whenNotStarted = SignalWhenNotStarted.Retry) =>
+        new TargetWork(Request(signal, whenNotStarted), Retry.Default);
+
+    internal SignalRequest Request(TSignal signal, SignalWhenNotStarted whenNotStarted)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        return new TargetWork(new SignalRequest(_type, _id, signal, typeof(TSignal)), Retry.Default);
+        if (whenNotStarted is not (SignalWhenNotStarted.Retry or SignalWhenNotStarted.Acknowledge))
+            throw new ArgumentOutOfRangeException(nameof(whenNotStarted));
+        return new SignalRequest(_type, _id, signal, typeof(TSignal), whenNotStarted);
     }
 }
 
 internal abstract record WorkRequest;
 internal sealed record CallRequest(ServiceCall Call) : WorkRequest;
 internal sealed record AskRequest(EntityTypeName Type, EntityId Id, object Command, Type CommandType, Type ReplyType) : WorkRequest;
-internal sealed record SignalRequest(WorkflowTypeName Type, WorkflowId Id, object Signal, Type SignalType) : WorkRequest;
+internal sealed record SignalRequest(WorkflowTypeName Type, WorkflowId Id, object Signal, Type SignalType,
+    SignalWhenNotStarted WhenNotStarted) : WorkRequest;
 internal sealed record StartRequest(WorkflowTypeName Type, WorkflowId Id, object Input, Type InputType) : WorkRequest;
 
 internal sealed record TargetWork(WorkRequest Target, RetryPolicy RetryPolicy) : WorkItem

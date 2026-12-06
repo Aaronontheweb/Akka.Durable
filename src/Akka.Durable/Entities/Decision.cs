@@ -15,11 +15,7 @@ public sealed record ReplyEffect(object Response);
 // happens after the decision's events commit and is NOT atomic with the journal write.
 public sealed record ScheduleEffect(string Key, TimeSpan Delay, object Message);
 public sealed record ScheduleRecurringEffect(string Key, TimeSpan InitialDelay, TimeSpan Interval, object Message);
-public sealed record CancelTimerEffect(string Key)
-{
-    // A closed workflow can ignore a wake left behind if cancellation fails.
-    internal bool BestEffort { get; init; }
-}
+public sealed record CancelTimerEffect(string Key);
 
 public sealed record UnstashAllEffect;
 public sealed record StopEffect;
@@ -27,7 +23,6 @@ public sealed record WorkEffect(WorkItem Work);
 
 public readonly union EntityEffect(
     ReplyEffect,
-    WorkflowAction,
     ScheduleEffect,
     ScheduleRecurringEffect,
     CancelTimerEffect,

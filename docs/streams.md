@@ -2,7 +2,7 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-The package `Aaron.Akka.Durable.Streams` puts Akka.Streams stages over entity refs and workflow refs. Use it when the work comes from a stream: a queue, a file, a batch. Each element starts a workflow, sends a command, or waits for a state. The namespace is `Akka.Durable.Streams`.
+Install `Aaron.Akka.Durable` to use the Akka.Streams stages for entity and workflow refs. Use them when work comes from a queue, a file, or a batch. Each element starts a workflow, sends a command, or waits for a state. The namespace is `Akka.Durable.Streams`.
 
 There are five stages:
 
@@ -10,7 +10,7 @@ There are five stages:
 |---|---|
 | `DurableFlow.Start` | One workflow per element. Emits once the start is stored. |
 | `DurableFlow.Ask` | A command to an entity, with its reply. |
-| `DurableFlow.Notify` | A fact for a running workflow, with its `DeliveryResult`. |
+| `DurableFlow.Notify` | A signal for a workflow, with its `WorkflowSignalStatus`. |
 | `DurableFlow.Until` | Wait until a state shows up, for an entity or for a workflow. |
 | `DurableSource.Watch` | One entity's or one workflow's state as a source. |
 
@@ -31,7 +31,7 @@ Every flow emits a pair: the input and an `Answer<T>`. An `Answer<T>` is one of 
 public readonly union Answer<T>(T, TimedOut, Failed);
 ```
 
-A `switch` over it names the three cases. When the value is itself a union, such as `StartResult<TOutcome>` or `DeliveryResult<TOutcome>`, the `switch` names that union first, and then its cases. The `Notify` sample below shows this.
+A `switch` over it names the three cases. When the value is itself a union, such as `StartResult<TOutcome>`, the `switch` names that union first, and then its cases.
 
 Calls begin in the input's order, on the stage's own thread. So commands for the same entity are sent in the input's order.
 
@@ -44,7 +44,7 @@ orders --> Start --> (order, answer) --+-- TimedOut or Failed --> park
                                        '-- a stored start ------> commit
 ```
 
-The example starts one checkout per order message. The queue is a plain source here, and its offset is yours to commit. The workflow id comes from the element, and the workflow's input comes from the element too. The element is passed on to `commit` only when the start is stored. The rest is parked.
+The example starts one checkout per order message. `checkouts` resolves each ID with `id => Checkout.Definition.Ref(system, id)`. The queue is a plain source here, and its offset is yours to commit. The workflow id comes from the element, and the workflow's input comes from the element too. The element is passed on to `commit` only when the start is stored. The rest is parked.
 
 ```csharp
 return orders
@@ -90,7 +90,7 @@ The command's type gives the reply type, so no type arguments are needed. Akka's
 
 ## Notify
 
-`Notify` sends one fact per element to a running workflow. It emits the workflow's `DeliveryResult`.
+`Notify` sends one signal per element. It emits the workflow’s `WorkflowSignalStatus`. `Accepted` means the signal is in the durable inbox. The workflow consumes it at a wait. `Duplicate` means the inbox already accepted that ID. An absent run reports `NotStarted` and a finished run reports `Closed`.
 
 ```
 requests --> Notify --> (request, delivery) --> report lines
@@ -102,19 +102,12 @@ The example passes retry requests from a support tool to checkouts that wait for
 return requests
     .Via(DurableFlow.Notify(
         checkouts,
-        (RetryRequest r) => (new WorkflowId(r.Order), new OperatorSaidRetry()),
+        (RetryRequest r) => (new WorkflowId(r.Order), (CheckoutSignal)new OperatorSaidRetry(), r.Id),
         parallelism: 4,
         timeout: TimeSpan.FromSeconds(5)))
     .Select(r => r.Answer switch
     {
-        // The answer is itself a union, so a switch names it first.
-        DeliveryResult<CheckoutOutcome> d => d switch
-        {
-            Delivered => $"{r.Input.Order}: taken",
-            Held => $"{r.Input.Order}: taken, decided when the work in flight ends",
-            WorkflowNotStarted => $"{r.Input.Order}: no such checkout",
-            AlreadyFinished<CheckoutOutcome> => $"{r.Input.Order}: already finished",
-        },
+        WorkflowSignalStatus d => $"{r.Input.Order}: {d}",
         TimedOut => $"{r.Input.Order}: no answer in time",
         Failed failed => $"{r.Input.Order}: failed, {failed.Error.Message}",
     })
@@ -123,7 +116,7 @@ return requests
 
 ## Until
 
-`Until` waits for each element until a state shows up. There is one overload for an entity and one for a workflow. The wait is a subscription, not a poll. It is the ref's `WaitForStateAsync`, with a deadline and a token that the stage cancels.
+`Until` waits for each element until a state shows up. There is one overload for an entity and one for a workflow. The wait is a subscription, not a poll. It calls `WaitForStateAsync` for an entity or `WaitForStatusAsync` for a run. The stage sets a deadline and cancels the token when the wait ends.
 
 ```
 shipments --> Start --> Until --+-- TimedOut or Failed --> follow-up
@@ -144,7 +137,7 @@ return shipments
     .Via(DurableFlow.Until(
         labels,
         (Shipment s) => new WorkflowId($"label-{s.Number}"),
-        (s, status) => status is WorkflowFinished<LabelOutcome>,
+        (s, status) => status.State == WorkflowRunState.Finished,
         parallelism: 8,
         timeout: TimeSpan.FromSeconds(30)))
     // The label is not done in 30 seconds, or the wait failed: leave it to the follow-up.
@@ -153,13 +146,13 @@ return shipments
     .RunWith(attachToParcel, materializer);
 ```
 
-The condition gets the element and each state that reaches the wait. For an entity it is `Func<TIn, TState, bool>`. For a workflow it is `Func<TIn, WorkflowStatus<TState, TOutcome>, bool>`. Keep it short and do not block in it.
+The condition gets the element and each state that reaches the wait. For an entity it is `Func<TIn, TState, bool>`. For a workflow it is `Func<TIn, WorkflowRunStatus<TOutcome>, bool>`. Keep it short and do not block in it.
 
-A workflow that was never started has the status `WorkflowNotStarted`. A wait for any other condition then runs to its deadline and answers `TimedOut`. Say in the condition that you accept `WorkflowNotStarted` if you want to see it at once.
+A workflow that was never started has the status `WorkflowRunState.NotStarted`. A wait for any other condition then runs to its deadline and answers `TimedOut`. Say in the condition that you accept `WorkflowRunState.NotStarted` if you want to see it at once.
 
 ## Watch
 
-`DurableSource.Watch` is the state of one entity, or one workflow, as a source. It emits the current state first, and then a state after each later write.
+`DurableSource.Watch` is the state of one entity, or one workflow, as a source. It emits the current snapshot first and then live changes. A run snapshot has a journal sequence number. It can also change at the same sequence number, for example when the run parks or its reminder is confirmed.
 
 ```
 order --> Watch --> view model --> until delivered
@@ -173,7 +166,7 @@ return DurableSource.Watch(order)
     {
         Open => new OrderView("Open", "Waiting for the warehouse"),
         Packed p => new OrderView("Packed", $"Handed to {p.Carrier}"),
-        Arrived a => new OrderView("Delivered", $"Tracking {a.Tracking}"),
+        Arrived a => new OrderView("Arrived", $"Tracking {a.Tracking}"),
     })
     // Watching an entity never ends by itself. Stop at the last state you care about.
     .TakeWhile(view => !view.IsDelivered, inclusive: true)
@@ -192,7 +185,7 @@ A slow reader gets the newest state it has not read. It can skip states, but it 
 
 - **`Start` is safe to repeat** when the id is computed from the element. Send the element through again. If the first start was stored, the answer is `AlreadyRunning` or `AlreadyFinished`. If it was not, the workflow starts now.
 - **A command sent with `Ask` must be safe to repeat** if you send it again. Look at the entity's state first if it is not.
-- **`Notify` has the same rule as `Ask`.** The workflow may have taken the fact. Sending it again gives the workflow a second fact, and its table decides what that means.
+- **`Notify` is safe to repeat with the same signal ID.** The run can recognize a repeat while retaining the original signal in its history.
 - **`Until` can be repeated.** It only reads.
 
 ## The stream is not durable

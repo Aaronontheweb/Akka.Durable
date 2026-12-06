@@ -1,0 +1,93 @@
+using System.Runtime.CompilerServices;
+using Akka.Actor;
+using Akka.Cluster.Sharding;
+
+namespace Akka.Durable;
+
+public sealed record Started;
+public sealed record AlreadyRunning;
+public sealed record AlreadyFinished<TOutcome>(TOutcome Outcome);
+
+/// <summary>The result of starting a run by ID.</summary>
+public readonly union StartResult<TOutcome>(Started, AlreadyRunning, AlreadyFinished<TOutcome>);
+
+/// <summary>A typed reference to one durable run.</summary>
+public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
+    where TInput : notnull where TSignal : notnull where TOutcome : notnull
+{
+    private readonly WorkTargetRoute _route;
+    private readonly HeaderPropagation _headers;
+    private readonly ActorSystem _system;
+
+    internal WorkflowRunRef(WorkflowId id, WorkTargetRoute route, HeaderPropagation headers, ActorSystem system)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id.Value);
+        (Id, _route, _headers, _system) = (id, route, headers, system);
+    }
+
+    public WorkflowId Id { get; }
+
+    public async Task<StartResult<TOutcome>> Start(TInput input, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var reply = await Ask<RunStartReply>(new RunStart(WorkValues.Encode(input)!), cancellationToken).ConfigureAwait(false);
+        if (reply.Started) return new Started();
+        if (reply.Finished is { } finished)
+            return new AlreadyFinished<TOutcome>(ReadOutcome(finished));
+        return new AlreadyRunning();
+    }
+
+    /// <summary>Offers a signal. Pass the same signal ID on each delivery of the same signal.</summary>
+    public async Task<WorkflowSignalStatus> Signal(TSignal signal, string? signalId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        var reply = await Ask<RunSignalReply>(new RunSignal(signalId ?? Guid.NewGuid().ToString("N"),
+            WorkValues.Encode(signal)!), cancellationToken).ConfigureAwait(false);
+        return reply.Status;
+    }
+
+    public async Task<WorkflowRunStatus<TOutcome>> GetStatusAsync(CancellationToken cancellationToken = default)
+    {
+        var reply = await Ask<RunInspection>(InspectRun.Instance, cancellationToken).ConfigureAwait(false);
+        return Read(reply);
+    }
+
+    /// <summary>Waits for a matching run status. The predicate runs locally on each live snapshot.</summary>
+    public Task<StateSnapshot<WorkflowRunStatus<TOutcome>>> WaitForStatusAsync(
+        Func<WorkflowRunStatus<TOutcome>, bool> until, CancellationToken cancellationToken) =>
+        StateSubscription.WaitAsync(_system, _route.Actor, new EntityId(Id.Value), ReadSnapshot, until, cancellationToken,
+            observeSameSequence: true);
+
+    /// <summary>Returns the outcome, or fails if the run has never started or is parked.</summary>
+    public async Task<TOutcome> WaitForOutcome(CancellationToken cancellationToken)
+    {
+        var snapshot = await WaitForStatusAsync(status => status.State != WorkflowRunState.Running, cancellationToken)
+            .ConfigureAwait(false);
+        if (snapshot.State.State == WorkflowRunState.Finished) return snapshot.State.Outcome!;
+        throw new InvalidOperationException(snapshot.State.Error ?? $"Workflow run '{Id.Value}' has not started.");
+    }
+
+    /// <summary>Watches the run's live status, including the terminal snapshot when the run finishes.</summary>
+    public IAsyncEnumerable<StateSnapshot<WorkflowRunStatus<TOutcome>>> WatchStatusAsync(CancellationToken cancellationToken = default) =>
+        StateSubscription.WatchAsync(_system, _route.Actor, new EntityId(Id.Value), ReadSnapshot,
+            status => status.State == WorkflowRunState.Finished, cancellationToken, observeSameSequence: true);
+
+    private static StateSnapshot<WorkflowRunStatus<TOutcome>> ReadSnapshot(EntityStateReply snapshot) =>
+        new(Read((RunInspection)snapshot.State), snapshot.SequenceNr);
+
+    private static WorkflowRunStatus<TOutcome> Read(RunInspection reply) =>
+        new(reply.State, reply.Finished is { } finished ? ReadOutcome(finished) : default,
+            reply.Step, reply.Operation, reply.NextWake, reply.Description, reply.Error, reply.History);
+
+    private static TOutcome ReadOutcome(RunFinished finished)
+    {
+        var outcome = WorkValues.Decode(finished.Outcome);
+        return outcome is TOutcome typed && typed is not IUnion { Value: null }
+            ? typed
+            : throw new InvalidCastException($"Stored workflow outcome has type {outcome?.GetType().FullName ?? "(null)"}, expected {typeof(TOutcome).FullName}.");
+    }
+
+    private Task<TReply> Ask<TReply>(object message, CancellationToken cancellationToken) =>
+        _route.Actor.Ask<TReply>(new ShardingEnvelope(Id.Value, _headers.Wrap(message)), cancellationToken);
+}

@@ -76,7 +76,7 @@ public sealed class GiveUpStartupSpecs
     {
         var result = await StartupProbe.Start(
             services => services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
-                .AddCounterServices().AddCheckoutHandlers(),
+                .AddCounterServices().AddSingleton<ICheckoutServices, CheckoutServices>(),
             builder =>
             {
                 StartupProbe.HostCounter(builder, Counter.Definition);

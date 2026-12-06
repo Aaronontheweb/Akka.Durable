@@ -76,7 +76,7 @@ internal sealed class DurableStage<TIn, TOut> : GraphStage<FlowShape<TIn, (TIn I
                 OnPush,
                 () =>
                 {
-                    // Held elements are emitted first. The stage completes from Emit when the last one is out.
+                    // Buffered elements are emitted first. The stage completes from Emit when the last one is out.
                     if (_held == 0)
                         CompleteStage();
                 },

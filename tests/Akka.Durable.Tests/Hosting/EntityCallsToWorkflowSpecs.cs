@@ -16,12 +16,12 @@ public abstract class EntityCallsSpecs(ITestOutputHelper output) : EntityCallsKi
     public async Task A_start_and_a_payment_signal_settle_when_the_workflow_acknowledges_them()
     {
         await Issue("s1");
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("s1");
+        await AwaitCampaign("s1", WorkflowRunState.Running);
 
         await Bill("s1").Ask(new PayBill(), AskCancellation(FirstAsk));
 
         await AwaitNoReminders("s1");
-        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("s1", finished => Assert.IsType<PaidInFull>(finished.Outcome.Value));
+        await AwaitCampaign("s1", WorkflowRunState.Finished, finished => Assert.IsType<PaidInFull>(finished.Outcome.Value));
     }
 
     [Fact]
@@ -31,7 +31,7 @@ public abstract class EntityCallsSpecs(ITestOutputHelper output) : EntityCallsKi
 
         await Issue("s2");
 
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("s2");
+        await AwaitCampaign("s2", WorkflowRunState.Running);
         await AwaitNoReminders("s2");
         Assert.Equal(2, Calls.Count("start"));
     }
@@ -43,7 +43,7 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
     public async Task Two_starts_of_one_workflow_start_it_once_and_leave_nothing_pending()
     {
         await Issue("twice");
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("twice");
+        await AwaitCampaign("twice", WorkflowRunState.Running);
         await Issue("twice");
 
         await AwaitNoReminders("twice");
@@ -52,7 +52,7 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
         Assert.Equal(1, WorkflowStarts);
         Assert.Equal(2, Calls.Count("start"));
         Assert.Empty(await PendingWork<BillingCommand>("twice"));
-        Assert.IsType<WorkflowRunning<CampaignState>>((await CampaignOf("twice")).Value);
+        Assert.Equal(WorkflowRunState.Running, (await CampaignOf("twice")).State);
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
         // Someone else started the workflow and it finished.
         var campaign = Campaigns("done");
         await campaign.Start(Billing.InputOf(new EntityId("done"), FarAway), TestCancellation);
-        await campaign.Cancel("first", "tester", TestCancellation);
+        await campaign.Signal(new StopRequested("first", "tester"), "first", TestCancellation);
 
         await Issue("done");
 
@@ -86,7 +86,8 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
 
         Assert.Equal(1, Calls.Count("start"));
         Assert.Equal(1, WorkflowStarts);
-        var finished = Assert.IsType<WorkflowFinished<CampaignOutcome>>((await CampaignOf("done")).Value);
+        var finished = await CampaignOf("done");
+        Assert.Equal(WorkflowRunState.Finished, finished.State);
         Assert.Equal("first", Assert.IsType<CampaignStopped>(finished.Outcome.Value).Reason);
     }
 
@@ -103,7 +104,7 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
 
         // The wake is stored meanwhile.
         await AwaitAssertAsync(async () => Assert.NotEmpty(await RemindersOf("retry")), cancellationToken: TestCancellation);
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("retry");
+        await AwaitCampaign("retry", WorkflowRunState.Running);
         await AwaitNoReminders("retry");
         await LetTimePass();
 
@@ -125,9 +126,9 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
 
         await AwaitAttempts(kind, 2);
         Assert.Single(await PendingWork<BillingCommand>("never"));
-        Assert.IsType<WorkflowNotStarted>((await CampaignOf("never")).Value);
+        Assert.Equal(WorkflowRunState.NotStarted, (await CampaignOf("never")).State);
         await Issue("never");
-        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("never");
+        await AwaitCampaign("never", WorkflowRunState.Finished);
         await AwaitNoReminders("never");
     }
 
@@ -139,12 +140,12 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
     public async Task A_signal_that_fails_or_times_out_is_retried_until_acknowledged(string kind, Break how)
     {
         await Issue("once");
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("once");
+        await AwaitCampaign("once", WorkflowRunState.Running);
         Calls.Fail(kind, upTo: 1, how);
 
         await TellKind("once", kind);
 
-        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("once");
+        await AwaitCampaign("once", WorkflowRunState.Finished);
         await AwaitNoReminders("once");
         await LetTimePass();
         Assert.Equal(2, Calls.Count(kind));
@@ -156,7 +157,7 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
     public async Task A_signal_whose_answer_is_lost_is_retried_and_settles(string kind, string outcome)
     {
         await Issue("lost");
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("lost");
+        await AwaitCampaign("lost", WorkflowRunState.Running);
         Calls.Fail(kind, upTo: 1, Break.LoseAnswer);
 
         await TellKind("lost", kind);
@@ -164,7 +165,8 @@ public sealed class LocalEntityCallsSpecs(ITestOutputHelper output) : EntityCall
         await AwaitNoReminders("lost");
         await LetTimePass();
         Assert.Equal(2, Calls.Count(kind));
-        var finished = Assert.IsType<WorkflowFinished<CampaignOutcome>>((await CampaignOf("lost")).Value);
+        var finished = await CampaignOf("lost");
+        Assert.Equal(WorkflowRunState.Finished, finished.State);
         Assert.Equal(outcome, finished.Outcome.Value!.GetType().Name);
     }
 
@@ -219,8 +221,8 @@ public sealed class LocalEntityCallsInFlightSpecs(ITestOutputHelper output) : En
         await ExpectTerminatedAsync(entity, TimeSpan.FromSeconds(15), cancellationToken: TestCancellation);
 
         // The answer was handled before the entity stopped: the new incarnation recovers it from the journal.
-        if (kind == "start") await AwaitCampaign<WorkflowRunning<CampaignState>>(bill);
-        else await AwaitCampaign<WorkflowFinished<CampaignOutcome>>(bill);
+        if (kind == "start") await AwaitCampaign(bill, WorkflowRunState.Running);
+        else await AwaitCampaign(bill, WorkflowRunState.Finished);
 
         await AwaitNoReminders(bill);
         Assert.Equal(1, Calls.Count(kind));
@@ -243,7 +245,7 @@ public sealed class LocalEntityCallsPassivatedSpecs(ITestOutputHelper output) : 
         await ExpectTerminatedAsync(entity, TimeSpan.FromSeconds(15), cancellationToken: TestCancellation);
 
         // Nothing asks for the entity. The wake brings it back and it issues the start again.
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("passivated");
+        await AwaitCampaign("passivated", WorkflowRunState.Running);
         await AwaitNoReminders("passivated");
         Assert.Equal(2, Calls.Count("start"));
     }
@@ -268,7 +270,7 @@ public sealed class LocalEntityCallsRestartSpecs(ITestOutputHelper output) : Ent
 
         await Crash("crash");
 
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("crash");
+        await AwaitCampaign("crash", WorkflowRunState.Running);
         await AwaitNoReminders("crash");
         await LetTimePass();
         Assert.Equal(2, Calls.Count("start"));
@@ -281,14 +283,14 @@ public sealed class LocalEntityCallsRestartSpecs(ITestOutputHelper output) : Ent
     public async Task A_signal_in_flight_is_retried_after_the_entity_restarts(string kind)
     {
         await Issue("crash-fact");
-        await AwaitCampaign<WorkflowRunning<CampaignState>>("crash-fact");
+        await AwaitCampaign("crash-fact", WorkflowRunState.Running);
         Calls.Fail(kind, upTo: 1, Break.Hang);
         await TellKind("crash-fact", kind);
         await AwaitAttempts(kind, 1);
 
         await Crash("crash-fact");
 
-        await AwaitCampaign<WorkflowFinished<CampaignOutcome>>("crash-fact");
+        await AwaitCampaign("crash-fact", WorkflowRunState.Finished);
         await AwaitNoReminders("crash-fact");
         await LetTimePass();
         Assert.Equal(2, Calls.Count(kind));

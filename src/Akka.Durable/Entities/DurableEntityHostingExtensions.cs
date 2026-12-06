@@ -51,7 +51,6 @@ public static class DurableEntityHostingExtensions
     {
         services.TryAddSingleton(typeof(IEntityRefs<>), typeof(EntityRefs<>));
         services.TryAddSingleton(typeof(IDurableEntityRefs<,,>), typeof(DurableEntityRefs<,,>));
-        services.TryAddSingleton(typeof(IWorkflowRefs<,,,>), typeof(WorkflowRefs<,,,>));
         services.TryAddSingleton(_ => new WorkServiceTypes(services));
         HeaderPropagation.Register(services);
         return services;
@@ -238,7 +237,7 @@ public static class DurableEntityHostingExtensions
     private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, object> FrameworkSerializerAdded = [];
 
     /// <summary>Registers Akka.Durable's own serializer once per builder, however many entity types it hosts.</summary>
-    private static void AddFrameworkSerializerOnce(AkkaConfigurationBuilder builder)
+    internal static void AddFrameworkSerializerOnce(AkkaConfigurationBuilder builder)
     {
         if (FrameworkSerializerAdded.TryAdd(builder, FrameworkSerializerAdded))
             builder.WithCustomSerializer(DurableEntitySerializer.CreateSerializerDetails);

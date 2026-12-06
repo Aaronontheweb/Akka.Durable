@@ -1,55 +1,21 @@
-using Akka.Durable.Tests.Fixtures.Checkouts;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-/// <summary>
-/// Work that runs out of time gets no second attempt: the workflow receives the give-up fact.
-/// </summary>
-public sealed class WorkflowWorkTimeoutSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
+public sealed class WorkflowGiveUpSpecs(ITestOutputHelper output) : WorkflowRetryKit(output)
 {
-    protected override WorkflowDefinition<PlaceOrder, CheckoutState, CheckoutFact, CheckoutOutcome> Definition =>
-        Checkout.Definition with { Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) } };
+    protected override TimeSpan WorkTimeout => TimeSpan.FromMilliseconds(400);
 
     [Fact]
-    public async Task Work_that_takes_longer_than_the_effect_timeout_gives_up()
+    public async Task A_call_that_times_out_uses_its_give_up_answer()
     {
-        Services.Charge = (_, ct) => Never(ct);
-
-        await CheckoutRef("slow").Start(new PlaceOrder("slow", 100), AskCancellation());
-        var running = await SettledIn<NeedsAttention>("slow");
-
-        Assert.Equal(
-            new NeedsAttention(new Charging("res-slow"), "ChargeCard TimedOut"),
-            ((CheckoutState)running.State).Value);
-        Assert.Single(Services.Issued.OfType<ChargeCard>());
-    }
-}
-
-/// <summary>
-/// Work with no registered handler is work that gets no answer. The workflow does not crash.
-/// </summary>
-public sealed class WorkflowMissingHandlerSpecs(ITestOutputHelper output) : CheckoutWorkflowKit(output)
-{
-    // Only the stock service is registered.
-    protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services
-            .AddSingleton<CheckoutServices>()
-            .AddWorkflowEffectHandler<ReserveStock, CheckoutFact, ReserveStockHandler>();
-
-    [Fact]
-    public async Task Work_with_no_registered_handler_gives_up()
-    {
-        await CheckoutRef("o1").Start(new PlaceOrder("o1", 100), AskCancellation());
-
-        // The charge has no handler, and neither has the ticket: both give up, and the table decides both.
-        var running = await SettledIn<NeedsAttention>("o1");
-
-        Assert.Equal(
-            new NeedsAttention(new Charging("res-o1"), "ChargeCard Failed"),
-            ((CheckoutState)running.State).Value);
-        Assert.Equal([new ReserveStock("o1")], Services.Issued);
+        Provider.Policy = Retry.Once;
+        var blocked = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Provider.Answer = (_, ct) => blocked.Task.WaitAsync(ct);
+        var run = Run("timeout");
+        await run.Start(new AwaitInvoice("timeout"), AskCancellation());
+        Assert.Equal("-1", await run.WaitForOutcome(AskCancellation()));
+        Assert.Single(Provider.Attempts);
+        Assert.Equal(WorkflowAnswerKind.GaveUp, Assert.Single((await run.GetStatusAsync(AskCancellation())).History).AnswerKind);
     }
 }

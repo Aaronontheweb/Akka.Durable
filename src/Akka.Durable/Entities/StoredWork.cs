@@ -85,6 +85,10 @@ public sealed record StoredCall(
     [property: AkkaField(2)] StoredWorkOptions Options) : IStoredWork, IDurableEntityProtocol
 {
     public string Operation => Method.Name;
+
+    /// <summary>The supplied business values in parameter order. <see cref="Arguments"/> also includes delivery placeholders.</summary>
+    public ImmutableArray<object?> BusinessArguments =>
+        [.. Arguments.Where(argument => argument.Kind == (int)StoredArgumentKind.Value).Select(argument => argument.Value)];
 }
 
 /// <summary>A request to another entity, with the target's typed command as its payload.</summary>
@@ -105,7 +109,8 @@ public sealed record StoredSignal(
     [property: AkkaField(0)] string WorkflowType,
     [property: AkkaField(1)] string WorkflowId,
     [property: AkkaField(2)] object Signal,
-    [property: AkkaField(3)] StoredWorkOptions Options) : IStoredWork, IDurableEntityProtocol
+    [property: AkkaField(3)] StoredWorkOptions Options,
+    [property: AkkaField(4)] SignalWhenNotStarted WhenNotStarted = SignalWhenNotStarted.Retry) : IStoredWork, IDurableEntityProtocol
 {
     public string Operation => $"{WorkflowType}.Signal";
 }

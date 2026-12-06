@@ -1,14 +1,9 @@
 namespace Akka.Durable;
 
-/// <summary>
-/// How often the library runs an effect's handler again until one attempt is acknowledged. Build one with
-/// <see cref="Retry"/> and pass it to a work request or workflow handler registration.
-/// </summary>
+/// <summary>How often a durable call or delivery is attempted. Build a policy with <see cref="Retry"/>.</summary>
 /// <remarks>
-/// <para>Registering a handler with a policy says that the handler is safe to repeat: an attempt can do its work and
-/// lose its answer, so the handler can run more than once for one effect.</para>
-/// <para>The policy is journaled with each effect when it is issued, so a pending effect keeps the promise made then,
-/// also after a deployment that changes the registration.</para>
+/// A delivery can do its work and lose its answer. Make each attempt safe to repeat.
+/// An entity stores the policy when it issues work. A workflow supplies the policy again on replay.
 /// </remarks>
 public record RetryPolicy
 {
@@ -53,10 +48,10 @@ public sealed record UnboundedRetry : RetryPolicy
     internal UnboundedRetry(TimeSpan first, TimeSpan max) : base(first, max, attempts: null) { }
 }
 
-/// <summary>Builds retry policies for work and workflow handlers.</summary>
+/// <summary>Builds retry policies for entity work and workflow calls.</summary>
 /// <remarks>
 /// There are no defaults without numbers, no jitter and no filter on exceptions. A value that is not valid throws
-/// <see cref="ArgumentOutOfRangeException"/> where the handler is registered, which is at startup.
+/// <see cref="ArgumentOutOfRangeException"/> where the policy is built.
 /// </remarks>
 public static class Retry
 {

@@ -13,13 +13,15 @@ public sealed class WorkInspectionSpecs
     {
         var state = new CounterState(4, false);
         var context = new CounterContext(new EntityId("unit-test"), Counter.TypeName, DateTimeOffset.UnixEpoch);
-        CounterDecision decision = context.Then(CounterWork.Call((Calculator service) => service.Add(2, Durable.Token),
+        CounterDecision decision = context.Then(CounterWork.Call((Calculator service) => service.Add(2, Durable.Token, Durable.Delivery, null),
             Retry.Once, with: 5, then: OnAnswer, gaveUp: OnGiveUp).Describe("Update the counter."));
 
         var item = Assert.Single(decision.WorkItems());
         var call = Assert.IsType<StoredCall>(item.Inspect());
-        Assert.Equal(2, call.Arguments[0].Value);
+        Assert.Equal(new object?[] { 2, null }, call.BusinessArguments);
+        Assert.Equal(4, call.Arguments.Length);
         Assert.Equal((int)StoredArgumentKind.CancellationToken, call.Arguments[1].Kind);
+        Assert.Equal((int)StoredArgumentKind.Delivery, call.Arguments[2].Kind);
         Assert.Equal(5, call.Options.Context);
         Assert.Equal("Update the counter.", call.Options.Description);
         Assert.Equal(1, call.Options.AttemptLimit);
@@ -43,7 +45,7 @@ public sealed class WorkInspectionSpecs
 
     private sealed class Calculator
     {
-        public Task<int> Add(int value, CancellationToken cancellationToken) =>
+        public Task<int> Add(int value, CancellationToken cancellationToken, WorkDelivery delivery, string? label) =>
             throw new InvalidOperationException("Decision inspection must not call this service.");
     }
 }

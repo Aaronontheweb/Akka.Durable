@@ -2,37 +2,32 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Each rule is one sentence. The reason follows it. The page [Workflows](workflows.md) explains the terms.
+## Replay
 
-**Do not write a catch-all arm in the fact table.** The compiler checks that the switch over state and fact covers every pair, and reports a missing one. A catch-all arm switches that check off. Write out the pairs that should not happen and answer them with `ctx.Unexpected()`, as the checkout's `Decide` does. Then a new state or a new fact does not compile until you place it. The Akka.Durable tests treat compiler warnings as errors for this reason.
+`Run` starts again from its input when an answer commits. Each answered step returns the value from the journal. The first unanswered step supplies the request to run next. Keep calculations between steps pure. Use `ctx.Now` in place of the system clock. It records the time the first time the step runs.
 
-**Build every effect from the state and the values in `ctx` only.** `Work` is called again whenever the library needs to know what a state's work is. It must give the same answer each time. A clock value or a new GUID makes the effect different on each call. `WorkContext` has no clock for this reason. It has `Id`, `Input` and `EnteredAt`, and `EnteredAt` does not change.
+Await operations from the workflow context or a child handle. Use `ctx.Call` to perform I/O. The `Durable<T>` builder rejects a foreign await when it tries to suspend `Run`. C# bypasses the builder for an already-completed awaiter. Keep ordinary `Task` awaits inside services in both cases.
 
-**In `Decide`, take the time from `ctx.Now`.** Do not read the clock yourself. Anything else a decision needs must arrive as a fact. Then the decision is a function of the state, the fact and the context, and a plain call can test it.
+A replay checks the step kind, target, operation and source expression where one is available. An incompatible step parks the run. See [Workflow versioning](workflow-versioning.md).
 
-**Register a handler for every effect type.** Work with no registered handler gets no answer. The workflow receives the give-up fact with the reason `Failed`, and its `Error` names the `AddWorkflowEffectHandler<...>` call to add. An error is logged as well, because a missing handler is a deployment mistake.
+## Delivery
 
-**Return an expected failure as a fact.** A declined card is not an error. A handler that throws gives the workflow the give-up fact, which says only that there is no answer. A handler that returns `Declined` lets the table decide with full knowledge.
+An unanswered request can run again. A service gets the same ID in `Durable.Delivery.Id`. A workflow question carries that ID in the entity's `DecisionContext.DeliveryId`. The receiver uses a stable business key or the delivery ID to recognize a repeat. The workflow journals the answer before it takes another step.
 
-**Put a stable key in an effect whose service supports idempotency keys.** No answer does not mean the work did not happen. A key lets you ask again without doing the work twice. For work whose handler has a retry policy, give the service `delivery.Id.Value`: it is the same on every attempt.
+A service call resolves its receiver from a fresh DI scope. A call with no retry policy retries until it gets an answer. It records each failure and waits one second before the first retry. The wait doubles after each failure up to one minute.
 
-**When a result is unknown, choose one of four moves in the table.** The give-up fact means a result is unknown. The four moves are:
+Use a bounded retry with `gaveUp:` when the workflow has a decision to make after the last try. The give-up answer includes `RetriesExhausted`, the number of started attempts, and the last error. If the host stops during the last attempt, recovery exhausts the call. It uses the last recorded error, or reports the interruption if no error was recorded. Keep the give-up function pure because replay can evaluate it again. `.Describe(...)` adds the business context to status and failure logs.
 
-- Ask again with the same key.
-- Look the result up.
-- Wait for the service to report it.
-- Ask a person.
+## Signals and deadlines
 
-The library does not choose for you, and it does not issue the work again on its own, unless its handler was registered with a retry policy. The checkout asks a person.
+A signal waits in the inbox until a `Wait` consumes it. It does not interrupt a call. To check for a held signal at a decision point, use `await ctx.Wait(until: ctx.Now)` and handle the deadline as well. Add cancellation as a case in your own signal union. Include the reason and who requested it in the signal.
 
-**Choose the workflow id from something durable.** Use a domain key, such as the order number. Add an attempt number when the same work can run more than once. A retried `Start` then reaches the same workflow. An id is used once: a finished workflow is closed and cannot start again.
+A future deadline lives in Akka.Reminders under the run and step. The journal holds the answer when a wait settles. A refused reminder write fails the operation. There is no fallback timer. Once a step settles, a late wake for that step cannot answer another wait.
 
-**Give each workflow type its own input type.** Refs find the workflow type by its input, state, fact and outcome types. `WithDurableWorkflow` rejects a second workflow type with the same four. An input type of its own is the simplest way to keep them apart.
+## Children
 
-**Do not write a catch-all arm when you read a workflow.** `GetStateAsync` gives the state with your state type. A `switch` expression over a union state is checked by the compiler, as the fact table is. A catch-all arm switches that check off, so a new state would not be reported where the workflow is read.
+`ctx.Start(Child.Definition, input)` returns a handle after the child accepts its start. Its ID comes from the parent and the start step. Start several children before awaiting their results to let them work at the same time. `ctx.WhenAll(first, second)` joins children of the same protocol and returns their outcomes in handle order.
 
-**Change persisted types by extension only.** The journal holds your input, states, facts and outcomes, and it keeps them for as long as the workflow runs. Add fields and cases. Never change or reuse a manifest or a field index. The full rules are in [Serialization](serialization.md).
+`await child` returns the child's outcome union. `await ctx.Wait(child, until: deadline)` returns a child outcome, a signal or a deadline. A result that loses the wait stays available to a later step. Each child outcome is consumed once. Keep the value from the await if you need it again.
 
----
-
-Next: [Streams](streams.md)
+The parent may finish while its children keep running. Use `await child.Signal(...)` with the child's cancel case to ask that child to stop. A completed parent acknowledges a later child outcome and drops it. The child retries outcome delivery until it gets that acknowledgement.

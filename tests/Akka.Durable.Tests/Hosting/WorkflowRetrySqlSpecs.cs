@@ -1,82 +1,244 @@
-using System.Collections.Concurrent;
-using Akka.Durable.Tests.Fixtures.Checkouts;
+using Akka.Actor;
+using Akka.Durable.Tests.Fixtures;
+using Akka.Hosting;
+using Akka.Persistence.Sql.Hosting;
+using Akka.Reminders;
+using LinqToDB;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-/// <summary>
-/// Retried workflow work across real restarts: new actor systems read the journal from SQLite. Time is virtual: the
-/// wait between attempts is a date, which a spec reads from the workflow's reminder, and a spec sends the wake that the
-/// reminder would send.
-/// </summary>
-public sealed class WorkflowRetrySqlSpecs
+public sealed class WorkflowRetrySqlSpecs : IDisposable
 {
-    private static CancellationToken Ct => SqlCheckoutRig.Ct;
+    private readonly DirectoryInfo _temporary = Directory.CreateTempSubdirectory("workflow-retry-");
+    private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
+    private static readonly WorkflowId Id = new("retry");
 
     [Fact]
-    public async Task The_attempt_count_and_the_next_attempt_date_survive_a_restart_and_the_work_is_answered_once()
+    public async Task Attempt_numbers_and_the_next_backoff_date_survive_a_sqlite_restart()
     {
-        // An attempt that hangs is cut off after 30 s; the wait between attempts is a minute.
-        var timeout = TimeSpan.FromSeconds(30);
-        using var rig = new SqlCheckoutRig { ChargePolicy = Retry.Every(SqlCheckoutRig.Minute, attempts: 4), WorkTimeout = timeout };
-
-        // Attempt 1 fails, attempt 2 hangs, and the host stops with attempt 2 in flight.
-        var started = new ConcurrentQueue<DateTimeOffset>();
-        var attemptTwoStart = default(DateTimeOffset);
-        var first = new CheckoutServices();
-        first.Charge = (_, _) =>
+        using var timeout = Deadline();
+        var ct = timeout.Token;
+        var first = new RetryProvider { Answer = (attempt, _) => Fail(attempt) };
+        var second = new RetryProvider();
+        DateTimeOffset? due;
+        using (var writer = await Host(first, RetryingWorkflow.Definition, ct))
         {
-            started.Enqueue(DateTimeOffset.UtcNow);
-            return started.Count == 1
-                ? Task.FromException<CheckoutFact>(new InvalidOperationException("not yet"))
-                : Task.Delay(Timeout.Infinite).ContinueWith<CheckoutFact>(_ => default);
+            var run = Ref(writer, RetryingWorkflow.Definition);
+            await run.Start(new AwaitInvoice(Id.Value), ct);
+            (await WaitForRetry(writer, run, 1, Minute, ct)).Deliver(SystemOf(writer));
+            var wake = await WaitForRetry(writer, run, 2, 2 * Minute, ct);
+            due = wake.StoredFor();
+            Assert.Equal([1, 2], first.Attempts.Select(call => call.Attempt));
+            await writer.StopAsync(ct);
+        }
+
+        using (var recovered = await Host(second, RetryingWorkflow.Definition, ct))
+        {
+            var run = Ref(recovered, RetryingWorkflow.Definition);
+            var waiting = await run.GetStatusAsync(ct);
+            Assert.Equal(due, waiting.NextWake);
+            Assert.NotNull(waiting.PendingCall);
+            Assert.Empty(waiting.History);
+            Assert.Empty(second.Attempts);
+
+            var wake = await StoredWake(recovered, RetryingWorkflow.Definition, ct);
+            Assert.Equal(due, wake.StoredFor());
+            wake.Deliver(SystemOf(recovered));
+            Assert.Equal("17", await run.WaitForOutcome(ct));
+            Assert.Equal(3, Assert.Single(second.Attempts).Attempt);
+            Assert.Single(first.Attempts.Concat(second.Attempts).Select(call => call.Id).Distinct());
+            await recovered.StopAsync(ct);
+        }
+
+        var final = new RetryProvider();
+        using var reader = await Host(final, RetryingWorkflow.Definition, ct);
+        Assert.Equal("17", await Ref(reader, RetryingWorkflow.Definition).WaitForOutcome(ct));
+        Assert.Empty(final.Attempts);
+        await reader.StopAsync(ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_call_with_no_policy_uses_default_backoff_and_commits_one_success(bool failsBeforeSuccess)
+    {
+        using var timeout = Deadline();
+        var ct = timeout.Token;
+        TimeSpan[] delays = failsBeforeSuccess
+            ? [.. new[] { 1, 2, 4, 8, 16, 32, 60, 60 }.Select(seconds => TimeSpan.FromSeconds(seconds))]
+            : [];
+        var provider = new RetryProvider
+        {
+            Answer = (attempt, _) => attempt <= delays.Length ? Fail(attempt) : Task.FromResult(17),
         };
-        using (var one = await rig.StartAsync(first))
+        using var host = await Host(provider, DefaultRetryWorkflow.Definition, ct);
+        var run = Ref(host, DefaultRetryWorkflow.Definition);
+        await run.Start(new AwaitInvoice(Id.Value), ct);
+        for (var index = 0; index < delays.Length; index++)
+            (await WaitForRetry(host, run, index + 1, delays[index], ct)).Deliver(SystemOf(host));
+
+        Assert.Equal("17", await run.WaitForOutcome(ct));
+        Assert.Equal(Enumerable.Range(1, delays.Length + 1), provider.Attempts.Select(call => call.Attempt));
+        Assert.Single(provider.Attempts.Select(call => call.Id).Distinct());
+        var journal = Events(host);
+        Assert.Equal(Enumerable.Range(1, delays.Length).Select(attempt => $"failed {attempt}"),
+            journal.OfType<RunAttemptFailed>().Select(failure => failure.Error));
+        Assert.Equal(WorkflowAnswerKind.Value, Assert.Single((await run.GetStatusAsync(ct)).History).AnswerKind);
+        Assert.Single(journal.OfType<RunFinished>());
+        await host.StopAsync(ct);
+    }
+
+    [Fact]
+    public async Task A_signal_during_backoff_waits_in_the_inbox_without_changing_the_retry()
+    {
+        using var timeout = Deadline();
+        var ct = timeout.Token;
+        var second = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new RetryProvider
         {
-            await SqlCheckoutRig.Ref(one).Start(new PlaceOrder("w1", 100), SqlCheckoutRig.Within(TimeSpan.FromSeconds(30)));
-            var failed = Assert.IsType<WfRunning>((await SqlCheckoutRig.AwaitState(one, r => WorkAttempts.Find(r.Attempts, 0) is { NextAt: not null })).State.Value);
-            SqlCheckoutRig.Wake(one, Assert.IsType<WfAttempt>(Assert.Single(WorkAttempts.Of(failed.Attempts))).NextAt!.Value);
-            await SqlCheckoutRig.Until(() => started.Count == 2, "attempt 2");
+            Answer = (attempt, cancel) => attempt == 1 ? Fail(attempt) : second.Task.WaitAsync(cancel),
+        };
+        using var host = await Host(provider, RetryThenWaitWorkflow.Definition, ct);
+        var run = Ref(host, RetryThenWaitWorkflow.Definition);
+        await run.Start(new AwaitInvoice(Id.Value), ct);
+        var wake = await WaitForRetry(host, run, 1, Minute, ct);
 
-            // The start of attempt 2 as the workflow journaled it, before its handler ran.
-            var inFlight = Assert.IsType<WfRunning>((await SqlCheckoutRig.AwaitState(one, r => WorkAttempts.Find(r.Attempts, 0) is { Attempt: 2, NextAt: null })).State.Value);
-            attemptTwoStart = Assert.IsType<WfAttempt>(WorkAttempts.Find(inFlight.Attempts, 0)).StartedAt;
-            await one.StopAsync(Ct);
-        }
+        Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AwaitVoid("approved", "billing"), "approval", ct));
+        var held = Assert.Single(Events(host).OfType<RunSignalHeld>());
+        Assert.Equal("approval", held.Id);
+        var pending = await run.GetStatusAsync(ct);
+        Assert.Equal(1, pending.Step);
+        Assert.NotNull(pending.PendingCall);
+        Assert.Empty(pending.History);
+        Assert.Equal(wake.StoredFor(), pending.NextWake);
+        Assert.Single(provider.Attempts);
 
-        // The journaled start is real: it comes before the handler ran.
-        Assert.True(attemptTwoStart <= started.ElementAt(1), "Attempt 2 was journaled as started after its handler ran.");
-        var attemptTwo = SqlCheckoutRig.Deliveries<ChargeCard>(first)[1];
+        wake.Deliver(SystemOf(host));
+        second.SetResult(17);
+        Assert.Equal("17/approved", await run.WaitForOutcome(ct));
+        var finished = await run.GetStatusAsync(ct);
+        Assert.Equal([WorkflowAnswerKind.Value, WorkflowAnswerKind.Signal], finished.History.Select(step => step.AnswerKind));
+        Assert.Equal(["approval"], finished.ConsumedSignals);
+        Assert.Equal([1, 2], provider.Attempts.Select(call => call.Attempt));
+        Assert.Single(provider.Attempts.Select(call => call.Id).Distinct());
+        await host.StopAsync(ct);
+    }
 
-        // The new system reads the attempt count and the policy from the journal. Attempt 2 counts as failed, and
-        // attempt 3 is due after its time limit and the wait: its reminder says so, and it is not attempted before.
-        var second = new CheckoutServices();
-        using (var two = await rig.StartAsync(second))
+    [Fact]
+    public async Task A_late_answer_is_dropped_while_the_next_attempt_is_running()
+    {
+        using var timeout = Deadline();
+        var ct = timeout.Token;
+        var first = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new RetryProvider
         {
-            var checkout = SqlCheckoutRig.Ref(two);
-            var due = attemptTwoStart + timeout + SqlCheckoutRig.Minute;
-            var running = Assert.IsType<WfRunning>((await SqlCheckoutRig.AwaitState(two, r => WorkAttempts.Find(r.Attempts, 0) is { NextAt: not null })).State.Value);
-            var waiting = Assert.IsType<WfAttempt>(Assert.Single(WorkAttempts.Of(running.Attempts)));
-            Assert.Equal(new WfAttempt(0, 2, attemptTwoStart, due), waiting);
-            (await SqlCheckoutRig.AwaitReminder(two, r => r.StoredFor() == due)).IsWakeFor(due);
-            SqlCheckoutRig.Wake(two, due - TimeSpan.FromSeconds(1));
-            await SqlCheckoutRig.HostedState(two);
-            Assert.Empty(second.Issued);
+            Answer = async (attempt, cancel) =>
+            {
+                if (attempt == 1)
+                {
+                    var late = await first.Task;
+                    firstReturned.SetResult();
+                    return late;
+                }
+                secondStarted.SetResult();
+                return await second.Task.WaitAsync(cancel);
+            },
+        };
+        using var host = await Host(provider, RetryingWorkflow.Definition, ct);
+        var run = Ref(host, RetryingWorkflow.Definition);
+        await run.Start(new AwaitInvoice(Id.Value), ct);
+        (await WaitForRetry(host, run, 1, Minute, ct)).Deliver(SystemOf(host));
+        await secondStarted.Task.WaitAsync(ct);
 
-            SqlCheckoutRig.Wake(two, due);
-            Assert.Equal(new OrderPlaced("charge-w1"), (await checkout.WaitForOutcome(SqlCheckoutRig.Within(TimeSpan.FromSeconds(30)))).Value);
+        first.SetResult(99);
+        await firstReturned.Task.WaitAsync(ct);
+        var pending = await run.GetStatusAsync(ct);
+        Assert.NotNull(pending.PendingCall);
+        Assert.Empty(pending.History);
+        second.SetResult(22);
+        Assert.Equal("22", await run.WaitForOutcome(ct));
+        Assert.Equal(22, Assert.Single((await run.GetStatusAsync(ct)).History).ReadAnswer());
+        Assert.Equal([1, 2], provider.Attempts.Select(call => call.Attempt));
+        await host.StopAsync(ct);
+    }
 
-            var attemptThree = Assert.Single(SqlCheckoutRig.Deliveries<ChargeCard>(second));
-            Assert.Equal(3, attemptThree.Attempt);
-            Assert.Equal(attemptTwo.Id, attemptThree.Id);
-            await two.StopAsync(Ct);
+    private static Task<int> Fail(int attempt) => Task.FromException<int>(new InvalidOperationException($"failed {attempt}"));
+
+    private static CancellationTokenSource Deadline()
+    {
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        return timeout;
+    }
+
+    private static ActorSystem SystemOf(IHost host) => host.Services.GetRequiredService<ActorSystem>();
+
+    private static object[] Events(IHost host) =>
+        host.Services.GetRequiredService<Observations>().Events.Select(saved => saved.Event).ToArray();
+
+    private static WorkflowRunRef<AwaitInvoice, AwaitInvoiceSignal, string> Ref(IHost host,
+        WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> definition) => definition.Ref(SystemOf(host), Id);
+
+    private static async Task<ScheduledReminder> StoredWake(IHost host,
+        WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> definition, CancellationToken ct) =>
+        Assert.Single((await SystemOf(host).ReminderClient().CreateClient(definition.Name.Value, Id.Value)
+            .ListRemindersAsync(ct)).Reminders);
+
+    private static async Task<ScheduledReminder> WaitForRetry(IHost host,
+        WorkflowRunRef<AwaitInvoice, AwaitInvoiceSignal, string> run, int attempt, TimeSpan wait, CancellationToken ct)
+    {
+        var waiting = await run.WaitForStatusAsync(status => status.NextWake is { } next &&
+            Events(host).OfType<RunAttemptFailed>().Any(failure => failure.Number == attempt && next == failure.At + wait), ct);
+        var wake = await StoredWake(host, host.Services.GetRequiredService<WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string>>(), ct);
+        wake.IsWakeFor(waiting.State.NextWake!.Value);
+        return wake;
+    }
+
+    private async Task<IHost> Host(RetryProvider provider, WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> definition,
+        CancellationToken ct)
+    {
+        var database = Path.Combine(_temporary.FullName, "journal.db");
+        var host = new HostBuilder().ConfigureServices(services =>
+        {
+            services.AddSingleton(provider).AddSingleton(definition).AddSingleton<Observations>().AddDurableObserver<RecordingObserver>();
+            services.AddAkka("workflow-retry", builder => builder
+                .WithSqlPersistence(connectionString: $"Data Source={database}", providerName: ProviderName.SQLiteMS)
+                .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
+                .WithCustomSerializer(AwaitInvoiceSerializer.CreateSerializerDetails)
+                .WithDurableWorkflow(definition, options: EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(5) }));
+        }).Build();
+        await host.StartAsync(ct);
+        return host;
+    }
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        _temporary.Delete(recursive: true);
+    }
+
+    public sealed class DefaultRetryWorkflow(RetryProvider provider) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+    {
+        public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<DefaultRetryWorkflow>();
+
+        protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx) =>
+            (await ctx.Call(() => provider.Read(Durable.Delivery, Durable.Token))).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public sealed class RetryThenWaitWorkflow(RetryProvider provider) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+    {
+        public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<RetryThenWaitWorkflow>();
+
+        protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+        {
+            var answer = await ctx.Call(() => provider.Read(Durable.Delivery, Durable.Token), Retry.Every(Minute, 2), _ => -1);
+            return (await ctx.Wait()) switch { AwaitVoid signal => $"{answer}/{signal.Reason}" };
         }
-
-        // A third system finds the work answered: the workflow is finished and nothing is attempted.
-        var third = new CheckoutServices();
-        using var last = await rig.StartAsync(third);
-        Assert.Equal(new OrderPlaced("charge-w1"), (await SqlCheckoutRig.Ref(last).WaitForOutcome(SqlCheckoutRig.Within(TimeSpan.FromSeconds(30)))).Value);
-        Assert.Empty(third.Issued);
-        await last.StopAsync(Ct);
     }
 }

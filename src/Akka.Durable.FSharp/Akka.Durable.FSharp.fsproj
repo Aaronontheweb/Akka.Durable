@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(NetLibVersion)</TargetFramework>
+    <PackageId>Aaron.Akka.Durable.FSharp</PackageId>
+    <Description>F# computation expressions and typed serialization for Akka.Durable workflows.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Durable.fs" />
+    <Compile Include="Workflow.fs" />
+    <Compile Include="Hosting.fs" />
+    <ProjectReference Include="../Akka.Durable/Akka.Durable.csproj" />
+    <PackageReference Include="FSharp.Core" />
+    <PackageReference Include="FSharp.SystemTextJson" />
+  </ItemGroup>
+</Project>

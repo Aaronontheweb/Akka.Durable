@@ -43,14 +43,13 @@ internal enum CallArgumentKind
 internal readonly record struct CallArgument(CallArgumentKind Kind, object? Value = null);
 
 internal sealed class ServiceCall(
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type serviceType,
+    Type serviceType,
     MethodInfo method,
     string operation,
     ImmutableArray<CallArgument> arguments)
 {
     private static readonly ConcurrentDictionary<(Type Service, MethodInfo Method), string> Operations = new();
 
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)]
     public Type ServiceType { get; } = serviceType;
 
     public MethodInfo Method { get; } = method;
@@ -68,6 +67,19 @@ internal sealed class ServiceCall(
         if (body is not MethodCallExpression call || call.Object != expression.Parameters[0])
             throw new ArgumentException("Use a direct call to a public, non-generic service method in Work.Call.", nameof(expression));
 
+        return Capture(service, call);
+    }
+
+    public static ServiceCall CaptureWorkflow(LambdaExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        if (expression.Body is not MethodCallExpression { Object: { } receiver } call)
+            throw new ArgumentException("Use ctx.Call(() => service.Method(...)) with a registered service.", nameof(expression));
+        return Capture(receiver.Type, call);
+    }
+
+    private static ServiceCall Capture(Type service, MethodCallExpression call)
+    {
         var operation = Operations.GetOrAdd((service, call.Method), static key =>
         {
             if (!key.Method.IsPublic || key.Method.IsGenericMethod || key.Method.GetParameters().Any(p => p.ParameterType.IsByRef))

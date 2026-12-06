@@ -30,7 +30,7 @@ internal static class WorkRuntime
                 [.. request.Call.Arguments.Select(ToStoredArgument)], options),
             AskRequest request => new StoredAsk(request.Type.Value, request.Id.Value, request.Command,
                 request.ReplyType.ToString(), options),
-            SignalRequest request => new StoredSignal(request.Type.Value, request.Id.Value, request.Signal, options),
+            SignalRequest request => new StoredSignal(request.Type.Value, request.Id.Value, request.Signal, options, request.WhenNotStarted),
             StartRequest request => new StoredStart(request.Type.Value, request.Id.Value, request.Input, options),
             _ => throw new InvalidOperationException("Unknown durable work request."),
         };
@@ -110,6 +110,17 @@ internal static class WorkRuntime
         CancellationToken cancellationToken)
     {
         var (method, serviceType) = Operation(call.Method, index);
+        return await Call(call, method, serviceType, services, delivery, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static StoredCall DescribeCall(ServiceCall call, RetryPolicy policy, bool hasAnswer, string? description) =>
+        new(RememberOperation(call, index: null, remember: false), [.. call.Arguments.Select(ToStoredArgument)],
+            new StoredWorkOptions(default, policy.First, policy.Max, policy.Attempts ?? 0,
+                Description: description, HasAnswer: hasAnswer));
+
+    internal static async Task<object?> Call(StoredCall call, MethodInfo method, Type serviceType,
+        IServiceProvider services, WorkDelivery delivery, CancellationToken cancellationToken)
+    {
         var service = services.GetRequiredService(serviceType);
         var arguments = call.Arguments.Select<StoredArgument, object?>(argument => argument.Kind switch
         {
@@ -193,7 +204,8 @@ internal static class WorkRuntime
             "Restore the method or update the stored work with an IReadEventAdapter.");
 }
 
-internal sealed record WorkTargetRoute(IActorRef Actor, Type Protocol, Type? Input = null)
+internal sealed record WorkTargetRoute(IActorRef Actor, Type Protocol, Type? Input = null, Type? Outcome = null,
+    Action? ValidateStart = null, HeaderPropagation? Headers = null, bool IsTemporary = false)
 {
     private static readonly ConditionalWeakTable<ActorSystem, ConcurrentDictionary<(bool Workflow, string Type), WorkTargetRoute>>
         Routes = new();

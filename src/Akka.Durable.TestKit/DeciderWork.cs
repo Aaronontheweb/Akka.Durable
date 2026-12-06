@@ -72,11 +72,13 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
     }
 
     /// <summary>Asserts that the decision starts the workflow at this id and with this input.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> Start<TInput, TWorkflowState, TSignal, TOutcome>(
-        WorkflowDefinition<TInput, TWorkflowState, TSignal, TOutcome> definition, WorkflowId id, TInput input)
-        where TInput : notnull where TWorkflowState : notnull where TSignal : notnull where TOutcome : notnull
+    public DeciderOutcome<TState, TCommand, TEvent> Start<TInput, TSignal, TOutcome>(
+        WorkflowType<TInput, TSignal, TOutcome> workflow, WorkflowId id, TInput input)
+        where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
+        AssertStart((StoredStart)workflow.Start(id, input).Inspect());
+
+    private DeciderOutcome<TState, TCommand, TEvent> AssertStart(StoredStart expected)
     {
-        var expected = (StoredStart)definition.Start(id, input).Inspect();
         Assert.Contains(Work, item => item.Inspect() is StoredStart actual &&
             actual.WorkflowType == expected.WorkflowType && actual.WorkflowId == expected.WorkflowId &&
             Equals(actual.Input, expected.Input));
