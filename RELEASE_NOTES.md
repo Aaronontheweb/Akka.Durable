@@ -1,4 +1,4 @@
-#### 0.2.0-alpha.3 Unreleased ####
+#### 0.2.0-alpha.3 December 5th 2026 ####
 
 **Durable await workflows.** Write a process as an `async Durable<TOutcome>` method. The journal keeps each step's answer and identity. A replay uses those answers and parks at the first incompatible step.
 
@@ -8,7 +8,10 @@
 
 **What you change from 0.2.0-alpha.2.** To move a workflow, use a `Workflow<TInput, TSignal, TOutcome>` class and a typed address. Move cancellation into the signal union. Start new runs with the new format. Keep the default input version on the old path when you later change a durable-await workflow.
 
-The legacy workflow engine and its Streams stages are still present in this draft. Their retirement and the Sdkbin migration checks remain open.
+* **Streams.** Workflow stages use the durable run refs. `Notify` takes a stable signal ID and reports inbox delivery. `Until` and `Watch` observe run status.
+* **Recovery checks.** Process-kill tests recover the SQLite journal. A two-node test moves a sharded run during its wait.
+
+The legacy workflow engine is still present in this draft. Its retirement remains release work.
 
 #### 0.2.0-alpha.2 December 5th 2026 ####
 

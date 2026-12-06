@@ -21,4 +21,8 @@ dotnet publish tests/Akka.Durable.AotSmoke -c Release -r linux-x64 -p:PublishAot
 
 The working tree adds `Workflow<TInput, TSignal, TOutcome>` for runs that replay an async method. A run can call services, ask entities, wait for signals and deadlines, and start and join children. An entity can receive a run's outcome in a named continuation. A run status shows its pending step, next wake and committed answers.
 
-The alpha.2 workflow engine and its tests are still present. The legacy Streams workflow stages use that engine. Retirement of the old engine and the Sdkbin migration checks remain release work. Temporary workflows are planned for alpha.4.
+The Streams workflow stages use the new run refs. `Notify` reports inbox delivery. `Until` and `Watch` use live run status.
+
+Crash tests kill a writer process and recover its SQLite journal in a second process. A two-node cluster test moves a sharded run during a timed wait.
+
+The alpha.2 engine and its remaining tests are still present. Their retirement remains release work. Temporary workflows are planned for alpha.4.

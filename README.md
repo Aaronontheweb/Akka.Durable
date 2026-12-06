@@ -100,7 +100,7 @@ A workflow uses an `async Durable<TOutcome>` method. Its journal keeps the answe
 
 ## Feed a stream. Start a workflow per element.
 
-`Aaron.Akka.Durable.Streams` puts Akka.Streams stages over entity refs and alpha.2 workflow refs. Every stage is bounded: you give it a `parallelism` and a `timeout`. A deadline that passes is an answer, `TimedOut`, and not a stream failure. Every output carries its input.
+`Aaron.Akka.Durable.Streams` puts Akka.Streams stages over entity refs and durable run refs. Every stage is bounded: you give it a `parallelism` and a `timeout`. A deadline that passes is an answer, `TimedOut`, and not a stream failure. Every output carries its input.
 
 ```csharp
 orders
@@ -118,10 +118,10 @@ orders
     }, materializer);
 ```
 
-`orders` is a `Source<OrderMessage, NotUsed>`: your queue. `Start` emits once the start is stored. It does not wait for the workflow to finish.
+`orders` is a `Source<OrderMessage, NotUsed>`. Resolve `checkouts` with `id => Checkout.Definition.Ref(system, id)`. `Start` emits once the start is stored. It does not wait for the workflow to finish.
 
 - `DurableFlow.Ask` sends a command to an entity and emits its reply.
-- `DurableFlow.Notify` sends a fact to a running workflow and emits whether it was taken.
+- `DurableFlow.Notify` sends a signal with a stable ID and emits its inbox delivery status.
 - `DurableFlow.Until` waits until an entity's state, or a workflow's status, satisfies a condition. Use it after `Start` to wait for a short workflow.
 - `DurableSource.Watch` is one entity's or one workflow's state as a source.
 

@@ -66,7 +66,41 @@ For a pure test, get the work with `decision.WorkItems()`. Use `item.Inspect()` 
 
 Keep the input, outside signal cases and outcome union. Put the sequence in an `async Durable<TOutcome> Run` method on a `Workflow<TInput, TSignal, TOutcome>` class. Put I/O in `ctx.Call` and use the timed `Wait` overload for business dates. Move the cancel case into the signal union.
 
-Pass the typed address to `WithDurableWorkflow`. Use `Definition.Ref(system, id)` for application calls. Use `Work.Start` with `then:` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for the new shape.
+This alpha.2 slice waits for a notice that the invoice is paid. The table decides how to finish. `Waiting`, `Paid` and `Settled` are cases in the old state, fact and outcome types.
+
+```csharp
+static WorkList<InvoiceFact> Work(InvoiceState state, WorkContext<InvoiceInput, InvoiceFact> ctx) =>
+    ctx.Nothing();
+
+static Transition<InvoiceState, InvoiceOutcome> Decide(
+    InvoiceState state, InvoiceFact fact, DecideContext<InvoiceInput, InvoiceState, InvoiceOutcome> ctx) =>
+    (state, fact) switch
+    {
+        (Waiting, Paid paid) => ctx.Finish(new Settled(paid.PaymentId)),
+    };
+```
+
+In durable await, put that wait and its outcome in the same method.
+
+```csharp
+public readonly union InvoiceSignal(Paid);
+
+public sealed class AwaitPayment : Workflow<InvoiceInput, InvoiceSignal, InvoiceOutcome>
+{
+    public static readonly WorkflowType<InvoiceInput, InvoiceSignal, InvoiceOutcome> Definition =
+        Define<AwaitPayment>("await-invoice-payment");
+
+    protected override async Durable<InvoiceOutcome> Run(InvoiceInput input, WorkflowContext<InvoiceSignal> ctx) =>
+        (await ctx.Wait()) switch
+        {
+            Paid paid => new Settled(paid.PaymentId),
+        };
+}
+```
+
+Pass the typed address to `WithDurableWorkflow`. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use `Work.Start` with `then:` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
+
+For a workflow Streams stage, pass `id => Definition.Ref(system, id)` instead of `IWorkflowRefs`. `Notify` takes an ID, a typed signal and a stable signal ID. It emits `WorkflowSignalStatus`. The workflow takes an accepted signal from the inbox at its next wait. `Until` and `Watch` now report `WorkflowRunStatus<TOutcome>`.
 
 The new engine has its own journal records. Begin a new run with the new engine and drain any old runs before switching off their host. To upgrade the code of a run started by the new engine, see [Workflow versioning](workflow-versioning.md).
 
