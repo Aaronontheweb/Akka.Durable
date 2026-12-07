@@ -53,7 +53,7 @@ internal sealed class WorkMethodIndex
         foreach (var type in types)
         foreach (var method in type.GetMethods(DeclaredMethods))
         {
-            if (!method.IsStatic || method.GetCustomAttribute<DurableAttribute>() is not { } pin)
+            if (!method.IsStatic || Steps.StepSurface.IsStepMethod(method) || method.GetCustomAttribute<DurableAttribute>() is not { } pin)
                 continue;
             if (method.IsGenericMethod || method.GetParameters().Any(p => p.ParameterType.IsByRef))
                 throw new InvalidOperationException($"Durable continuation '{pin.Name}' must be a named static non-generic method with value parameters.");

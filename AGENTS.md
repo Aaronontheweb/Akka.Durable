@@ -60,6 +60,8 @@ A timer is a row in the reminder store (Akka.Reminders). That row is its only du
 
 **Order.** What is already written when the failure comes depends on the order the developer gave. That is the developer's choice. The library does not add a record to make the two writes look like one.
 
+**Order in a workflow step.** When a step waits until a time, the library writes, in this order: the answer of a call, when an answer caused the move; then the reminder; then the move to the step. When the reminder cannot be stored, the move is not written. The run stops as it does after a failed journal write and recovers with backoff. It then gives the stored answer to the step again. A signal that caused the move is not acknowledged, so its sender sends it again. When the move cannot be written after the reminder was stored, the reminder fires for a step the run is not at, and the run drops it. The library writes no record of the reminder in either case.
+
 **The gap that stays.** A process can stop between the journal write and the reminder write. That gap is known and accepted in the library. It is not a reason to journal timers. Do not build a journal record for it.
 
 **Not covered by this rule.** Work is different. A `Call` is journaled with the decision, because the service it calls runs outside the entity and has no store of its own. A timer has one: the reminder store. An application may use what the library already has: a `Call` with a retry policy, whose service stores a reminder. That is the application's decision, and it needs nothing new in the library.

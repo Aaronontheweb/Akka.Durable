@@ -99,7 +99,11 @@ internal sealed class EntityActivation : ReceiveActor, IWithTimers
             _failure = null;
         }
 
-        internal void Fail(string error) => _failure = error;
+        internal void Fail(string error)
+        {
+            _failure = error;
+            _hasRecovered = false;
+        }
 
         internal void Complete()
         {

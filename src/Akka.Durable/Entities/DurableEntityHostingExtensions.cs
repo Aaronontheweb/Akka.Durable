@@ -1,7 +1,10 @@
+using System.Collections.Immutable;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Cluster.Sharding;
 using Akka.DependencyInjection;
+using Akka.Configuration;
+using Akka.Cluster.Tools.Singleton;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
@@ -78,6 +81,7 @@ public static class DurableEntityHostingExtensions
     {
         EnsureOwnCommandType(builder, definition.TypeName, typeof(TCommand));
         var methods = ConfigureWorkMethods(builder);
+        methods.EntityNames.Add(definition.TypeName.Value);
         methods.EntityMethods.Add(definition.Decide.Method);
         methods.EntityTypes.UnionWith(new[]
         {
@@ -109,10 +113,13 @@ public static class DurableEntityHostingExtensions
 
     internal sealed class WorkMethodSources
     {
+        public HashSet<string> EntityNames { get; } = new(StringComparer.Ordinal);
         public HashSet<Type> EntityTypes { get; } = [];
         public HashSet<MethodInfo> EntityMethods { get; } = [];
         public Dictionary<string, (Type Implementation, bool HasExplicitName)> Workflows { get; } = new(StringComparer.Ordinal);
         public HashSet<Type> Containers { get; } = [];
+        public Dictionary<string, Func<ImmutableArray<Steps.StepSurface>>> StepFlows { get; } =
+            new(StringComparer.Ordinal);
     }
 
     private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, WorkMethodSources> WorkMethods = new();
@@ -128,7 +135,8 @@ public static class DurableEntityHostingExtensions
             {
                 var services = resolver.GetService<IServiceProvider>();
                 WorkMethodIndex.Register(system, WorkMethodIndex.Build(
-                    sources.EntityTypes.Concat(sources.Workflows.Values.Select(workflow => workflow.Implementation)),
+                    sources.EntityTypes.Concat(sources.Workflows.Values.Select(workflow => workflow.Implementation))
+                        .Concat(sources.StepFlows.Values.SelectMany(surface => surface()).Select(step => step.Service).OfType<Type>()),
                     sources.Containers, services.GetService<WorkServiceTypes>(), services.GetService<IServiceProviderIsService>()));
             });
             return sources;
@@ -143,7 +151,7 @@ public static class DurableEntityHostingExtensions
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         ShardedHosting? sharding,
-        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null)
+        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null, bool registerRegionKey = true)
     {
         Func<string, Props> EntityProps(ActorSystem system, IDependencyResolver resolver)
         {
@@ -192,11 +200,30 @@ public static class DurableEntityHostingExtensions
                     $"EntityOptions.NumberOfShards for [{definition.TypeName.Value}] must be positive.");
 
             // Entity refs and reminders send ShardingEnvelopes, which sharding routes on its own.
-            builder.WithShardRegion<TRegion>(
-                definition.TypeName.Value,
-                (system, _, resolver) => EntityProps(system, resolver),
-                HashCodeMessageExtractor.Create(options.NumberOfShards, _ => null),
-                ToShardOptions(sharding, options, stopMessage));
+            var extractor = HashCodeMessageExtractor.Create(options.NumberOfShards, _ => null);
+            var shardOptions = ToShardOptions(sharding, options, stopMessage);
+            if (!registerRegionKey)
+            {
+                // Name-based flows share the same protocol. Start the shard directly so its routing
+                // does not depend on claiming a type-based ActorRegistry key.
+                builder.AddHocon(ClusterSharding.DefaultConfig()
+                    .WithFallback(Akka.DistributedData.DistributedData.DefaultConfig())
+                    .WithFallback(ClusterSingleton.DefaultConfig()), HoconAddMode.Append);
+                return builder.WithActors(async (system, registry, resolver) =>
+                {
+                    var config = ConfigurationFactory.ParseString(shardOptions.ToString())
+                        .WithFallback(system.Settings.Config.GetConfig("akka.cluster.sharding"));
+                    var settings = ClusterShardingSettings.Create(config,
+                        system.Settings.Config.GetConfig(config.GetString("coordinator-singleton")));
+                    var extension = ClusterSharding.Get(system);
+                    var region = await extension.StartAsync(definition.TypeName.Value, EntityProps(system, resolver),
+                        settings, extractor, extension.DefaultShardAllocationStrategy(settings), stopMessage);
+                    alsoRegister?.Invoke(system, registry, region);
+                });
+            }
+
+            builder.WithShardRegion<TRegion>(definition.TypeName.Value,
+                (system, _, resolver) => EntityProps(system, resolver), extractor, shardOptions);
 
             return alsoRegister is null
                 ? builder
@@ -209,7 +236,7 @@ public static class DurableEntityHostingExtensions
             var host = system.ActorOf(
                 Props.Create(() => new LocalEntityHost(entityProps, stopMessage, passivateIdleAfter)),
                 LocalEntityHost.ActorName(definition.TypeName));
-            registry.Register<TRegion>(host);
+            if (registerRegionKey) registry.Register<TRegion>(host);
             alsoRegister?.Invoke(system, registry, host);
         });
     }

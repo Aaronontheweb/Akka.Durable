@@ -51,16 +51,18 @@ internal sealed class ServiceCall(
 
     public static ServiceCall Capture(
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type service,
-        LambdaExpression expression)
+        LambdaExpression expression) => Capture(service, DirectCall(expression, "Work.Call"));
+
+    internal static MethodCallExpression DirectCall(LambdaExpression expression, string api)
     {
         ArgumentNullException.ThrowIfNull(expression);
         Expression body = expression.Body;
         if (body is UnaryExpression { NodeType: ExpressionType.Convert } conversion)
             body = conversion.Operand;
         if (body is not MethodCallExpression call || call.Object != expression.Parameters[0])
-            throw new ArgumentException("Use a direct call to a public, non-generic service method in Work.Call.", nameof(expression));
+            throw new ArgumentException($"Use a direct call to a public, non-generic service method in {api}.", nameof(expression));
 
-        return Capture(service, call);
+        return call;
     }
 
     public static ServiceCall CaptureWorkflow(LambdaExpression expression)
@@ -71,21 +73,23 @@ internal sealed class ServiceCall(
         return Capture(receiver.Type, call);
     }
 
-    private static ServiceCall Capture(Type service, MethodCallExpression call)
+    internal static ServiceCall Capture(Type service, MethodCallExpression call)
     {
-        var operation = Operations.GetOrAdd((service, call.Method), static key =>
-        {
-            if (!key.Method.IsPublic || key.Method.IsGenericMethod || key.Method.GetParameters().Any(p => p.ParameterType.IsByRef))
-                throw new ArgumentException("Use a direct call to a public, non-generic service method in Work.Call.", "expression");
-            return WorkNames.Operation(key.Service, key.Method);
-        });
-
+        var operation = OperationName(service, call.Method, "Work.Call");
         var expressions = call.Arguments;
         var arguments = ImmutableArray.CreateBuilder<CallArgument>(expressions.Count);
         foreach (var argument in expressions)
             arguments.Add(CaptureArgument(argument));
         return new ServiceCall(service, call.Method, operation, arguments.MoveToImmutable());
     }
+
+    internal static string OperationName(Type service, MethodInfo method, string api) =>
+        Operations.GetOrAdd((service, method), static (key, api) =>
+        {
+            if (!key.Method.IsPublic || key.Method.IsGenericMethod || key.Method.GetParameters().Any(p => p.ParameterType.IsByRef))
+                throw new ArgumentException($"Use a direct call to a public, non-generic service method in {api}.", "expression");
+            return WorkNames.Operation(key.Service, key.Method);
+        }, api);
 
     private static CallArgument CaptureArgument(Expression expression)
     {

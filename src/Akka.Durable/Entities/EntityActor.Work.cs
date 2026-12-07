@@ -21,7 +21,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             throw new InvalidOperationException($"The work of [{EntityType.Value}] must use the entity's own state, command and event types.");
 
         if (item.Request is CallRequest request)
-            EnsureWorkService(request.Call.Operation, request.Call.ServiceType);
+            EnsureWorkService(_services, request.Call.Operation, request.Call.ServiceType);
         var stored = WorkRuntime.Store(item, now, headers, WorkMethods);
         Validate(stored, recovering: false);
         return stored;
@@ -33,7 +33,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         var then = WorkRuntime.Continuation(options.Then, WorkMethods);
         var gaveUp = WorkRuntime.Continuation(options.GaveUp, WorkMethods);
         var guard = WorkRuntime.Continuation(options.Guard, WorkMethods);
-        if (options.AttemptLimit > 0 && gaveUp is null)
+        if (options.AttemptLimit > 0 && gaveUp is null && _definition.WorkHooks is null)
             throw new InvalidOperationException($"Work '{work.Operation}' has a bounded policy. Supply gaveUp: with a named static method.");
 
         Type? answer = null;
@@ -41,7 +41,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         {
             case StoredCall call:
                 var (method, serviceType) = WorkRuntime.Operation(call.Method, WorkMethods);
-                if (recovering) EnsureWorkService(work.Operation, serviceType);
+                if (recovering) EnsureWorkService(_services, work.Operation, serviceType);
                 var parameters = method.GetParameters();
                 if (parameters.Length != call.Arguments.Length)
                     throw new InvalidOperationException($"Stored work '{work.Operation}' has the wrong argument count.");
@@ -127,18 +127,18 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 "and register it with WithCustomSerializer before issuing the work.");
     }
 
-    private void EnsureWorkService(string operation, Type serviceType)
+    internal static void EnsureWorkService(IServiceProvider services, string operation, Type serviceType)
     {
-        var registered = _services.GetService<IServiceProviderIsService>()?.IsService(serviceType)
-            ?? IsServiceInScope(serviceType);
+        var registered = services.GetService<IServiceProviderIsService>()?.IsService(serviceType)
+            ?? IsServiceInScope(services, serviceType);
         if (!registered)
             throw new InvalidOperationException($"Work '{operation}' requires service {serviceType.FullName}. " +
                 $"Register it in the host, for example with services.AddScoped<{serviceType.Name}, YourImplementation>().");
     }
 
-    private bool IsServiceInScope(Type serviceType)
+    private static bool IsServiceInScope(IServiceProvider services, Type serviceType)
     {
-        using var scope = _services.CreateScope();
+        using var scope = services.CreateScope();
         return scope.ServiceProvider.GetService(serviceType) is not null;
     }
 
@@ -227,14 +227,32 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
     }
 
-    private void FinishWork(PendingWork pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
+    private void FinishWork(PendingWork pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null) =>
+        FinishWork(pending, work, new WorkCompletion(stage, answer), origin, then);
+
+    private void FinishWork(PendingWork pending, IStoredWork work, WorkCompletion completion, IActorRef origin, Action? then)
     {
+        var (stage, answer, _) = completion;
         var method = WorkRuntime.Continuation(stage == WorkStage.Acknowledged ? work.Options.Then : work.Options.GaveUp, WorkMethods);
         var acknowledged = stage == WorkStage.Acknowledged;
         var hasOutcome = acknowledged ? work.Options.HasAnswer : work.Options.GiveUpHasReason;
-        Decision<TCommand, TEvent> decision = method is null ? Decisions.Ignore() :
-            WorkRuntime.Continue(method, State, work.Options.Context, NewContext(), hasOutcome,
-                !acknowledged && hasOutcome ? GiveUpReason(stage) : answer);
+        Decision<TCommand, TEvent> decision;
+        if (_definition.WorkHooks is { } hooks)
+        {
+            try
+            {
+                decision = hooks.Continue(State, work, completion, NewContext());
+            }
+            catch (Exception error)
+            {
+                StopForRecovery(error);
+                return;
+            }
+        }
+        else
+            decision = method is null ? Decisions.Ignore() :
+                WorkRuntime.Continue(method, State, work.Options.Context, NewContext(), hasOutcome,
+                    !acknowledged && hasOutcome ? completion.GiveUpReason : answer);
         if (decision is Handled<TCommand, TEvent> { RetryRequested: true } retry)
         {
             if (stage != WorkStage.Acknowledged || !retry.Events.IsDefaultOrEmpty || !retry.Effects.IsDefaultOrEmpty)
@@ -304,14 +322,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             StopIfRequested();
         });
     }
-
-    private static WorkGiveUpReason GiveUpReason(WorkStage stage) => stage switch
-    {
-        WorkStage.Skipped => WorkGiveUpReason.GuardRejected,
-        WorkStage.Expired => WorkGiveUpReason.DeadlineExpired,
-        WorkStage.GaveUp => WorkGiveUpReason.RetriesExhausted,
-        _ => throw new InvalidOperationException($"Work stage {stage} does not give up."),
-    };
 
     // A retry whose wait crosses the cutoff wakes for expiry. Waking at the cutoff
     // itself would permit that try before the policy's wait ends.

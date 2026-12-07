@@ -152,7 +152,7 @@ internal static class WorkRuntime
     internal static string Signature(MethodInfo method, bool pinned) =>
         $"{TypeName(method.ReturnType, pinned)}({string.Join(",", method.GetParameters().Select(parameter => TypeName(parameter.ParameterType, pinned)))})";
 
-    private static string TypeName(Type type, bool pinned)
+    internal static string TypeName(Type type, bool pinned)
     {
         if (!pinned) return type.ToString();
         if (type.IsArray)

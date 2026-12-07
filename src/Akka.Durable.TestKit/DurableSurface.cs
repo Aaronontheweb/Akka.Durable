@@ -137,7 +137,7 @@ public static class DurableSurface
     {
         // An explicit name allows the declaring method or type to move. Its signature still has to match.
         var columns = line.Split('\t');
-        return columns.Length == 5 && columns[2] == "explicit"
+        return columns.Length == 5 && (columns[2] == "explicit" || columns[0] == "step")
             ? string.Join('\t', columns[0], columns[1], columns[2], columns[4])
             : line;
     }
@@ -192,12 +192,26 @@ public static class DurableSurface
             Scan([run], name);
         }
 
+        foreach (var (flow, surface) in sources.StepFlows)
+        foreach (var step in surface())
+        {
+            var explicitlyNamed = step.Step.IsDefined(typeof(DurableAttribute), inherit: false);
+            if (!explicitlyNamed) namingProblems.Add($"Add [Durable(\"name\")] to {Display(step.Step)}.");
+            if (step.Step.DeclaringType is { } owner) assemblies.Add(owner.Assembly);
+            var operation = step.Operation is { } operationMethod ? WorkNames.Operation(step.Service!, operationMethod) : "wait";
+            var answer = step.Answer is { } answerType ? WorkRuntime.TypeName(answerType, pinned: true) : "void";
+            rows.Add(Row("step", $"{Uri.EscapeDataString(flow)}/{Uri.EscapeDataString(step.Name)}", explicitlyNamed ? "explicit" : "CLR",
+                $"{Display(step.Step)} [{JsonSerializer.Serialize(operation, Names)}]",
+                step.Operation is null ? "wait answer void" : $"call answer {answer}"));
+            if (step.Operation is { } method) AddMethod("operation", method, step.Service);
+        }
+
         foreach (var assembly in assemblies.ToArray())
         foreach (var type in assembly.GetTypes())
         foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic |
                      BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
         {
-            if (method.IsDefined(typeof(DurableAttribute), inherit: false))
+            if (!Steps.StepSurface.IsStepMethod(method) && method.IsDefined(typeof(DurableAttribute), inherit: false))
                 AddMethod(method.IsStatic ? "continuation" : "operation", method, method.IsStatic ? null : type);
         }
 

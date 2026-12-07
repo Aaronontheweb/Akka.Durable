@@ -196,6 +196,10 @@ public sealed record Work<TState, TCommand, TEvent> : WorkItem
         new(target.Request(signal, whenNotStarted), Retry.Default,
             Bind(null, then ?? throw new ArgumentNullException(nameof(then)), null, null, null, hasAnswer: true));
 
+    internal static Work<TState, TCommand, TEvent> Call(ServiceCall call, RetryPolicy policy, Guid entry,
+        Func<TState, Guid, bool> guard, bool hasAnswer) =>
+        new(new CallRequest(call), policy, Bind(entry, null, null, guard, null, hasAnswer));
+
     private static Work<TState, TCommand, TEvent> CreateCall(
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type service,
         LambdaExpression call, RetryPolicy policy, object? context, Delegate? then, Delegate? gaveUp,

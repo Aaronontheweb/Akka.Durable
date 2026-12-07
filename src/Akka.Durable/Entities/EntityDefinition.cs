@@ -70,6 +70,8 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
     /// <summary>Addresses an entity of this type for durable work.</summary>
     public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
 
+    internal IEntityWorkHooks<TState, TCommand, TEvent>? WorkHooks { get; init; }
+
     internal ImmutableDictionary<Type, Func<object, TCommand>> Accepted { get; init; } =
         ImmutableDictionary<Type, Func<object, TCommand>>.Empty;
 

@@ -45,6 +45,9 @@ public sealed record Handled<TCommand, TEvent>(
     /// <summary>True when an answer continuation asks for another attempt of the same work.</summary>
     public bool RetryRequested { get; internal init; }
 
+    internal BeforeEntityCommit<TCommand, TEvent>? BeforeCommit { get; init; }
+    internal object? RetireWorkContext { get; init; }
+
     /// <summary>Records work with the decision. Items in one batch can be dispatched in any order.</summary>
     public Handled<TCommand, TEvent> Then(params WorkItem[] work)
     {

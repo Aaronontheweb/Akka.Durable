@@ -171,7 +171,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         // Akka.Persistence sets LastSequenceNr to an entry's number before its handler runs: it identifies the work request.
         Recover<IStoredWork>(work => Track(work, LastSequenceNr));
         Recover<WorkAttemptStarted>(Track);
-        Recover<WorkSettled>(settled => _pending.Remove(settled.Id));
+        Recover<WorkSettled>(settled =>
+        {
+            if (_pending.Remove(settled.Id, out var done) && _definition.WorkHooks is { } hooks)
+                State = hooks.Settled(State, done.Work);
+        });
 
         // Replay only domain events through Evolve. Decide is not used to replay events.
         // A C# 15 union TEvent comes back from the journal as the union, because WithDurableEntity requires
@@ -182,6 +186,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         {
             try
             {
+                _definition.WorkHooks?.Validate(State);
                 ContinuePendingWork();
             }
             catch (Exception error)
@@ -189,10 +194,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                 // RecoveryCompleted runs at the command boundary, where Akka.Persistence leaves stopping to us.
                 OnRecoveryFailure(error);
                 Context.Stop(Self);
-                return;
             }
-            _recovery?.Complete();
-            _log.Debug("Recovery completed at SeqNr {0}", LastSequenceNr);
         });
 
         // Catch-all, registered last (handlers match in registration order). An unmatched journal entry
@@ -233,32 +235,48 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         if (_pending.Count > 0)
             _wakeStored = true;
 
-        var exhausted = new List<PendingWork>();
+        var exhausted = new List<(PendingWork Work, WorkCompletion Completion)>();
         foreach (var pending in _pending.Values)
         {
             Validate(pending.Work, recovering: true);
+
+            if (_definition.WorkHooks is { } hooks && hooks.TryResume(State, pending.Work, out var completion))
+            {
+                exhausted.Add((pending, completion));
+                continue;
+            }
 
             var policy = pending.Work.Options.Policy;
             if (policy.Allows(pending.Attempt + 1))
                 _retryAt[pending.Sequence] = RetryWakeAt(pending.Work, NextAttemptAt(pending.StartedAt, policy, pending.Attempt));
             else
-                exhausted.Add(pending);
+                exhausted.Add((pending, new WorkCompletion(WorkStage.GaveUp, null)));
         }
 
-        GiveUpAfterRecovery(exhausted, 0);
+        // For step runs, keep the recovery backoff until the recovered arrival has settled.
+        var completeAfterWork = _definition.WorkHooks is not null && exhausted.Count > 0;
+        GiveUpAfterRecovery(exhausted, 0, completeAfterWork);
+        if (!completeAfterWork) CompleteRecovery();
     }
 
-    private void GiveUpAfterRecovery(List<PendingWork> exhausted, int index)
+    private void CompleteRecovery()
+    {
+        _recovery?.Complete();
+        _log.Debug("Recovery completed at SeqNr {0}", LastSequenceNr);
+    }
+
+    private void GiveUpAfterRecovery(List<(PendingWork Work, WorkCompletion Completion)> exhausted, int index, bool completeAfterWork)
     {
         if (index == exhausted.Count)
         {
             if (_pending.Count > 0) RunWhileStashing(TryStoreWakeAsync);
+            if (completeAfterWork) CompleteRecovery();
             return;
         }
 
-        var pending = exhausted[index];
-        FinishWork(pending, pending.Work, WorkStage.GaveUp, answer: null, Context.System.DeadLetters,
-            then: () => GiveUpAfterRecovery(exhausted, index + 1));
+        var (pending, completion) = exhausted[index];
+        FinishWork(pending, pending.Work, completion, Context.System.DeadLetters,
+            then: () => GiveUpAfterRecovery(exhausted, index + 1, completeAfterWork));
     }
 
     #endregion
@@ -317,7 +335,16 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
     private void HandleCommand(TCommand command, IActorRef origin, ReminderEnvelope? reminder,
         ImmutableDictionary<string, string>? headers, string? deliveryId = null)
     {
-        var decision = _definition.Decide(State, command, NewContext() with { DeliveryId = deliveryId });
+        Decision<TCommand, TEvent> decision;
+        try
+        {
+            decision = _definition.Decide(State, command, NewContext() with { DeliveryId = deliveryId });
+        }
+        catch (Exception error) when (_definition.WorkHooks is not null)
+        {
+            StopForRecovery(error);
+            return;
+        }
 
         // A stashed timer comes back through HandleReminder when the stash is released, so it fires once: when decided.
         if (reminder is not null && decision is not Stashed) headers = FireTimer(reminder.Key.Name);
@@ -475,6 +502,14 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         if (handled.RetryRequested)
             throw new InvalidOperationException("Use ctx.RetryLater() only in a work answer continuation.");
 
+        if (handled.RetireWorkContext is { } retired)
+        {
+            var settled = records.IsDefault ? [] : records;
+            records = settled.AddRange(_pending.Values
+                .Where(p => Equals(p.Work.Options.Context, retired) && !settled.OfType<WorkSettled>().Any(s => s.Id == p.Sequence))
+                .Select(p => new WorkSettled(p.Sequence, (int)WorkStage.Skipped)));
+        }
+
         ImmutableArray<TEvent> events = handled.Events.IsDefault ? [] : handled.Events;
         ImmutableArray<EntityEffect> effects = handled.Effects.IsDefault ? [] : handled.Effects;
 
@@ -489,6 +524,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                 }
                 catch (InvalidOperationException error)
                 {
+                    if (_definition.WorkHooks is not null)
+                    {
+                        StopForRecovery(error);
+                        return;
+                    }
                     _log.Error(error, "Could not issue work for entity {0}.", PersistenceId);
                     if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
                         origin.Tell(new Status.Failure(error), Self);
@@ -515,6 +555,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                 }
                 catch (Exception error)
                 {
+                    if (_definition.WorkHooks is not null)
+                    {
+                        StopForRecovery(error);
+                        return;
+                    }
                     _log.Error(error, "Entity [{0}/{1}] could not store the reminder that wakes it after a crash, so " +
                                       "the decision that issues work is not journaled and the command fails.",
                         EntityType.Value, _entityId.Value);
@@ -531,7 +576,67 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
             return;
         }
 
+        if (handled.BeforeCommit is { } before)
+        {
+            void StoreReminder() => RunWhileStashing(async () =>
+            {
+                try
+                {
+                    EnsureScheduled(await Reminders.ScheduleSingleReminderAsync(
+                        new ReminderKey(before.Key), before.Due, before.Message!, ct: _lifetime.Token));
+                    ObserveTimer(before.Key, TimerStage.Set, before.Due, now, trigger.Headers);
+                }
+                catch (Exception error) when (!_lifetime.IsCancellationRequested)
+                {
+                    StopForRecovery(error);
+                    return;
+                }
+
+                Write(events, effects, issued, records, origin, reminder, then, trigger);
+            });
+
+            if (before.Checkpoint is { } checkpoint)
+            {
+                try
+                {
+                    if (before.Answer is { } answer && WorkValues.Encode(answer) is not IWorkScalar)
+                        DurableEntityHostingExtensions.EnsureSerializable(Context.System, "Step answer", EntityType, answer.GetType());
+                }
+                catch (InvalidOperationException error)
+                {
+                    StopForRecovery(error);
+                    return;
+                }
+                Persist(checkpoint, applied =>
+                {
+                    Apply(applied);
+                    StoreReminder();
+                });
+            }
+            else
+                StoreReminder();
+            return;
+        }
+
         Write(events, effects, issued, records, origin, reminder, then, trigger);
+    }
+
+    private void StopForRecovery(Exception error)
+    {
+        OnRecoveryFailure(error);
+        Context.Stop(Self);
+    }
+
+    protected override void OnPersistFailure(Exception cause, object @event, long sequenceNr)
+    {
+        if (_definition.WorkHooks is not null) OnRecoveryFailure(cause, @event);
+        base.OnPersistFailure(cause, @event, sequenceNr);
+    }
+
+    protected override void OnPersistRejected(Exception cause, object @event, long sequenceNr)
+    {
+        base.OnPersistRejected(cause, @event, sequenceNr);
+        if (_definition.WorkHooks is not null) StopForRecovery(cause);
     }
 
     private void Write(
@@ -572,6 +677,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                 case WorkSettled settled:
                     if (_pending.Remove(settled.Id, out var finished))
                     {
+                        if (_definition.WorkHooks is { } hooks)
+                            State = hooks.Settled(State, finished.Work);
                         Forget(settled.Id);
                         _workAlerts.Remove(settled.Id);
                         var stage = (WorkStage)settled.Stage;
