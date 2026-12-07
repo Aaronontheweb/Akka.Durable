@@ -20,7 +20,7 @@ public static class DurableFlow
     /// </summary>
     /// <remarks>
     /// Compute the workflow id from the element. A repeated element then reaches the workflow it started before and
-    /// answers <see cref="AlreadyRunning"/>, or <see cref="AlreadyFinished{TOutcome}"/>, and starts no second one.
+    /// answers <see cref="AlreadyRunning"/>, <see cref="AlreadyParked"/>, or <see cref="AlreadyFinished{TOutcome}"/>.
     /// Output is in the input's order.
     /// </remarks>
     /// <param name="workflows">The workflow type to start.</param>

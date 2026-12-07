@@ -71,6 +71,7 @@ public abstract class DurableEntityTestKit(
     protected sealed override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
+        StrictTestJournal.Use(builder, DefaultConfiguration.GetString("akka.persistence.journal.plugin"));
 
         if (VerifyMessageSerialization)
             builder.AddHocon("akka.actor.serialize-messages = on", HoconAddMode.Prepend);

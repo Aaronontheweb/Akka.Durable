@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Akka.Durable.Tests" />
     <ProjectReference Include="../Akka.Durable/Akka.Durable.csproj" />
   </ItemGroup>
 

@@ -5,13 +5,25 @@ using Akka.Serialization.V2;
 
 namespace Akka.Durable;
 
-/// <summary>Identifies a replayed step. All fields must match before the step can return its recorded answer.</summary>
+/// <summary>Identifies a replayed step. <see cref="Expression"/> is stored for diagnostics.</summary>
 [AkkaSerializable(Manifest = "durable-workflow-step-key-v1")]
 public sealed record WorkflowStepKey(
     [property: AkkaField(0)] string Kind,
     [property: AkkaField(1)] string? Target = null,
     [property: AkkaField(2)] string? Operation = null,
-    [property: AkkaField(3)] string? Expression = null) : IDurableEntityProtocol;
+    [property: AkkaField(3)] string? Expression = null) : IDurableEntityProtocol
+{
+    internal bool Matches(WorkflowStepKey? other) =>
+        other is not null && Kind == other.Kind && Operation == other.Operation &&
+        (Target == other.Target || (other.Target is null && HasLegacyPinnedTarget()));
+
+    // Alpha.6 wrote the CLR service on pinned calls too. A CLR-derived operation starts
+    // with that service's full name. Preserve the target check for those operations.
+    private bool HasLegacyPinnedTarget() =>
+        Kind == "Call" && Target is not null && Operation is not null &&
+        Target.LastIndexOf('@') is > 0 and var separator &&
+        !Operation.StartsWith(Target[..separator] + ".", StringComparison.Ordinal);
+}
 
 /// <summary>A committed step answer. An Akka.Persistence read event adapter can replace this record during replay.</summary>
 [AkkaSerializable(Manifest = "durable-workflow-step-v1")]
@@ -47,7 +59,7 @@ public enum WorkflowAnswerKind
 public sealed class WorkflowReplayException(int step, WorkflowStepKey? recorded, WorkflowStepKey? current)
     : InvalidOperationException($"Workflow replay mismatch at step {step}. " +
         $"Recorded: {recorded?.ToString() ?? "end of Run"}. Current: {current?.ToString() ?? "end of Run"}. " +
-        "Keep the original path for existing inputs or adapt the stored step with an IReadEventAdapter.")
+    "Keep the original workflow type for runs in flight or adapt the stored step with an IReadEventAdapter.")
 {
     public int Step { get; } = step;
     public WorkflowStepKey? Recorded { get; } = recorded;
@@ -88,7 +100,7 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
         var operation = new WorkflowOperation(++_step, call.Key, call.Request, call.Description);
         var answer = journal.Read(_step);
         var stop = journal.ReadStop(_step);
-        if ((answer?.Key ?? stop?.Key) is { } key && key != call.Key)
+        if ((answer?.Key ?? stop?.Key) is { } key && !key.Matches(call.Key))
             throw _mismatch = new WorkflowReplayException(_step, key, call.Key);
         var started = new WorkflowStartedCall(operation, answer, stop is not null);
         _calls.Add(started);
@@ -105,7 +117,7 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
 
         var key = new WorkflowStepKey("WaitCall", operation.Step.ToString(CultureInfo.InvariantCulture));
         // A signal or deadline can have won this wait before the answer was committed.
-        if (journal.Read(NextStep)?.Key == key)
+        if (key.Matches(journal.Read(NextStep)?.Key))
             return Await(key, readWait).OnRead(() => call.Waited = true);
         if (call.Answer is { } answer)
             return new WorkflowAwait<T>(ReadAnswer(answer, readAnswer), () => call.Waited = true);
@@ -163,7 +175,7 @@ internal sealed class WorkflowReplay(IWorkflowJournal journal)
         var step = ++_step;
         if (journal.Read(step) is { } recorded)
         {
-            if (recorded.Key != key)
+            if (!recorded.Key.Matches(key))
                 throw _mismatch = new WorkflowReplayException(step, recorded.Key, key);
             return recorded;
         }

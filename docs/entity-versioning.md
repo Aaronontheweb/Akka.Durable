@@ -6,7 +6,7 @@ An entity recovers by reading events and pending work. Keep stored types extend-
 
 ## Update stored work on read
 
-A service operation has a stored name. A continuation has one too. Keep the names stable with `DurableOperation` and `DurableContinuation`. If recovery cannot find a stored method, it stops the entity and names the method it could not find.
+A service operation has a stored name. A continuation has one too. Keep the names stable with `[Durable("name")]`. If recovery cannot find a stored method, it logs the name and how to fix it. The entity stays unavailable and retries recovery after one second. The wait doubles after each failure up to 30 seconds. Commands and reminder deliveries cannot shorten the wait. Restore the method or use a read adapter to repair the reference.
 
 Use an Akka.Persistence `IReadEventAdapter` when you need to change an event or a pending call. Bind it to the affected types on the journal.
 

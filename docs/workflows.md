@@ -25,7 +25,7 @@ The host needs an Akka.Persistence journal. Steps that wait for time or retry wo
 
 ## Address a run
 
-Choose an ID that stays the same when a start is retried. Include an attempt number when the same invoice can have several runs. A run ID starts once. A repeated start returns its current start status or its finished outcome.
+Choose an ID that stays the same when a start is retried. Include an attempt number when the same invoice can have several runs. A run ID starts once. A repeated start returns `AlreadyRunning`, `AlreadyParked` or `AlreadyFinished<TOutcome>`.
 
 ```csharp
 var run = CollectInvoice.Definition.Ref(system, new WorkflowId(invoiceNumber));
@@ -34,11 +34,25 @@ await run.Signal(new VoidRequested(reason, operatorId), signalId: voidId, cancel
 var status = await run.GetStatusAsync(ct);
 ```
 
-Pass the same signal ID if you retry delivery. The run stores accepted signals in its inbox. A duplicate ID returns `Duplicate`. A fresh signal for a finished run returns `Closed`. A signal addressed to a run that has yet to start returns `NotStarted` and writes nothing. See [Starting a workflow from an entity](starting-a-workflow-from-an-entity.md) for the entity outbox policy.
+Pass the same signal ID if you retry delivery. The run stores accepted signals in its inbox. A duplicate ID returns `Duplicate`. A parked run stores new signals, keeps one entry per ID and returns `Parked`. It consumes its held signals after release. A fresh signal for a finished run returns `Closed`. A signal addressed to a run that has yet to start returns `NotStarted` and writes nothing. See [Starting a workflow from an entity](starting-a-workflow-from-an-entity.md) for the entity outbox policy.
 
 ## Read progress
 
 `GetStatusAsync` reports the current step, operation and description. `PendingCall` names the call at the current step, including when `Wait(handle)` is waiting for its answer. `NextWake` gives the earliest active reminder time. `History` contains committed answers in step order. `ConsumedSignals` lists the IDs of the signals a step consumed. A finished run reports its outcome. A parked run reports the replay error and its step. `WaitForStatusAsync` waits for a matching live status. `WatchStatusAsync` streams snapshots through the finished snapshot. `WaitForOutcome` returns the finished outcome. Use `AcceptStepKeyAsync` when an operator verifies a key mismatch for one run. See [Workflow versioning](workflow-versioning.md).
+
+## Name a service call
+
+Put `[Durable("name")]` on the method of the service contract that the workflow calls.
+
+```csharp
+public interface IInvoiceReports
+{
+    [Durable("invoice.report-failure.v1")]
+    Task SendFailure(string invoice, WorkDelivery delivery, CancellationToken token);
+}
+```
+
+Both `ctx.Call` and `ctx.Start` use the name and signature on replay. Without the attribute, the key uses the CLR type and method name. Status and errors can show the stored call expression. The host checks for duplicate durable names at startup. See [Workflow versioning](workflow-versioning.md) before changing a call that runs may have recorded.
 
 ## Wait on a service call
 

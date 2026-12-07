@@ -14,6 +14,6 @@ A call without a policy retries until it succeeds. The first wait is one second.
 
 The service method can await several operations. Make each one safe to repeat. The entire method runs again on each attempt, including when a previous attempt succeeded but lost its answer. Use `Durable.Delivery.Id` as a stable idempotency key and pass `Durable.Token` to cancellable operations.
 
-The runtime stores the operation name and the argument values it takes from the call expression. Configure a serializer for application types passed as arguments. Pin an operation name with `[DurableOperation("invoice.publish.v1")]` before renaming its method.
+The runtime stores the operation name and the argument values it takes from the call expression. Configure a serializer for application types passed as arguments. Pin an operation name with `[Durable("invoice.publish.v1")]` before renaming its method.
 
 See [Continuing from an outcome](effects-with-outcomes.md) to handle a result.

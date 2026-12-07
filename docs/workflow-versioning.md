@@ -4,17 +4,14 @@ This page follows [Entity versioning](entity-versioning.md). It uses the same Ak
 
 ## Keep the old path
 
-Put a version in the workflow's input. An input written before the field existed reads with the default value. Give that value the old behavior. Send a new value when you start a run that should take a new path.
+If a workflow's path changes for runs in flight, give the new workflow a new type name. Keep the old type registered until its runs end. Send new starts to the new type.
 
 ```csharp
-public sealed record CollectionInput(string Invoice, EntityId Intent, DateTimeOffset ReviewAt, int Version = 0);
-
-var amount = input.Version >= 2
-    ? await ctx.Call(() => rows.LookupCurrentAmount(input.Invoice))
-    : await ctx.Call(() => rows.LookupOriginalAmount(input.Invoice));
+akka.WithDurableWorkflow(CollectInvoice.Definition)
+    .WithDurableWorkflow(CollectInvoiceV2.Definition);
 ```
 
-Keep the order and meaning of the old steps. This includes the source text inside a call expression. A change to a helper used in an expression can also change its meaning. Give the change its own input version. Read time through `ctx.Now` and keep the new path separate from the old one.
+Keep the order and meaning of the old steps. Replay compares the step number, kind, target, operation name and signature. A durable operation name takes the place of the CLR service and method names. Replay reads recorded answers even if the argument to the same method changes. Treat a change to the meaning of a call argument as a path change. Keep recorded paths in a test and replay them before an upgrade. See [Check for stored work breaks](version-break-checks.md).
 
 ## Adapt a stored answer
 
@@ -74,27 +71,17 @@ var charge = await ctx.Call(() => charges.StartCharge(invoiceNumber, Durable.Del
 
 ```csharp
 var invoiceId = input.Id;
-var charge = ctx.Start(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
-var result = await ctx.Wait(charge);
+var charge = await ctx.Call(() =>
+    charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
 ```
 
-The call still uses the original step. The new variable changes the expression text, so runs past the call park at that step. Status shows both texts. An adapter can release every affected run. Bind it to `StoredWorkflowStep` under the journal plugin.
+This is safe. The variable rename and line break preserve the call's identity. The journal still keeps the expression text for status and error messages.
 
-```csharp
-public sealed class RenameChargeKey : IReadEventAdapter
-{
-    private const string Old = "() => charges.StartCharge(invoiceNumber, Durable.Delivery, Durable.Token)";
-    private const string New = "() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token)";
+## Release a parked run
 
-    public IEventSequence FromJournal(object evt, string manifest) => EventSequence.Single(
-        evt is StoredWorkflowStep { Key.Kind: "Call", Key.Expression: Old } step
-            && step.Key.Operation?.StartsWith(typeof(IInvoiceCharges).FullName + ".StartCharge ", StringComparison.Ordinal) == true
-            ? step with { Key = step.Key with { Expression = New } }
-            : evt);
-}
-```
+When replay finds a mismatch, `GetStatusAsync` shows `Parked`, the step number and both step identities. A call to `Start` for an existing parked run returns `AlreadyParked`. `Signal` stores the signal and returns `WorkflowSignalStatus.Parked`. Repeating the signal ID while the run is parked returns the same status and adds no inbox entry.
 
-An operator can accept the new key for one named run and step. Check the recorded and current text before you approve it.
+Restore compatible code to release the run on its next activation. An operator can also accept a compatible replacement key for a named run and step. Check the old and new operations and the recorded answer before approving it.
 
 ```csharp
 var parked = await run.GetStatusAsync(ct);
@@ -102,7 +89,27 @@ if (parked is { State: WorkflowRunState.Parked, Step: 1, Operation: { } key })
     await run.AcceptStepKeyAsync(1, key, ct);
 ```
 
-The journal keeps the approval. Replay checks the approved key and still checks the answer type. Use a read adapter to change the answer type.
+The journal keeps the approval. Replay checks the approved key and the answer type. The run consumes held signals at its waits after it resumes.
+
+Use a read adapter to update keys or answers across runs. Match the step number, kind, target and full operation signature as needed to select the intended records. A pending attempt or stopped call can also carry the old key. Check the relevant records when testing the upgrade.
+
+For example, an adapter for a recorded answer can replace a pinned operation name after you verify that the new operation uses the same signature and the recorded answer still applies.
+
+```csharp
+public sealed class RenameChargeOperation : IReadEventAdapter
+{
+    private const string Signature =
+        "System.Threading.Tasks.Task`1@System.Private.CoreLib<System.Int32@System.Private.CoreLib>" +
+        "(System.String@System.Private.CoreLib)";
+    private const string Old = "invoice.charge.v1 " + Signature;
+    private const string New = "invoice.start-charge.v1 " + Signature;
+
+    public IEventSequence FromJournal(object evt, string manifest) => EventSequence.Single(
+        evt is StoredWorkflowStep { Step: 1, Key: { Kind: "Call", Target: null, Operation: Old } } step
+            ? step with { Key = step.Key with { Operation = New } }
+            : evt);
+}
+```
 
 ## Change a signal or deadline
 
@@ -112,8 +119,8 @@ A pending wait keeps the deadline in its reminder row. If the row is missing whe
 
 ## Check an upgrade
 
-Use `JournalFixture.CaptureAsync` to save a SQLite journal from a host with the old writer. Keep one run past the call and one in its retry wait. Use `JournalFixture.RecoverAsync` to open a copy from the new reader. Bind its adapter if you changed the stored shape. Assert the old path, the outcome, and the number of service calls. Start a new run with the new input version and assert its path too.
+Use `JournalFixture.CaptureAsync` to save a SQLite journal from a host with the old writer. Keep one run past the call and one in its retry wait. Use `JournalFixture.RecoverAsync` to open a copy from the new reader. Bind its adapter if you changed the stored shape. Assert the old path, the outcome, and the number of service calls. Start a run on the new workflow type and assert its path too.
 
-When replay finds a mismatch, `GetStatusAsync` shows `Parked`, the step number, and both step identities. When a reader meets an unknown step or answer kind in a workflow record, it parks at that step. A reader that knows that kind can activate the run and replay it.
+When a reader meets an unknown step or answer kind in a workflow record, it parks at that step. A reader that knows that kind can activate the run and replay it.
 
 Upgrade all workflow hosts to alpha.6 before new code writes handle waits or stops. Alpha.5's `CallSignal` and `CallDeadline` answer kinds never reached production. Alpha.6 removes them and parks any run that still has one. The status names the retired kind. Start test runs with a fresh journal if they carry those alpha.5 answers.

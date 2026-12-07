@@ -26,18 +26,26 @@ internal sealed class WorkMethodIndex
         Justification = "Discovery uses retained methods. WithDurableMethodContainer roots otherwise unreferenced pins.")]
     // slopwatch-ignore-end
     public static WorkMethodIndex Build(IEnumerable<Type> entityTypes, IEnumerable<Type> containers,
-        WorkServiceTypes? services)
+        WorkServiceTypes? services, IServiceProviderIsService? registered = null)
     {
         var contracts = services?.Contracts ?? [];
         var known = entityTypes.Concat(containers).Concat(contracts).Concat(services?.Implementations ?? []).ToArray();
         var durableAssembly = typeof(WorkMethodIndex).Assembly;
         var durableName = durableAssembly.GetName().Name;
-        var applicationAssemblies = known.Select(type => type.Assembly).Distinct().Where(assembly =>
-            assembly == durableAssembly || assembly.GetReferencedAssemblies().Any(reference => reference.Name == durableName));
+        var applicationAssemblies = known.Select(type => type.Assembly).Distinct().ToHashSet();
+        if (RuntimeFeature.IsDynamicCodeSupported && services is null)
+        {
+            var references = applicationAssemblies.SelectMany(assembly => assembly.GetReferencedAssemblies())
+                .Select(reference => reference.Name).ToHashSet(StringComparer.Ordinal);
+            applicationAssemblies.UnionWith(AppDomain.CurrentDomain.GetAssemblies()
+                .Where(assembly => references.Contains(assembly.GetName().Name)));
+        }
         // Native AOT does not expose assembly references. Use the known types and explicitly
         // rooted containers there. On the JIT, discover adjacent continuation containers too.
         var types = (RuntimeFeature.IsDynamicCodeSupported
-                ? known.Concat(applicationAssemblies.SelectMany(assembly => assembly.GetTypes()))
+                ? known.Concat(applicationAssemblies.Where(assembly => assembly == durableAssembly ||
+                    assembly.GetReferencedAssemblies().Any(reference => reference.Name == durableName))
+                    .SelectMany(assembly => assembly.GetTypes()))
                 : known)
             .Distinct().Where(type => !type.ContainsGenericParameters);
 
@@ -45,18 +53,23 @@ internal sealed class WorkMethodIndex
         foreach (var type in types)
         foreach (var method in type.GetMethods(DeclaredMethods))
         {
-            if (method.GetCustomAttribute<DurableContinuationAttribute>() is not { } pin)
+            if (!method.IsStatic || method.GetCustomAttribute<DurableAttribute>() is not { } pin)
                 continue;
-            if (!method.IsStatic || method.IsGenericMethod || method.GetParameters().Any(p => p.ParameterType.IsByRef))
+            if (method.IsGenericMethod || method.GetParameters().Any(p => p.ParameterType.IsByRef))
                 throw new InvalidOperationException($"Durable continuation '{pin.Name}' must be a named static non-generic method with value parameters.");
             index.Add(pin.Name, new Entry(method, Service: null));
         }
 
-        foreach (var service in contracts.Where(type => !type.ContainsGenericParameters))
+        // Workflow-only hosts need no entity registrations. Check their known service contracts
+        // against DI without activating any service.
+        var serviceTypes = services is null && registered is not null
+            ? types.Where(registered.IsService)
+            : contracts;
+        foreach (var service in serviceTypes.Where(type => !type.ContainsGenericParameters))
         foreach (var contract in service.IsInterface ? service.GetInterfaces().Prepend(service) : [service])
         foreach (var method in contract.GetMethods(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (method.GetCustomAttribute<DurableOperationAttribute>() is not { } pin)
+            if (method.GetCustomAttribute<DurableAttribute>() is not { } pin)
                 continue;
             if (method.IsGenericMethod || method.GetParameters().Any(p => p.ParameterType.IsByRef))
                 throw new InvalidOperationException($"Durable operation '{pin.Name}' must be a public non-generic service method with value parameters.");
@@ -101,11 +114,11 @@ internal sealed class WorkMethodIndex
         if (existing == entry)
             return;
         throw new InvalidOperationException($"Durable pin '{name}' is declared by both {Describe(existing)} and {Describe(entry)}. " +
-            "Use distinct names for [DurableOperation] and [DurableContinuation].");
+            "Use a distinct [Durable] name for each method.");
     }
 
     private static string Describe(Entry entry) =>
-        $"{entry.Method.DeclaringType}.{entry.Method.Name}" + (entry.Service is { } service ? $" (service {service})" : "");
+        $"{entry.Method.DeclaringType}.{entry.Method.Name} {entry.Signature}" + (entry.Service is { } service ? $" (service {service})" : "");
 }
 
 internal sealed class WorkServiceTypes(IServiceCollection services)

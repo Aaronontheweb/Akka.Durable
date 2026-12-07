@@ -73,7 +73,7 @@ public sealed partial class DurableAwaitSpecs
     }
 
     [Fact]
-    public async Task A_renamed_call_key_parks_both_runs_and_an_adapter_or_a_single_acceptance_releases_them()
+    public async Task A_renamed_operation_parks_both_runs_and_an_adapter_or_a_single_acceptance_releases_them()
     {
         var ids = new[] { new WorkflowId("invoice-a"), new WorkflowId("invoice-b") };
         await JournalFixture.CaptureAsync(_path, async (database, ct) =>
@@ -100,14 +100,16 @@ public sealed partial class DurableAwaitSpecs
                     var parked = await Until(Card(reader, InvoiceChargeRenamed.Definition, id), WorkflowRunState.Parked, step: 1);
                     Assert.Contains(RenameChargeKey.Old, parked.Error);
                     Assert.Contains(RenameChargeKey.New, parked.Error);
+                    Assert.Contains(".StartCharge ", parked.Error);
+                    Assert.Contains(".StartChargeV2 ", parked.Error);
                 }
 
                 var first = Card(reader, InvoiceChargeRenamed.Definition, ids[0]);
                 var proposed = (await first.GetStatusAsync(ct)).Operation!;
                 await Assert.ThrowsAsync<InvalidOperationException>(() => first.AcceptStepKeyAsync(2, proposed, ct));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => first.AcceptStepKeyAsync(1, proposed with { Expression = "other" }, ct));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => first.AcceptStepKeyAsync(1, proposed with { Operation = "other" }, ct));
                 await first.AcceptStepKeyAsync(1, proposed, ct);
-                await first.AcceptStepKeyAsync(1, proposed, ct);
+                await first.AcceptStepKeyAsync(1, proposed with { Expression = "different diagnostic text" }, ct);
                 Assert.Equal(2, (await first.GetStatusAsync(ct)).Step);
                 Assert.Equal(WorkflowRunState.Parked,
                     (await Card(reader, InvoiceChargeRenamed.Definition, ids[1]).GetStatusAsync(ct)).State);
@@ -140,6 +142,96 @@ public sealed partial class DurableAwaitSpecs
             Assert.Empty(service.Deliveries);
             await reader.StopAsync(ct);
         }, Ct);
+    }
+
+    [Theory]
+    [InlineData(0, false, false, false)]
+    [InlineData(1, false, true, false)]
+    [InlineData(2, true, false, false)]
+    [InlineData(3, true, true, false)]
+    [InlineData(2, true, false, true)]
+    [InlineData(3, true, true, true)]
+    public async Task A_local_rename_or_lambda_reformat_replays_from_sqlite(int version, bool pinned, bool reformatted, bool legacyPinnedKey)
+    {
+        var input = Invoice(Id.Value) with { Version = version };
+        var service = new AwaitPriceService(Task.FromResult(17));
+        WorkflowStepKey recorded;
+        using (var writer = await Host(InvoiceChargeOriginal.Definition, service, legacyPinnedKey: legacyPinnedKey))
+        {
+            var run = Card(writer, InvoiceChargeOriginal.Definition, Id);
+            await run.Start(input, Ct);
+            recorded = Assert.Single((await Until(run, WorkflowRunState.Running, step: 2)).History).Key;
+            Assert.Contains("(invoiceNumber, Durable.Delivery, Durable.Token)", recorded.Expression);
+            Assert.Equal(pinned, recorded.Target is null);
+            await writer.StopAsync(Ct);
+        }
+
+        var newService = new AwaitPriceService(Task.FromResult(99));
+        using var reader = await Host(InvoiceChargeSourceEdit.Definition, newService);
+        var recovered = Card(reader, InvoiceChargeSourceEdit.Definition, Id);
+        var expected = legacyPinnedKey ? recorded with { Target = WorkflowIdentity.TypeName(typeof(IInvoiceCharges)) } : recorded;
+        Assert.Equal(expected, Assert.Single((await Until(recovered, WorkflowRunState.Running, step: 2)).History).Key);
+        Assert.Equal(WorkflowSignalStatus.Accepted,
+            await recovered.Signal(new AwaitVoid("settled", "billing"), "settle", Ct));
+        Assert.Equal("charged/17/settled", await recovered.WaitForOutcome(Ct));
+        Assert.Empty(newService.Deliveries);
+
+        // A fresh run exposes the reader's actual captured expression.
+        var fresh = Card(reader, InvoiceChargeSourceEdit.Definition, new WorkflowId("fresh"));
+        await fresh.Start(input, Ct);
+        var current = Assert.Single((await Until(fresh, WorkflowRunState.Running, step: 2)).History).Key;
+        Assert.NotEqual(recorded.Expression, current.Expression);
+        Assert.Contains(reformatted ? "invoiceNumber" : "invoiceId", current.Expression);
+        Assert.Equal(reformatted, current.Expression!.Contains('\n'));
+        Assert.Equal(recorded.Operation, current.Operation);
+        Assert.Single(newService.Deliveries);
+        await reader.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_parked_run_acknowledges_a_signal_once_and_consumes_it_after_release(bool acceptKey)
+    {
+        using (var writer = await Host(InvoiceChargeOriginal.Definition, new AwaitPriceService(Task.FromResult(17))))
+        {
+            var run = Card(writer, InvoiceChargeOriginal.Definition, Id);
+            await run.Start(Invoice(Id.Value), Ct);
+            await Until(run, WorkflowRunState.Running, step: 2);
+            await writer.StopAsync(Ct);
+        }
+
+        var service = new AwaitPriceService(Task.FromResult(99));
+        var signal = new AwaitVoid("first", "billing");
+        var duplicate = new AwaitVoid("duplicate", "billing");
+        using (var reader = await Host(InvoiceChargeRenamed.Definition, service))
+        {
+            var run = Card(reader, InvoiceChargeRenamed.Definition, Id);
+            var before = await run.WaitForStatusAsync(s => s.State == WorkflowRunState.Parked, Ct);
+            Assert.IsType<AlreadyParked>((await run.Start(Invoice("ignored"), Ct)).Value);
+            Assert.Equal(WorkflowSignalStatus.Parked, await run.Signal(signal, "settle", Ct));
+            Assert.Equal(WorkflowSignalStatus.Parked, await run.Signal(duplicate, "settle", Ct));
+            var after = await run.WaitForStatusAsync(s => s.State == WorkflowRunState.Parked, Ct);
+            Assert.Equal(before.SequenceNr + 1, after.SequenceNr);
+            Assert.Empty(after.State.ConsumedSignals);
+            await reader.StopAsync(Ct);
+        }
+
+        var definition = acceptKey ? InvoiceChargeRenamed.Definition : InvoiceChargeOriginal.Definition;
+        using var restarted = await Host(definition, service);
+        var released = Card(restarted, definition, Id);
+        if (acceptKey)
+        {
+            var parked = await released.WaitForStatusAsync(s => s.State == WorkflowRunState.Parked, Ct);
+            Assert.Equal(WorkflowSignalStatus.Parked, await released.Signal(duplicate, "settle", Ct));
+            Assert.Equal(parked.SequenceNr, (await released.WaitForStatusAsync(s => s.State == WorkflowRunState.Parked, Ct)).SequenceNr);
+            await released.AcceptStepKeyAsync(1, parked.State.Operation!, Ct);
+        }
+        Assert.Equal("charged/17/first", await released.WaitForOutcome(Ct));
+        Assert.Equal(["settle"], (await released.GetStatusAsync(Ct)).ConsumedSignals);
+        Assert.Equal(WorkflowSignalStatus.Duplicate, await released.Signal(duplicate, "settle", Ct));
+        Assert.Empty(service.Deliveries);
+        await restarted.StopAsync(Ct);
     }
 
     [Theory]
@@ -198,6 +290,10 @@ public sealed partial class DurableAwaitSpecs
         using var reader = await Host(InvoiceChargeRetyped.Definition, service);
         var recovered = Card(reader, InvoiceChargeRetyped.Definition, Id);
         var mismatch = await Until(recovered, WorkflowRunState.Parked, step: 1);
+        Assert.Contains(".StartCharge ", mismatch.Error);
+        Assert.Contains("System.Boolean", mismatch.Error);
+        Assert.Contains("System.Int32", mismatch.Error);
+        Assert.Contains("System.String", mismatch.Error);
         await recovered.AcceptStepKeyAsync(1, mismatch.Operation!, Ct);
         var parked = await Until(recovered, WorkflowRunState.Parked, step: 1);
         Assert.Contains("System.Int32", parked.Error);
@@ -370,20 +466,37 @@ public sealed partial class DurableAwaitSpecs
     public sealed class RenameChargeKey : IReadEventAdapter
     {
         public const string Old = "() => charges.StartCharge(invoiceNumber, Durable.Delivery, Durable.Token)";
-        public const string New = "() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token)";
+        public const string New = "() => charges.StartChargeV2(invoiceId, Durable.Delivery, Durable.Token)";
 
         public IEventSequence FromJournal(object evt, string manifest) => EventSequence.Single(
-            evt is StoredWorkflowStep { Key.Kind: "Call", Key.Expression: Old } step
+            evt is StoredWorkflowStep { Key.Kind: "Call" } step
                 && step.Key.Operation?.StartsWith(typeof(IInvoiceCharges).FullName + ".StartCharge ", StringComparison.Ordinal) == true
-                ? step with { Key = step.Key with { Expression = New } }
+                ? step with { Key = step.Key with
+                {
+                    Operation = step.Key.Operation.Replace(".StartCharge ", ".StartChargeV2 ", StringComparison.Ordinal),
+                    Expression = New,
+                } }
                 : evt);
+    }
+
+    public sealed class LegacyPinnedChargeKey : IWriteEventAdapter
+    {
+        public string Manifest(object evt) => "";
+
+        public object ToJournal(object evt) =>
+            evt is StoredWorkflowStep { Key.Kind: "Call", Key.Target: null } step
+                ? step with { Key = step.Key with { Target = WorkflowIdentity.TypeName(typeof(IInvoiceCharges)) } }
+                : evt;
     }
 }
 
 public interface IInvoiceCharges
 {
     Task<int> StartCharge(string invoice, WorkDelivery delivery, CancellationToken cancellationToken);
-    Task<string> StartChargeText(string invoice, WorkDelivery delivery, CancellationToken cancellationToken);
+    Task<string> StartCharge(string invoice, bool asText, WorkDelivery delivery, CancellationToken cancellationToken);
+    Task<int> StartChargeV2(string invoice, WorkDelivery delivery, CancellationToken cancellationToken);
+    [Durable("start-pinned-charge")]
+    Task<int> StartPinnedCharge(string invoice, WorkDelivery delivery, CancellationToken cancellationToken);
 }
 
 public sealed class PlainCardCharge(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
@@ -431,7 +544,9 @@ public sealed class InvoiceChargeOriginal(IInvoiceCharges charges) : Workflow<Aw
     protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
     {
         var invoiceNumber = input.Id;
-        var charge = await ctx.Call(() => charges.StartCharge(invoiceNumber, Durable.Delivery, Durable.Token));
+        var charge = input.Version >= 2
+            ? await ctx.Call(() => charges.StartPinnedCharge(invoiceNumber, Durable.Delivery, Durable.Token))
+            : await ctx.Call(() => charges.StartCharge(invoiceNumber, Durable.Delivery, Durable.Token));
         return ChargeStep.Finished(await ctx.Wait(), charge);
     }
 }
@@ -443,11 +558,34 @@ public sealed class InvoiceChargeRenamed(IInvoiceCharges charges) : Workflow<Awa
     protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
     {
         var invoiceId = input.Id;
-        var charge = ctx.Start(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token));
+        var charge = ctx.Start(() => charges.StartChargeV2(invoiceId, Durable.Delivery, Durable.Token));
         var result = await ctx.Wait(charge);
         if (result is WorkflowCallAnswered<int> answer)
             return ChargeStep.Finished(await ctx.Wait(), answer.Answer);
         throw new InvalidOperationException("Expected the recorded answer after renaming the charge key.");
+    }
+}
+
+public sealed class InvoiceChargeSourceEdit(IInvoiceCharges charges) : Workflow<AwaitInvoice, AwaitInvoiceSignal, string>
+{
+    public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition =
+        Define<InvoiceChargeSourceEdit>("rename-charge");
+
+    protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
+    {
+        var invoiceId = input.Id;
+        var invoiceNumber = input.Id;
+        var charge = input.Version switch
+        {
+            0 => await ctx.Call(() => charges.StartCharge(invoiceId, Durable.Delivery, Durable.Token)),
+            1 => await ctx.Call(() =>
+                charges.StartCharge(invoiceNumber, Durable.Delivery, Durable.Token)),
+            2 => await ctx.Call(() => charges.StartPinnedCharge(invoiceId, Durable.Delivery, Durable.Token)),
+            3 => await ctx.Call(() =>
+                charges.StartPinnedCharge(invoiceNumber, Durable.Delivery, Durable.Token)),
+            _ => throw new ArgumentOutOfRangeException(nameof(input)),
+        };
+        return ChargeStep.Finished(await ctx.Wait(), charge);
     }
 }
 
@@ -456,7 +594,7 @@ public sealed class InvoiceChargeRetyped(IInvoiceCharges charges) : Workflow<Awa
     public static readonly WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> Definition = Define<InvoiceChargeRetyped>("rename-charge");
 
     protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx) =>
-        await ctx.Call(() => charges.StartChargeText(input.Id, Durable.Delivery, Durable.Token));
+        await ctx.Call(() => charges.StartCharge(input.Id, true, Durable.Delivery, Durable.Token));
 }
 
 internal static class ChargeStep

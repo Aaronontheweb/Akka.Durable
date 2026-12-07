@@ -45,7 +45,7 @@ The runtime checks `@while` against the current state before each try. A false g
 
 ## Keep stored names stable
 
-Pin a method with `[DurableOperation("payments.confirm.v1")]` or `[DurableContinuation("payments.confirmed.v1")]`. A pin identifies the method after a rename or a move to another type or assembly. Keep its signature compatible. Without a pin, the stored identity includes the type, assembly, method name and signature.
+Pin a method with `[Durable("payments.confirm.v1")]` or `[Durable("payments.confirmed.v1")]`. A pin identifies the method after a rename or a move to another type or assembly. Keep its signature compatible. Without a pin, the stored identity includes the type, assembly, method name and signature.
 
 The host indexes operation pins on registered DI service contracts. Add these registrations alongside `AddDurableEntities`. It finds continuation pins on the types used by hosted definitions and DI registrations. On the JIT it also scans their assemblies that reference Akka.Durable. This covers static helpers beside the entity or service. Duplicate pins fail at startup.
 

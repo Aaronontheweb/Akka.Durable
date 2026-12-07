@@ -33,4 +33,4 @@ ctx.Then(InvoiceWork.Signal(CollectInvoice.Definition.Of(runId), stop,
     then: StopIntentAfterSignal, whenNotStarted: SignalWhenNotStarted.Acknowledge));
 ```
 
-`stop` has the type `CollectionSignal`. `StopIntentAfterSignal` receives a `WorkflowSignalStatus`. An acceptance means the signal is durably in the inbox. The workflow consumes it at its next wait. A closed workflow also settles a signal. If you need to act on the result of the whole workflow, use the outcome continuation from `Start`.
+`stop` has the type `CollectionSignal`. `StopIntentAfterSignal` receives a `WorkflowSignalStatus`. An acceptance means the signal is durably in the inbox. A `Parked` result also confirms the signal is stored. The run can consume it at a wait after it resumes. A closed workflow also settles a signal. If you need to act on the result of the whole workflow, use the outcome continuation from `Start`.

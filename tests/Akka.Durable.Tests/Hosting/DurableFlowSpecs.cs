@@ -46,6 +46,7 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : DurableEntityTe
                 Started => "started",
                 AlreadyRunning => "already running",
                 AlreadyFinished<string> => "already finished",
+                AlreadyParked => "already parked",
             },
             TimedOut => "timed out",
             Failed failed => failed.Error.Message,

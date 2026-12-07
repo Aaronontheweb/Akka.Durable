@@ -62,12 +62,15 @@ public class RecoverySpecs(ITestOutputHelper output) : PersistenceTestKit(output
         await ExpectTerminatedAsync(planter, cancellationToken: Ct);
     }
 
-    private async Task AssertRecoveryFails(string entityId, string expectedInError)
+    private Task AssertRecoveryFails(string entityId, string expectedInError) =>
+        AssertRecoveryFails<EntityRecoveryException>(entityId, expectedInError);
+
+    private async Task AssertRecoveryFails<TError>(string entityId, string expectedInError) where TError : Exception
     {
         IActorRef entity = null!;
 
         // Recovery starts at spawn, so the filter must cover the spawn too.
-        await EventFilter.Exception<EntityRecoveryException>(contains: expectedInError).ExpectOneAsync(() =>
+        await EventFilter.Exception<TError>(contains: expectedInError).ExpectOneAsync(() =>
         {
             entity = SpawnEntity(entityId);
             Watch(entity);
@@ -133,6 +136,21 @@ public class RecoverySpecs(ITestOutputHelper output) : PersistenceTestKit(output
         }, Ct);
 
         await ExpectMsgAsync<CountIs>(c => c.Count == 5, cancellationToken: Ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_entity_with_unresolved_stored_work_fails_recovery_by_name(bool pinned)
+    {
+        var name = pinned ? "counter.removed.v1" : $"{typeof(EffectRecorder).FullName}.Removed";
+        var method = new StoredMethod(name, pinned ? null : typeof(EffectRecorder).FullName,
+            pinned ? null : typeof(EffectRecorder).Assembly.GetName().Name, "System.Threading.Tasks.Task()");
+        var call = new StoredCall(method, [], new StoredWorkOptions(DateTimeOffset.UnixEpoch,
+            TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 0));
+        await Plant("removed-method", call);
+
+        await AssertRecoveryFails<InvalidOperationException>("removed-method", name);
     }
 
     private sealed class Planter : ReceivePersistentActor

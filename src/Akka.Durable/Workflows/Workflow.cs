@@ -27,7 +27,8 @@ public abstract class WorkflowBase<TInput, TSignal, TOutcome>
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TWorkflow>(string? name = null)
         where TWorkflow : WorkflowBase<TInput, TSignal, TOutcome> =>
         new(new WorkflowTypeName(name ?? typeof(TWorkflow).FullName!),
-            static services => ActivatorUtilities.CreateInstance<TWorkflow>(services), WorkflowHosting.Shard<TWorkflow>);
+            static services => ActivatorUtilities.CreateInstance<TWorkflow>(services), WorkflowHosting.Shard<TWorkflow>,
+            typeof(TWorkflow), hasExplicitName: name is not null);
 
     internal bool Replay(TInput input, WorkflowContext<TSignal> context, out TOutcome outcome) =>
         context.Replay.Evaluate(Run(input, context), out outcome);
@@ -38,15 +39,18 @@ public sealed class WorkflowType<TInput, TSignal, TOutcome>
     where TInput : notnull where TSignal : notnull where TOutcome : notnull
 {
     internal WorkflowType(WorkflowTypeName name, Func<IServiceProvider, WorkflowBase<TInput, TSignal, TOutcome>> activate,
-        HostWorkflowShard shard)
+        HostWorkflowShard shard, Type implementationType, bool hasExplicitName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name.Value);
-        (Name, Activate, Shard) = (name, activate, shard);
+        (Name, Activate, Shard, ImplementationType, HasExplicitName) =
+            (name, activate, shard, implementationType, hasExplicitName);
     }
 
     public WorkflowTypeName Name { get; }
     internal Func<IServiceProvider, WorkflowBase<TInput, TSignal, TOutcome>> Activate { get; }
     internal HostWorkflowShard Shard { get; }
+    internal Type ImplementationType { get; }
+    internal bool HasExplicitName { get; }
 
     public WorkflowTarget<TSignal> Of(WorkflowId id) => new(Name, id);
 
@@ -171,7 +175,7 @@ public sealed class WorkflowCall<TResult>
     internal (WorkflowStepKey Key, WorkflowCallRequest Request, string? Description) Operation()
     {
         var stored = WorkRuntime.DescribeCall(_call, _policy, _hasAnswer, _description);
-        var key = new WorkflowStepKey("Call", WorkflowIdentity.TypeName(_call.ServiceType),
+        var key = new WorkflowStepKey("Call", stored.Method.IsPinned ? null : WorkflowIdentity.TypeName(_call.ServiceType),
             $"{stored.Operation} {WorkRuntime.Signature(_call.Method, pinned: true)}", _expression);
         return (key, new WorkflowCallRequest(_call, stored, _hasAnswer ? typeof(TResult) : null), _description);
     }

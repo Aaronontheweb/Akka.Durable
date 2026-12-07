@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Akka.Durable;
 
-internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : ReceivePersistentActor, IWorkflowJournal
+internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : DurablePersistentActor, IWorkflowJournal
     where TInput : notnull where TSignal : notnull where TOutcome : notnull
 {
     private readonly WorkflowId _id;
@@ -67,6 +67,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         Command<RunChildFinished>(AcceptChildOutcome);
         Command<ChildDeliveryResult>(SettleChildDelivery);
         Command<InspectRun>(_ => Sender.Tell(Inspect()));
+        Command<CaptureRunHistory>(_ => CaptureHistory());
         Command<AcceptRunStepKey>(AcceptStepKey);
         Command<SubscribeToState>(_ => Subscribe(Sender));
         Command<Terminated>(terminated => _subscribers.Remove(terminated.ActorRef));
@@ -94,6 +95,9 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             case InspectRun:
                 Sender.Tell(Inspect());
                 break;
+            case CaptureRunHistory:
+                CaptureHistory();
+                break;
             case AcceptRunStepKey accept:
                 AcceptStepKey(accept);
                 break;
@@ -106,19 +110,19 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     private void AcceptStepKey(AcceptRunStepKey accept)
     {
         var sender = Sender;
-        if (_acceptedKeys.TryGetValue(accept.Step, out var saved) && saved.Key == accept.Key)
+        if (_acceptedKeys.TryGetValue(accept.Step, out var saved) && saved.Key.Matches(accept.Key))
         {
             sender.Tell(saved);
             return;
         }
         if (_parked is not WorkflowReplayException { Recorded: not null, Current: not null } mismatch ||
-            mismatch.Step != accept.Step || mismatch.Current != accept.Key)
+            mismatch.Step != accept.Step || !mismatch.Current.Matches(accept.Key))
         {
             ReplyFailure(sender, new InvalidOperationException($"Workflow {PersistenceId} has no matching key mismatch at step {accept.Step}. Read its current status before accepting a key."));
             return;
         }
 
-        var change = new RunStepChange(accept.Step, RunStepChange.AcceptKey, accept.Key);
+        var change = new RunStepChange(accept.Step, RunStepChange.AcceptKey, mismatch.Current);
         Append(change, () =>
         {
             _parked = null;
@@ -135,11 +139,6 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             ReplyFailure(sender, new ArgumentException($"Workflow {_type.Name.Value} requires a valid {typeof(TInput)} input."));
             return;
         }
-        if (_parked is not null)
-        {
-            ReplyFailure(sender, _parked);
-            return;
-        }
         if (_started is not null)
         {
             if (_started.Parent != start.Parent)
@@ -147,7 +146,12 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 ReplyFailure(sender, new InvalidOperationException($"Workflow {PersistenceId} already has a different parent."));
                 return;
             }
-            sender.Tell(new RunStartReply(false, _finished));
+            sender.Tell(new RunStartReply(false, _finished, Parked: _parked is not null));
+            return;
+        }
+        if (_parked is not null)
+        {
+            ReplyFailure(sender, _parked);
             return;
         }
 
@@ -185,8 +189,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         }
         if (_signalIds.Contains(signal.Id))
         {
-            if (_parked is null) sender.Tell(new RunSignalReply(WorkflowSignalStatus.Duplicate));
-            else ReplyFailure(sender, _parked);
+            sender.Tell(new RunSignalReply(_parked is null ? WorkflowSignalStatus.Duplicate : WorkflowSignalStatus.Parked));
             return;
         }
         if (_finished is not null)
@@ -196,13 +199,16 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
         }
         if (_parked is not null)
         {
-            ReplyFailure(sender, _parked);
+            Append(new RunSignalHeld(signal.Id, signal.Signal),
+                () => sender.Tell(new RunSignalReply(WorkflowSignalStatus.Parked)));
             return;
         }
 
         Append(new RunSignalHeld(signal.Id, signal.Signal), () => Advance(error =>
         {
             if (error is null) sender.Tell(new RunSignalReply(WorkflowSignalStatus.Accepted));
+            else if (error is WorkflowReplayException)
+                sender.Tell(new RunSignalReply(WorkflowSignalStatus.Parked));
             else ReplyFailure(sender, error);
         }));
     }
@@ -308,7 +314,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             var attempt = progress.Attempt;
             var operation = pending?.Step == attempt.Step ? pending : calls.FirstOrDefault(call => call.Step == attempt.Step);
             var key = AcceptedKey(attempt.Step, attempt.Key);
-            if (operation?.Key != key)
+            if (!key.Matches(operation?.Key))
                 throw new WorkflowReplayException(attempt.Step, key, operation?.Key ?? pending?.Key);
         }
 
@@ -605,7 +611,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
     }
 
     private void WithReminders(Func<Task> work, Action<Exception?>? reply) =>
-        PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: async () =>
+        RunWhileStashing(async () =>
         {
             try
             {
@@ -667,7 +673,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
 
     private void SettleReminder(ReminderEnvelope envelope, Exception? error)
     {
-        PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: async () =>
+        RunWhileStashing(async () =>
         {
             try
             {
@@ -685,6 +691,23 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
                 _log.Warning(failure, "Could not settle reminder {0} of workflow {1}", envelope.Key, PersistenceId);
             }
         });
+    }
+
+    private void CaptureHistory()
+    {
+        if (_parked is not null || _started is null)
+        {
+            ReplyFailure(Sender, _parked ?? new InvalidOperationException($"Workflow {PersistenceId} has not started."));
+            return;
+        }
+
+        Sender.Tell(new RunHistoryReply(_started.Input, _type.Name.Value, PersistenceId,
+            [.. _steps.Values.Select(step => step with { Key = AcceptedKey(step.Step, step.Key) })],
+            [.. _stoppedCalls.Values.OrderBy(stop => stop.Step).Select(stop => stop with { Key = AcceptedKey(stop.Step, stop.Key) })],
+            [.. _work.Values.Select(progress => progress.Attempt).OrderBy(attempt => attempt.Step)
+                .Select(attempt => new RunHistoryPosition(attempt.Step, AcceptedKey(attempt.Step, attempt.Key)))],
+            _finished is null && _current is { } pending ? new RunHistoryPosition(pending.Step, pending.Key) : null,
+            _finished is not null));
     }
 
     private RunInspection Inspect() => new(
@@ -754,7 +777,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
             if (settledWake is { } key && HasReminders)
             {
                 // Stash commands until cleanup finishes, before advancing or publishing the settled state.
-                PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: async () =>
+                RunWhileStashing(async () =>
                 {
                     await RemoveWakeAsync(key);
                     Complete();
@@ -810,16 +833,19 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Rece
 
     private void Apply(IDurableJournalRecord record)
     {
+        // Signal IDs remain readable even if an earlier step uses a newer journal format.
+        if (record is RunSignalHeld signal)
+        {
+            if (_signalIds.Add(signal.Id))
+                _signals.Enqueue((signal, ++_inboxOrder));
+            return;
+        }
         if (_parked is WorkflowStepException) return;
 
         switch (record)
         {
             case RunStarted start:
                 _started = start;
-                break;
-            case RunSignalHeld signal:
-                _signalIds.Add(signal.Id);
-                _signals.Enqueue((signal, ++_inboxOrder));
                 break;
             case RunChildFinished child:
                 _childInbox.Add(child.Id, (child, ++_inboxOrder));

@@ -62,6 +62,10 @@ type CheckoutService() =
         calls.Enqueue($"ticket:{order}")
         Task.CompletedTask
 
+    member _.ReopenTicket(order: string) : Task =
+        calls.Enqueue($"reopen:{order}")
+        Task.CompletedTask
+
 type Checkout(provider: CheckoutService) =
     inherit FSharpWorkflow<PlaceOrder, CheckoutSignal, CheckoutOutcome>()
 
@@ -469,7 +473,7 @@ type ReplayChanged(provider: CheckoutService) =
     static member Definition = ReplayChanged.Define<ReplayChanged>("fsharp-replay")
 
     override _.Run(_: string, ctx: FSharpWorkflowContext<ApprovalSignal>) = durable {
-        do! ctx.Call(fun () -> provider.OpenTicket("different request"))
+        do! ctx.Call(fun () -> provider.ReopenTicket("different request"))
         let! (Approve by) = ctx.Wait()
         return by
     }
@@ -494,8 +498,22 @@ let ``FSharp parks a replay when the quoted call changes at the same position`` 
     let error = nonNull parked.State.Error
     Assert.Contains("step 1", error)
     Assert.Contains("Recorded:", error)
+    Assert.Contains("CheckoutService.OpenTicket ", error)
+    Assert.Contains("CheckoutService.ReopenTicket ", error)
     Assert.Contains("different request", error)
     Assert.DoesNotContain("captured request", error)
     Assert.Empty(provider.Calls)
     do! reader.StopAsync(ct)
 }
+
+
+[<Fact>]
+let ``The durable surface reads compiled FSharp call quotations`` () =
+    let builder = AkkaConfigurationBuilder(ServiceCollection(), "fsharp-surface")
+    builder.WithFSharpWorkflow(Checkout.Definition, callPayloads = [| typeof<ChargeRequest>; typeof<ChargeAnswer> |]) |> ignore
+    let surface = Akka.Durable.TestKit.DurableSurface.Generate(builder)
+    Assert.Contains("workflow \"fsharp-checkout\" operation", surface)
+    let serviceName = nonNull typeof<CheckoutService>.FullName
+    Assert.Contains(serviceName + ".Reserve", surface)
+    Assert.Contains(serviceName + ".Charge", surface)
+    Assert.DoesNotContain("unresolved:", surface)

@@ -31,7 +31,7 @@ public sealed class WorkValueBindingSpecs
                 services.AddDurableEntities();
                 services.AddSingleton<Calculator>();
                 services.AddAkka("work-value-binding", builder => builder
-                    .WithInMemoryJournal()
+                    .WithStrictInMemoryJournal()
                     .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
                     .WithDurableEntity(definition));
             }).Build();

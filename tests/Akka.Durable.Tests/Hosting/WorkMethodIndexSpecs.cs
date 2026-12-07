@@ -59,19 +59,37 @@ public sealed class WorkMethodIndexSpecs
         Assert.Contains(nameof(Renamed.Compute), error.ToString());
     }
 
+    [Fact]
+    public async Task Duplicate_workflow_service_pins_fail_at_startup_without_entity_registration()
+    {
+        using var host = new HostBuilder().ConfigureServices(services =>
+        {
+            services.AddSingleton<WorkflowHistorySpecs.OriginalPrice>().AddSingleton<WorkflowHistorySpecs.MovedPrice>();
+            services.AddAkka("workflow-method-index", builder => builder.WithStrictInMemoryJournal()
+                .WithCustomSerializer(AwaitInvoiceSerializer.CreateSerializerDetails)
+                .WithDurableWorkflow(WorkflowHistorySpecs.Original.Definition));
+        }).Build();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            host.StartAsync(TestContext.Current.CancellationToken));
+        Assert.Contains("Durable pin 'history.read'", error.ToString());
+        Assert.Contains(nameof(WorkflowHistorySpecs.OriginalPrice.Read), error.ToString());
+        Assert.Contains(nameof(WorkflowHistorySpecs.MovedPrice.Fetch), error.ToString());
+    }
+
     private static IHost HostWith(Action<IServiceCollection> register) => new HostBuilder()
         .ConfigureServices(services =>
         {
             services.AddDurableEntities();
             register(services);
-            services.AddAkka("method-index", builder => builder.WithInMemoryJournal()
+            services.AddAkka("method-index", builder => builder.WithStrictInMemoryJournal()
                 .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
                 .WithDurableEntity(Counter.Definition));
         }).Build();
 
     public sealed class Original
     {
-        [DurableOperation("move.calculate")]
+        [Durable("move.calculate")]
         public Task Calculate(int value) => Task.CompletedTask;
     }
 
@@ -79,7 +97,7 @@ public sealed class WorkMethodIndexSpecs
     {
         public int Value { get; private set; }
 
-        [DurableOperation("move.calculate")]
+        [Durable("move.calculate")]
         public Task Compute(int value)
         {
             Value = value;
@@ -89,7 +107,7 @@ public sealed class WorkMethodIndexSpecs
 
     public sealed class Incompatible
     {
-        [DurableOperation("move.calculate")]
+        [Durable("move.calculate")]
         public Task Measure(long value) => throw new InvalidOperationException("This service must not be called.");
     }
 }

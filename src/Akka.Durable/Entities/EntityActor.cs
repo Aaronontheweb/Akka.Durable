@@ -15,9 +15,9 @@ namespace Akka.Durable;
 /// Applications describe entities with Decide / Evolve; they do not subclass this actor.
 /// </summary>
 /// <remarks>
-/// Runs unchanged under a local entity host or a Cluster.Sharding shard region.
+/// Runs under an entity activation in both local and sharded hosting.
 /// </remarks>
-internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePersistentActor
+internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePersistentActor
 {
     /// <summary>
     /// Delay before rearming an overdue wake for work that is still in flight.
@@ -30,6 +30,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     private readonly IServiceProvider _services;
     private readonly ITimeProvider _timeProvider;
     private readonly ILoggingAdapter _log;
+    private readonly EntityActivation.RecoveryState? _recovery;
 
     // Cancelled when this incarnation stops. Recovery resumes work from the journal and ignores late outcomes.
     private readonly CancellationTokenSource _lifetime = new();
@@ -77,11 +78,19 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     public EntityActor(EntityId entityId, EntityDefinition<TState, TCommand, TEvent> definition,
         IServiceProvider services, ITimeProvider timeProvider)
+        : this(entityId, definition, services, timeProvider, recovery: null)
+    {
+    }
+
+    public EntityActor(EntityId entityId, EntityDefinition<TState, TCommand, TEvent> definition,
+        IServiceProvider services, ITimeProvider timeProvider, EntityActivation.RecoveryState? recovery)
     {
         _entityId = entityId;
         _definition = definition;
         _services = services;
         _timeProvider = timeProvider;
+        _recovery = recovery;
+        _recovery?.Begin();
         _options = definition.Options ?? EntityOptions.Default;
         _observers = [.. services.GetServices<IDurableObserver>()];
         _headerPropagation = services.GetService<HeaderPropagation>() ?? HeaderPropagation.None;
@@ -171,8 +180,19 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
         Recover<RecoveryCompleted>(_ =>
         {
+            try
+            {
+                ContinuePendingWork();
+            }
+            catch (Exception error)
+            {
+                // RecoveryCompleted runs at the command boundary, where Akka.Persistence leaves stopping to us.
+                OnRecoveryFailure(error);
+                Context.Stop(Self);
+                return;
+            }
+            _recovery?.Complete();
             _log.Debug("Recovery completed at SeqNr {0}", LastSequenceNr);
-            ContinuePendingWork();
         });
 
         // Catch-all, registered last (handlers match in registration order). An unmatched journal entry
@@ -201,6 +221,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
     private void Apply(TEvent @event) => State = _definition.Evolve(State, @event);
 
+    protected override void OnRecoveryFailure(Exception reason, object? message = null)
+    {
+        _recovery?.Fail(reason.Message);
+        EntityMetrics.RecoveryFailed(EntityType);
+        _log.Error(reason, "Entity [{0}] cannot recover at sequence number {1}. {2}", PersistenceId, LastSequenceNr, reason.Message);
+    }
+
     private void ContinuePendingWork()
     {
         if (_pending.Count > 0)
@@ -210,6 +237,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         foreach (var pending in _pending.Values)
         {
             Validate(pending.Work, recovering: true);
+
             var policy = pending.Work.Options.Policy;
             if (policy.Allows(pending.Attempt + 1))
                 _retryAt[pending.Sequence] = RetryWakeAt(pending.Work, NextAttemptAt(pending.StartedAt, policy, pending.Attempt));
@@ -224,7 +252,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     {
         if (index == exhausted.Count)
         {
-            if (_pending.Count > 0) DeferStashing(TryStoreWakeAsync);
+            if (_pending.Count > 0) RunWhileStashing(TryStoreWakeAsync);
             return;
         }
 
@@ -415,7 +443,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
         var origin = OriginOf(completed.Sequence);
         if (completed.Failure is { } failure)
+        {
+            EntityMetrics.WorkAttemptFailed();
             RetryWork(pending, pending.Work, origin, failure);
+        }
         else if (completed.Outcome is WorkflowOutcomePending)
             RetryWork(pending, pending.Work, origin, failure: null, awaitingOutcome: true);
         else
@@ -476,7 +507,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
             // Inside a stashing defer, so no other command is decided in between.
             var others = NextWake();
             var due = earliestIssued < others ? earliestIssued : others;
-            DeferStashing(async () =>
+            RunWhileStashing(async () =>
             {
                 try
                 {
@@ -519,10 +550,12 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
         // True once one of the decision's events is journaled and applied. Only then do the subscribers get a snapshot.
         var applied = false;
 
-        // An empty batch is fine here: PersistAll routes onCompleteAsync through the internal
-        // *stashing* Defer, so no further commands are processed until the effects are dispatched.
-        // (Public DeferAsync does NOT stash - don't swap it in.)
-        PersistAll(batch.ToImmutable(), entry =>
+        if (batch.Count == 0)
+            RunWhileStashing(Complete);
+        else
+            PersistAll(batch.ToImmutable(), ApplyEntry, onComplete: () => RunWhileStashing(Complete));
+
+        void ApplyEntry(object entry)
         {
             switch (entry)
             {
@@ -541,7 +574,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                     {
                         Forget(settled.Id);
                         _workAlerts.Remove(settled.Id);
-                        ObserveWork(settled.Id, finished.Work, (WorkStage)settled.Stage, finished.Attempt);
+                        var stage = (WorkStage)settled.Stage;
+                        if (stage == WorkStage.GaveUp)
+                            EntityMetrics.WorkGaveUp(EntityType, finished.Work.Operation);
+                        ObserveWork(settled.Id, finished.Work, stage, finished.Attempt);
                     }
                     break;
                 default:
@@ -550,7 +586,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
                     ObserveEvent(entry, trigger);
                     break;
             }
-        }, onCompleteAsync: async () =>
+        }
+
+        async Task Complete()
         {
             if (batch.Count > 0) MaybeSnapshot();
             var failure = await DispatchAsync(effects, origin, issued, trigger.Headers);
@@ -577,7 +615,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
 
             StopIfRequested();
             then?.Invoke();
-        });
+        }
     }
 
     private DateTimeOffset NextAttemptAt(DateTimeOffset start, RetryPolicy policy, int attempt) =>
@@ -603,7 +641,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
             return;
         }
 
-        DeferStashing(async () =>
+        RunWhileStashing(async () =>
         {
             await TryStoreWakeAsync();
             StopIfRequested();
@@ -615,13 +653,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     {
         if (_stopRequested && _inFlight == 0) Context.Stop(Self);
     }
-
-    /// <summary>
-    /// Runs <paramref name="action"/> after everything persisted so far, with commands stashed until it has finished.
-    /// It may persist again.
-    /// </summary>
-    private void DeferStashing(Func<Task> action) =>
-        PersistAll(Array.Empty<object>(), _ => { }, onCompleteAsync: action);
 
     #endregion
 
@@ -662,7 +693,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : ReceivePer
     {
         _wakeStored = false;
         _wakeDue = DateTimeOffset.MaxValue;
-        DeferStashing(async () =>
+        RunWhileStashing(async () =>
         {
             var now = _timeProvider.Now;
             if (envelope.Message is WorkWake { At: { } at } && at > now) now = at;
