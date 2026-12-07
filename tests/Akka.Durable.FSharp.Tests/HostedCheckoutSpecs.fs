@@ -417,16 +417,24 @@ type RacedCheckout(provider: CheckoutService) =
 
     override _.Run(request, ctx: FSharpWorkflowContext<ApprovalSignal>) = durable {
         let handle = ctx.Start(fun () -> provider.Charge(request, Durable.Delivery, Durable.Token))
-        match! ctx.Wait(handle) with
-        | CallWaitResult.Answered (Charged id) -> return id
-        | CallWaitResult.Answered (Declined reason) -> return reason
-        | CallWaitResult.Answered (NeedsOperator reason) -> return reason
-        | CallWaitResult.Signal (Approve by) -> return $"stopped/{by}"
-        | CallWaitResult.Deadline _ -> return "deadline"
+        let rec wait held = durable {
+            match! ctx.Wait(handle) with
+            | CallWaitResult.Answered (Charged id) -> return $"{held}/{id}"
+            | CallWaitResult.Answered (Declined reason) -> return reason
+            | CallWaitResult.Answered (NeedsOperator reason) -> return reason
+            | CallWaitResult.Signal (Approve "stop") ->
+                let! _ = handle.Stop()
+                return "stopped/billing"
+            | CallWaitResult.Signal (Approve by) -> return! wait by
+            | CallWaitResult.Deadline _ -> return "deadline"
+        }
+        return! wait "no signal"
     }
 
-[<Fact>]
-let ``FSharp can race a call against its own signal in durable`` () = task {
+[<Theory>]
+[<InlineData(false)>]
+[<InlineData(true)>]
+let ``FSharp can wait again on a call or stop it in durable`` stop = task {
     use fixture = new Fixture()
     let provider = CheckoutService()
     let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -438,15 +446,19 @@ let ``FSharp can race a call against its own signal in durable`` () = task {
     let run = RacedCheckout.Definition.Ref(system host, WorkflowId "race")
     let! _ = run.Start({ Reservation = "invoice"; Total = 42; Note = None }, ct)
     do! started.Task.WaitAsync(ct)
-    let! signal = run.Signal(Approve "billing", "stop", ct)
+    let! signal = run.Signal(Approve (if stop then "stop" else "billing"), "during-call", ct)
     Assert.Equal(WorkflowSignalStatus.Accepted, signal)
-    answer.SetResult(Charged "late")
+    let! waiting = run.GetStatusAsync(ct)
+    let step = Assert.Single(waiting.History)
+    Assert.Equal(2, step.Step)
+    Assert.Equal(WorkflowAnswerKind.Signal, step.AnswerKind)
+    if not stop then Assert.Equal(WorkflowRunState.Running, waiting.State)
+    answer.SetResult(Charged "settled")
     let! outcome = run.WaitForOutcome(ct)
-    Assert.Equal("stopped/billing", outcome)
+    Assert.Equal((if stop then "stopped/billing" else "billing/settled"), outcome)
     let! status = run.GetStatusAsync(ct)
-    let step = Assert.Single(status.History)
-    Assert.Equal(1, step.Step)
-    Assert.Equal(WorkflowAnswerKind.CallSignal, step.AnswerKind)
+    if stop then Assert.Single(status.History) |> ignore
+    else Assert.Equal(WorkflowAnswerKind.Value, status.History.[0].AnswerKind)
     Assert.Single(provider.Charges) |> ignore
     do! host.StopAsync(ct)
 }

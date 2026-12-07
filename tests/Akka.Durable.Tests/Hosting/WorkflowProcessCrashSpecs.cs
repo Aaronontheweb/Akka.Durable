@@ -74,7 +74,7 @@ public sealed class WorkflowProcessCrashSpecs : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_signal_wins_once_across_a_process_kill_on_either_side_of_the_race_answer(bool committed)
+    public async Task A_signal_stops_a_call_once_across_a_process_kill_on_either_side_of_the_wait_answer(bool committed)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(60));
@@ -87,7 +87,7 @@ public sealed class WorkflowProcessCrashSpecs : IDisposable
             if (committed)
             {
                 Assert.Equal("Accepted", await writer.Send("stop-race", ct));
-                Assert.Equal("CallSignal", await writer.Send("race-step", ct));
+                Assert.Equal("Signal", await writer.Send("race-step", ct));
             }
             else
             {
@@ -98,7 +98,7 @@ public sealed class WorkflowProcessCrashSpecs : IDisposable
         }
 
         using var reader = await CrashProcess.Start(Database, Calls, "normal", ct);
-        Assert.Equal("CallSignal", await reader.Send("race-step", ct));
+        Assert.Equal("Signal", await reader.Send("race-step", ct));
         Assert.Equal("Duplicate", await reader.Send("stop-race", ct));
         Assert.Equal("Accepted", await reader.Send("finish-race", ct));
         Assert.Equal("stop/reviewed", await reader.Send("race-outcome", ct));

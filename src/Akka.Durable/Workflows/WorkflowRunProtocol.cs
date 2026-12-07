@@ -84,6 +84,7 @@ internal sealed record RunStepChange(
     [property: AkkaField(2)] WorkflowStepKey Key) : IDurableEntityProtocol, IDurableJournalRecord
 {
     internal const string AcceptKey = "AcceptKey";
+    internal const string StopCall = "StopCall";
 }
 
 [AkkaSerializable(Manifest = "durable-run-inspection-v1")]
@@ -133,4 +134,5 @@ internal sealed record RunAttemptFailed(
 internal sealed record RunWake(
     [property: AkkaField(0)] int Step,
     [property: AkkaField(1)] DateTimeOffset At,
-    [property: AkkaField(2)] bool IsCallDeadline = false) : IDurableEntityProtocol;
+    [property: AkkaField(2)] bool IsCallDeadline = false,
+    [property: AkkaField(3)] int? CallStep = null) : IDurableEntityProtocol;

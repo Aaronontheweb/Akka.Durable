@@ -81,23 +81,31 @@ public readonly struct WorkflowAwait<T> : INotifyCompletion, IDurableAwaiter
 {
     private readonly T _value;
     private readonly Action? _suspend;
+    private readonly Action? _onRead;
 
-    internal WorkflowAwait(T value) => (_value, IsCompleted) = (value, true);
+    internal WorkflowAwait(T value, Action? onRead = null) => (_value, IsCompleted, _onRead) = (value, true, onRead);
     internal WorkflowAwait(Action suspend) => (_value, _suspend) = (default!, suspend);
 
     public WorkflowAwait<T> GetAwaiter() => this;
     public bool IsCompleted { get; }
-    public T GetResult() => IsCompleted ? _value : throw InvalidAwait();
+    public T GetResult()
+    {
+        if (!IsCompleted) throw InvalidAwait();
+        _onRead?.Invoke();
+        return _value;
+    }
 
     internal T ReadForReplay()
     {
-        if (IsCompleted) return _value;
+        if (IsCompleted) return GetResult();
         (_suspend ?? throw InvalidAwait())();
         throw new WorkflowSuspended();
     }
 
+    internal WorkflowAwait<T> OnRead(Action onRead) => IsCompleted ? new(_value, onRead) : this;
+
     internal WorkflowAwait<TResult> Map<TResult>(Func<T, TResult> project) =>
-        IsCompleted ? new(project(_value)) : new(_suspend ?? throw InvalidAwait());
+        IsCompleted ? new(project(_value), _onRead) : new(_suspend ?? throw InvalidAwait());
 
     public void OnCompleted(Action continuation) => throw InvalidAwait();
     void IDurableAwaiter.Suspend() => (_suspend ?? throw InvalidAwait())();

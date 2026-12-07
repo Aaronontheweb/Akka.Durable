@@ -1,3 +1,10 @@
+#### 0.2.0-alpha.6 December 6th 2026 ####
+
+* **Wait again on a call.** A signal or deadline leaves the call running. Wait again on the same handle to get its answer. The answer keeps the call's step and each signal or deadline that wins gets its own step. C# and F# support the same waits.
+* **Stop retries explicitly.** Await `handle.Stop()` to remove the call's wake and record the stop. A wait on a stopped handle fails with the call's step number. Returning from `Run` stops unanswered handles that the workflow waited on. A refused removal fails the operation. An unused handle still fails completion.
+
+**What you change from 0.2.0-alpha.5.** Add `await handle.Stop()` to signal or deadline branches that abandon a call. Wait again on the same handle when the call should finish. Keep existing plain calls and their expressions. Upgrade every workflow host before writing the new handle waits and stops. Alpha.6 parks on the retired `CallSignal` and `CallDeadline` answers. These answers never reached production. See [Workflow versioning](docs/workflow-versioning.md).
+
 #### 0.2.0-alpha.5 December 6th 2026 ####
 
 * **Race a call.** Use `ctx.Start` and `ctx.Wait` to race a service call against a workflow signal and an optional deadline. The call keeps one step. A losing call stops retrying. C# and F# both support the race.

@@ -457,13 +457,14 @@ public sealed partial class DurableAwaitSpecs : IDisposable
     private async Task<IHost> Host(WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> definition, AwaitPriceService price,
         string? database = null, bool adapt = false, SwitchableReminderStorage? reminders = null,
         Action<AkkaConfigurationBuilder>? more = null, bool hostMain = true, bool registerPrice = true,
-        bool adaptChargeKey = false)
+        bool adaptChargeKey = false, Action<IServiceCollection>? configure = null)
     {
         var host = new HostBuilder().ConfigureServices(services =>
         {
             services.AddDurableEntities();
             if (registerPrice) services.AddSingleton<IAwaitPrice>(price);
             services.AddSingleton<IInvoiceCharges>(price);
+            configure?.Invoke(services);
             services.AddAkka("await-workflows", builder =>
             {
                 builder.WithSqlPersistence(connectionString: $"Data Source={database ?? _path}", providerName: ProviderName.SQLiteMS,

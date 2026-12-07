@@ -151,7 +151,7 @@ public sealed class CrashRaceAnswerGate : IWriteEventAdapter
 
     public object ToJournal(object evt)
     {
-        if (evt is not StoredWorkflowStep { AnswerKind: WorkflowAnswerKind.CallSignal }) return evt;
+        if (evt is not StoredWorkflowStep { Key.Kind: "WaitCall", AnswerKind: WorkflowAnswerKind.Signal }) return evt;
         File.WriteAllText(Path, "signal held, race answer entering the journal");
         using var block = new ManualResetEventSlim();
         block.Wait(TimeSpan.FromMinutes(2));
