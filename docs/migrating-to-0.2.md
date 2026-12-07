@@ -58,7 +58,7 @@ static ReceiptDecision OnSendFailed(ReceiptState state, WorkGiveUpReason reason,
     StillRequested(state, id) ? ctx.Persist(new ReceiptFailed(id, reason.ToString())) : ctx.Ignore();
 ```
 
-Register `IReceiptSender` with DI. Pin `SendAsync` with `[DurableOperation("receipts.send.v1")]` on the service contract if it needs a stable name. Pin a continuation with `[DurableContinuation("receipts.sent.v1")]` the same way. Keep the method signature stable when moving a pin.
+Register `IReceiptSender` with DI. Pin `SendAsync` with `[Durable("receipts.send.v1")]` on the service contract if it needs a stable name. Pin a continuation with `[Durable("receipts.sent.v1")]` the same way. Keep the method signature stable when moving a pin.
 
 The framework stores standalone enum call arguments and `with:` values. It stores the enum type and underlying number. Keep the type and the numbers already in your journal, or use a clean store for those records. Recovery fails if it cannot resolve the type or find the stored value.
 

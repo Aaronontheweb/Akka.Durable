@@ -1,3 +1,6 @@
+using Akka.Actor;
+using Akka.Event;
+using Akka.Pattern;
 using Akka.Reminders;
 using Akka.Hosting;
 using Akka.Persistence.Sql.Hosting;
@@ -62,6 +65,45 @@ public sealed class OutboxSqlSpecs : IDisposable
             Assert.True(DateTime.UtcNow < deadline, "Timed out waiting.");
             await Task.Delay(20, Ct);
         }
+    }
+
+    [Fact]
+    public async Task Concurrent_entities_issue_and_finish_work_without_opening_the_sql_journal_breaker()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        using var host = await StartHost(new ProbeWorld());
+        var system = host.Services.GetRequiredService<ActorSystem>();
+        var breakerOpened = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listener = system.ActorOf(Props.Create(() => new BreakerListener(breakerOpened)));
+        system.EventStream.Subscribe(listener, typeof(Error));
+
+        var refs = host.Services.GetRequiredService<IDurableEntityRefs<CounterCommand, CounterState, CounterEvent>>();
+        var entities = Enumerable.Range(0, 24).Select(i => refs.Get(new EntityId($"concurrent-{i}"))).ToArray();
+        await Task.WhenAll(entities.Select(entity => entity.GetStateAsync(ct)));
+        foreach (var entity in entities)
+            entity.Tell(new NoHandler("issue:concurrent"));
+
+        var completed = Task.WhenAll(entities.Select(entity => entity.WaitForStateAsync(state => state.Count == 101, ct)));
+        var first = await Task.WhenAny(completed, breakerOpened.Task).WaitAsync(ct);
+        if (first == breakerOpened.Task)
+            Assert.Fail($"The SQL journal circuit breaker opened: {await breakerOpened.Task}");
+        await completed;
+        Assert.False(breakerOpened.Task.IsCompleted, "The SQL journal circuit breaker opened.");
+        await host.StopAsync(ct);
+    }
+
+    private sealed class BreakerListener : ReceiveActor
+    {
+        public BreakerListener(TaskCompletionSource<Exception> opened) => Receive<Error>(error =>
+        {
+            for (var cause = error.Cause; cause is not null; cause = cause.InnerException)
+            {
+                if (cause is OpenCircuitException)
+                    opened.TrySetResult(cause);
+            }
+        });
     }
 
     [Fact]

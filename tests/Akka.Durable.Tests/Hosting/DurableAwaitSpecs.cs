@@ -117,8 +117,10 @@ public sealed partial class DurableAwaitSpecs : IDisposable
         using var next = await Host(AwaitPriceV2.Definition, second);
         var parked = await Until(Ref(next), WorkflowRunState.Parked);
         Assert.Contains("step 1", parked.Error);
+        Assert.Contains($"{typeof(IAwaitPrice).FullName}.Read ", parked.Error);
+        Assert.Contains($"{typeof(IAwaitPrice).FullName}.ReadUpdated ", parked.Error);
         Assert.Contains("price.Read(input.Id, Durable.Delivery, Durable.Token)", parked.Error);
-        Assert.Contains("price.Read(input.Id + \"-v2\", Durable.Delivery, Durable.Token)", parked.Error);
+        Assert.Contains("price.ReadUpdated(input.Id + \"-v2\", Durable.Delivery, Durable.Token)", parked.Error);
         Assert.Equal(17, Assert.Single(parked.History).ReadAnswer());
         Assert.Single(first.Deliveries);
         Assert.Empty(second.Deliveries);
@@ -457,7 +459,7 @@ public sealed partial class DurableAwaitSpecs : IDisposable
     private async Task<IHost> Host(WorkflowType<AwaitInvoice, AwaitInvoiceSignal, string> definition, AwaitPriceService price,
         string? database = null, bool adapt = false, SwitchableReminderStorage? reminders = null,
         Action<AkkaConfigurationBuilder>? more = null, bool hostMain = true, bool registerPrice = true,
-        bool adaptChargeKey = false, Action<IServiceCollection>? configure = null)
+        bool adaptChargeKey = false, Action<IServiceCollection>? configure = null, bool legacyPinnedKey = false)
     {
         var host = new HostBuilder().ConfigureServices(services =>
         {
@@ -472,6 +474,7 @@ public sealed partial class DurableAwaitSpecs : IDisposable
                         {
                             if (adapt) journal.AddReadEventAdapter<RewritePrice>("update-price", [typeof(StoredWorkflowStep)]);
                             if (adaptChargeKey) journal.AddReadEventAdapter<RenameChargeKey>("rename-charge", [typeof(StoredWorkflowStep)]);
+                            if (legacyPinnedKey) journal.AddWriteEventAdapter<LegacyPinnedChargeKey>("legacy-pin", [typeof(StoredWorkflowStep)]);
                         })
                     .WithLocalReminders(config =>
                     {
@@ -546,6 +549,7 @@ public readonly union AwaitInvoiceSignal(AwaitVoid) : IAwaitInvoiceProtocol;
 public interface IAwaitPrice
 {
     Task<int> Read(string id, WorkDelivery delivery, CancellationToken token);
+    Task<int> ReadUpdated(string id, WorkDelivery delivery, CancellationToken token);
 }
 
 internal sealed class AwaitPriceService(Task<int> answer) : IAwaitPrice, IInvoiceCharges
@@ -556,9 +560,13 @@ internal sealed class AwaitPriceService(Task<int> answer) : IAwaitPrice, IInvoic
     public Func<string, Task<int>> Answer { get; init; } = _ => answer;
 
     public Task<int> StartCharge(string invoice, WorkDelivery delivery, CancellationToken token) => Read(invoice, delivery, token);
+    public Task<int> StartChargeV2(string invoice, WorkDelivery delivery, CancellationToken token) => Read(invoice, delivery, token);
+    public Task<int> StartPinnedCharge(string invoice, WorkDelivery delivery, CancellationToken token) => Read(invoice, delivery, token);
 
-    public async Task<string> StartChargeText(string invoice, WorkDelivery delivery, CancellationToken token) =>
+    public async Task<string> StartCharge(string invoice, bool asText, WorkDelivery delivery, CancellationToken token) =>
         (await Read(invoice, delivery, token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    public Task<int> ReadUpdated(string id, WorkDelivery delivery, CancellationToken token) => Read(id, delivery, token);
 
     public Task<int> Read(string id, WorkDelivery delivery, CancellationToken token)
     {
@@ -589,7 +597,7 @@ public sealed class AwaitPriceV2(IAwaitPrice price) : Workflow<AwaitInvoice, Awa
 
     protected override async Durable<string> Run(AwaitInvoice input, WorkflowContext<AwaitInvoiceSignal> ctx)
     {
-        var amount = await ctx.Call(() => price.Read(input.Id + "-v2", Durable.Delivery, Durable.Token));
+        var amount = await ctx.Call(() => price.ReadUpdated(input.Id + "-v2", Durable.Delivery, Durable.Token));
         return (await ctx.Wait()) switch
         {
             AwaitVoid closed => $"{amount}/{closed.Reason}/{closed.By}",

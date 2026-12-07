@@ -2,6 +2,7 @@ using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Cluster.Sharding;
 using Akka.DependencyInjection;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Serialization;
@@ -57,6 +58,16 @@ public static class DurableEntityHostingExtensions
     }
 
     /// <summary>
+    /// Registers the <c>akka-durable-entity-recovery</c> health check for this process.
+    /// The check reports unhealthy while any durable entity is waiting to retry recovery.
+    /// </summary>
+    public static IServiceCollection AddDurableEntityRecoveryHealthCheck(this IServiceCollection services)
+    {
+        services.AddHealthChecks().AddCheck("akka-durable-entity-recovery", new EntityRecoveryHealthCheck());
+        return services;
+    }
+
+    /// <summary>
     /// Hosts a durable entity type: in a shard region when <paramref name="sharding"/> is given,
     /// otherwise in a local host actor in this process.
     /// </summary>
@@ -67,6 +78,7 @@ public static class DurableEntityHostingExtensions
     {
         EnsureOwnCommandType(builder, definition.TypeName, typeof(TCommand));
         var methods = ConfigureWorkMethods(builder);
+        methods.EntityMethods.Add(definition.Decide.Method);
         methods.EntityTypes.UnionWith(new[]
         {
             typeof(TState), typeof(TCommand), typeof(TEvent), definition.InitialState.Method.DeclaringType!,
@@ -95,22 +107,29 @@ public static class DurableEntityHostingExtensions
         return builder;
     }
 
-    private sealed class WorkMethodSources
+    internal sealed class WorkMethodSources
     {
         public HashSet<Type> EntityTypes { get; } = [];
+        public HashSet<MethodInfo> EntityMethods { get; } = [];
+        public Dictionary<string, (Type Implementation, bool HasExplicitName)> Workflows { get; } = new(StringComparer.Ordinal);
         public HashSet<Type> Containers { get; } = [];
     }
 
     private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, WorkMethodSources> WorkMethods = new();
 
-    private static WorkMethodSources ConfigureWorkMethods(AkkaConfigurationBuilder builder) =>
+    internal static WorkMethodSources? GetWorkMethodSources(AkkaConfigurationBuilder builder) =>
+        WorkMethods.TryGetValue(builder, out var sources) ? sources : null;
+
+    internal static WorkMethodSources ConfigureWorkMethods(AkkaConfigurationBuilder builder) =>
         WorkMethods.GetValue(builder, config =>
         {
             var sources = new WorkMethodSources();
             config.WithActors((system, _, resolver) =>
             {
-                var services = resolver.GetService<IServiceProvider>().GetService<WorkServiceTypes>();
-                WorkMethodIndex.Register(system, WorkMethodIndex.Build(sources.EntityTypes, sources.Containers, services));
+                var services = resolver.GetService<IServiceProvider>();
+                WorkMethodIndex.Register(system, WorkMethodIndex.Build(
+                    sources.EntityTypes.Concat(sources.Workflows.Values.Select(workflow => workflow.Implementation)),
+                    sources.Containers, services.GetService<WorkServiceTypes>(), services.GetService<IServiceProviderIsService>()));
             });
             return sources;
         });
@@ -130,8 +149,13 @@ public static class DurableEntityHostingExtensions
         {
             var services = resolver.GetService<IServiceProvider>();
             ITimeProvider time = system.Scheduler;
-            return entityId => Props.Create<EntityActor<TState, TCommand, TEvent>>(
-                new EntityId(entityId), definition, services, time);
+            return entityId =>
+            {
+                var id = new EntityId(entityId);
+                var recovery = new EntityActivation.RecoveryState();
+                var entity = Props.Create<EntityActor<TState, TCommand, TEvent>>(id, definition, services, time, recovery);
+                return Props.Create(() => new EntityActivation(entity, id, definition.TypeName, recovery));
+            };
         }
 
         var options = definition.Options ?? EntityOptions.Default;
@@ -153,8 +177,11 @@ public static class DurableEntityHostingExtensions
 
         // Fail at startup, before any entity runs, if an entity type would fall back to the
         // System.Object serializer: events, snapshots, reminders and remote commands all serialize.
-        builder.WithActors((system, _) => EnsureSerializable(system, "Durable entity", definition.TypeName,
-            typeof(TState), typeof(TCommand), typeof(TEvent)));
+        builder.WithActors((system, _) =>
+        {
+            EnsureSerializable(system, "Durable entity", definition.TypeName, typeof(TState), typeof(TCommand), typeof(TEvent));
+            EntityMetrics.Initialize();
+        });
 
         ReminderMessageTypes.Register<WorkWake>();
 

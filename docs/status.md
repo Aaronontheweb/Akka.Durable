@@ -2,6 +2,14 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
+## 0.2.0-alpha.7
+
+Entities and workflows hold commands while reminder operations finish. The SQL journal test issues work from 24 entities together and checks that the circuit breaker stays closed.
+
+Use `[Durable("name")]` to keep a service operation or continuation name stable. Workflow calls compare their stored identity and signature on replay. The expression text stays in the journal for diagnostics.
+
+TestKit can check an approved list of stored names and signatures. It can also record and replay workflow paths. See [Check for stored work breaks](version-break-checks.md).
+
 ## Entity work
 
 An entity uses synchronous `Decide` and `Evolve` functions. It can record a service call, an entity ask, or a workflow signal or start with its events. Named continuations decide answers. Pending work survives a restart. Its delays use the reminder store. The framework stores standalone enum arguments and continuation context. `StoredCall.BusinessArguments` shows the business values from work inspection.

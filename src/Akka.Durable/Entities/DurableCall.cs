@@ -6,16 +6,9 @@ using System.Reflection;
 
 namespace Akka.Durable;
 
-/// <summary>Pins the name used to identify a service operation in stored work.</summary>
+/// <summary>Pins the name used to identify a service operation or continuation in stored work.</summary>
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
-public sealed class DurableOperationAttribute(string name) : Attribute
-{
-    public string Name { get; } = name;
-}
-
-/// <summary>Pins the name used to identify a static continuation in stored work.</summary>
-[AttributeUsage(AttributeTargets.Method, Inherited = false)]
-public sealed class DurableContinuationAttribute(string name) : Attribute
+public sealed class DurableAttribute(string name) : Attribute
 {
     public string Name { get; } = name;
 }
@@ -149,11 +142,11 @@ internal sealed class ServiceCall(
 internal static class WorkNames
 {
     public static string Operation(Type service, MethodInfo method) =>
-        Validate(method.GetCustomAttribute<DurableOperationAttribute>()?.Name
+        Validate(method.GetCustomAttribute<DurableAttribute>()?.Name
             ?? $"{service.FullName}.{method.Name}", method);
 
     public static string Continuation(MethodInfo method) =>
-        Validate(method.GetCustomAttribute<DurableContinuationAttribute>()?.Name
+        Validate(method.GetCustomAttribute<DurableAttribute>()?.Name
             ?? $"{method.DeclaringType?.FullName}.{method.Name}", method);
 
     public static string Validate(string name, MethodInfo method)

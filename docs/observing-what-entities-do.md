@@ -6,6 +6,35 @@ An observer sees what entities do. It can count events, time work or write an au
 
 Nothing is stored for an observer and nothing is sent over the wire. Observing adds no journal record, no serialized type and no field to a command.
 
+## Built-in entity metrics
+
+Subscribe to the `Akka.Durable` meter to collect these metrics. They are available as soon as a host starts an entity type. They work without an `IDurableObserver`.
+
+| Instrument | Kind | Tags | What it measures |
+| --- | --- | --- | --- |
+| `akka.durable.entity.recovery.backoff` | Gauge | | Entity activations on this process waiting to retry recovery. |
+| `akka.durable.entity.recovery.failures` | Counter | `entity.type` | Failed recovery attempts. |
+| `akka.durable.entity.work.give_ups` | Counter | `entity.type`, `work.operation` | Work items settled as `GaveUp` after their retry policy runs out. |
+| `akka.durable.entity.work.attempts_failed` | Counter | | Work attempts that fail or time out. |
+
+The operation tag is the stored work name. The give-up counter increases after the settlement is saved. Skipped and expired work have their own stages. A continuation that asks to retry a successful delivery with `RetryLater` leaves the failed-attempt counter unchanged.
+
+## Check entity recovery after a deploy
+
+Register the recovery health check with your other host services.
+
+```csharp
+builder.Services.AddDurableEntityRecoveryHealthCheck();
+```
+
+The check is named `akka-durable-entity-recovery`. It is `Unhealthy` while any entity on this node waits to retry recovery. It reads the same entries as the recovery backoff gauge. When there are no entries, it is `Healthy`.
+
+On failure, the check's `Data["entities"]` lists the `entityType`, `entityId` and `error` for each waiting entity. If a stored name cannot be resolved, the error includes that name. The check only reads this data. It never blocks host startup or stops an entity.
+
+Wait a few minutes after the host starts. This gives reminders time to activate entities with pending work. Then require the check to be `Healthy` on each node before the deploy proceeds.
+
+The blind spot is pending work whose wake row is missing. The check can see a recovery failure for that work only if something else activates the entity.
+
 ## What is reported
 
 An observer implements `IDurableObserver`. It has three methods, and each has an empty default. Override the ones you need.

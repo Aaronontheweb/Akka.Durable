@@ -172,6 +172,7 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 | [Workflow rules](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflow-rules.md) | Rules for writing a workflow that stays correct across restarts. |
 | [Streams](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/streams.md) | Akka.Streams stages for entities and workflows: `Start`, `Ask`, `Notify`, `Until` and `Watch`. Bounded, and a missed deadline is an answer. |
 | [Testing](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/testing.md) | Decisions as plain functions, and the hosted TestKit. |
+| [Check for stored work breaks](docs/version-break-checks.md) | Approve stored names and replay workflow paths in tests. |
 | [Observing what entities do](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/observing-what-entities-do.md) | A read-only observer for telemetry and an audit trail, and the event stream publisher. |
 | [Headers beside a command](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/headers-beside-a-command.md) | Request and trace IDs that travel with commands and recorded work. |
 | [Audit trail sample](https://github.com/Aaronontheweb/Akka.Durable/tree/dev/samples/AuditTrail) | A small web application that records who did each thing across two entities and a timer, with no audit code in the entities. |

@@ -1,13 +1,19 @@
+using System.Diagnostics;
 using System.Threading.Channels;
+using Akka.Actor;
+using Akka.Cluster.Hosting;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.TestKit;
+using Akka.Event;
 using Akka.Hosting;
 using Akka.Persistence.Journal;
 using Akka.Persistence.Hosting;
 using Akka.Persistence.Sql.Hosting;
 using Akka.Reminders;
+using Akka.Remote.Hosting;
 using LinqToDB;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Xunit;
 using CounterContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
@@ -16,6 +22,7 @@ using CounterWork = Akka.Durable.Work<Akka.Durable.Tests.Fixtures.CounterState, 
 
 namespace Akka.Durable.Tests.Hosting;
 
+[Collection(nameof(EntityMetricsSpecs))]
 public sealed class TypedWorkSpecs : IDisposable
 {
     private readonly string _journal = Path.Combine(Path.GetTempPath(), $"durable-work-{Guid.NewGuid():N}.db");
@@ -126,6 +133,151 @@ public sealed class TypedWorkSpecs : IDisposable
     }
 
     [Fact]
+    public async Task Sharded_recovery_backs_off_under_commands_and_reminders_and_recovers_when_the_method_returns()
+    {
+        using var timeout = Timeout();
+        var ct = timeout.Token;
+        var first = new Calls();
+        Attempt interrupted;
+        ScheduledReminder wake;
+        using (var writer = await StartHost(first, sharded: true))
+        {
+            await CounterRef(writer).Ask(new IncrementViaService(9, false), ct);
+            interrupted = await first.Next(ct);
+            var client = writer.Services.GetRequiredService<ActorSystem>().ReminderClient()
+                .CreateClient(Counter.TypeName.Value, "work");
+            wake = Assert.Single((await client.ListRemindersAsync(ct)).Reminders);
+            await writer.StopAsync(ct);
+        }
+
+        var unavailable = new Calls();
+        using (var incompatible = await StartHost(unavailable, registerService: false, sharded: true))
+        {
+            var system = incompatible.Services.GetRequiredService<ActorSystem>();
+            var attempts = Channel.CreateUnbounded<(Error Error, long At)>();
+            var listener = system.ActorOf(Props.Create(() => new RecoveryErrors(attempts.Writer)));
+            system.EventStream.Subscribe(listener, typeof(Error));
+            var entity = CounterRef(incompatible);
+            entity.Tell(new Increment(100));
+            var firstFailure = await attempts.Reader.ReadAsync(ct);
+            AssertRecoveryError(firstFailure.Error);
+
+            var secondFailure = attempts.Reader.ReadAsync(ct).AsTask();
+            using var traffic = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+            while (!secondFailure.IsCompleted)
+            {
+                entity.Tell(new Increment(100));
+                wake.Deliver(system);
+                await traffic.WaitForNextTickAsync(ct);
+            }
+            var secondAttempt = await secondFailure;
+            AssertRecoveryError(secondAttempt.Error);
+            Assert.True(Stopwatch.GetElapsedTime(firstFailure.At, secondAttempt.At) >= TimeSpan.FromMilliseconds(800),
+                "The first retry should wait for the one-second backoff.");
+
+            // Two failures give a two-second backoff. Keep delivering through the shard throughout this window.
+            var window = Stopwatch.StartNew();
+            while (window.Elapsed < TimeSpan.FromMilliseconds(1300))
+            {
+                entity.Tell(new Increment(100));
+                wake.Deliver(system);
+                Assert.False(attempts.Reader.TryPeek(out _), "Recovery retried before the backoff elapsed.");
+                await traffic.WaitForNextTickAsync(ct);
+            }
+            Assert.False(attempts.Reader.TryPeek(out _), "Expected only two recovery errors during the observation window.");
+            Assert.False(unavailable.HasMore);
+            await incompatible.StopAsync(ct);
+        }
+
+        var restored = new Calls();
+        using var repaired = await StartHost(restored, sharded: true);
+        var recovered = CounterRef(repaired);
+        Assert.Equal(0, (await recovered.GetStateAsync(ct)).State.Count);
+        var next = await restored.Next(ct);
+        Assert.Equal(interrupted.Delivery.Id, next.Delivery.Id);
+        Assert.Equal(2, next.Delivery.Attempt);
+        Assert.Equal(interrupted.Request, next.Request);
+        next.Answer.SetResult(2);
+        await recovered.WaitForStateAsync(state => state.Count == 11, ct);
+        Assert.Empty(await recovered.GetPendingWorkAsync(ct));
+        await repaired.StopAsync(ct);
+    }
+
+    private static void AssertRecoveryError(Error error)
+    {
+        Assert.Contains("cannot recover", error.Message.ToString());
+        Assert.Contains("increment.compute", error.Message.ToString());
+        Assert.Contains("Restore its method", error.Message.ToString());
+        Assert.Contains("IReadEventAdapter", error.Message.ToString());
+    }
+
+    private sealed class RecoveryErrors : ReceiveActor
+    {
+        public RecoveryErrors(ChannelWriter<(Error, long)> attempts) => Receive<Error>(error =>
+        {
+            if (error.Cause?.Message.Contains("increment.compute", StringComparison.Ordinal) == true)
+                attempts.TryWrite((error, Stopwatch.GetTimestamp()));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recovery_health_reports_the_missing_stored_name_until_the_method_returns(bool sharded)
+    {
+        using var timeout = Timeout();
+        var ct = timeout.Token;
+        var calls = new Calls();
+        ScheduledReminder wake;
+        using (var writer = await StartHost(calls, sharded: sharded))
+        {
+            await CounterRef(writer).Ask(new IncrementViaService(9, false), ct);
+            await calls.Next(ct);
+            var client = writer.Services.GetRequiredService<ActorSystem>().ReminderClient()
+                .CreateClient(Counter.TypeName.Value, "work");
+            wake = Assert.Single((await client.ListRemindersAsync(ct)).Reminders);
+            await writer.StopAsync(ct);
+        }
+
+        using (var incompatible = await StartHost(new Calls(), registerService: false, sharded: sharded))
+        {
+            Assert.Equal(HealthStatus.Healthy, (await CheckRecoveryHealth(incompatible, ct)).Status);
+            wake.Deliver(incompatible.Services.GetRequiredService<ActorSystem>());
+
+            using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+            var health = await CheckRecoveryHealth(incompatible, ct);
+            while (health.Status == HealthStatus.Healthy && await poll.WaitForNextTickAsync(ct))
+                health = await CheckRecoveryHealth(incompatible, ct);
+
+            Assert.Equal(HealthStatus.Unhealthy, health.Status);
+            var entity = Assert.Single(Assert.IsAssignableFrom<IEnumerable<IReadOnlyDictionary<string, string>>>(health.Data["entities"]));
+            Assert.Equal(Counter.TypeName.Value, entity["entityType"]);
+            Assert.Equal("work", entity["entityId"]);
+            Assert.Contains("Stored durable pin 'increment.compute' is missing", entity["error"]);
+            await incompatible.StopAsync(ct);
+        }
+
+        var restored = new Calls();
+        using var repaired = await StartHost(restored, sharded: sharded);
+        wake.Deliver(repaired.Services.GetRequiredService<ActorSystem>());
+        var attempt = await restored.Next(ct);
+        attempt.Answer.SetResult(2);
+        await CounterRef(repaired).WaitForStateAsync(state => state.Count == 11, ct);
+        var healthy = await CheckRecoveryHealth(repaired, ct);
+        Assert.Equal(HealthStatus.Healthy, healthy.Status);
+        Assert.Empty(healthy.Data);
+        await repaired.StopAsync(ct);
+    }
+
+    private static async Task<HealthReportEntry> CheckRecoveryHealth(IHost host, CancellationToken ct)
+    {
+        const string name = "akka-durable-entity-recovery";
+        var report = await host.Services.GetRequiredService<HealthCheckService>()
+            .CheckHealthAsync(check => check.Name == name, ct);
+        return report.Entries[name];
+    }
+
+    [Fact]
     public async Task Journal_fixture_replays_pending_work_through_a_read_adapter()
     {
         using var timeout = Timeout();
@@ -181,7 +333,7 @@ public sealed class TypedWorkSpecs : IDisposable
 
     private static bool Unlocked(CounterState state, IncrementViaService request) => !state.Locked;
 
-    [DurableContinuation("increment.done")]
+    [Durable("increment.done")]
     private static CounterDecision OnDoubled(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
         doubled == 0 ? ctx.RetryLater() : ctx.Persist(new Incremented(request.By + doubled));
 
@@ -190,7 +342,7 @@ public sealed class TypedWorkSpecs : IDisposable
 
     private static class UpgradedContinuations
     {
-        [DurableContinuation("increment.updated")]
+        [Durable("increment.updated")]
         private static CounterDecision OnDoubledAfterUpgrade(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
             ctx.Persist(new Incremented(100 + doubled));
     }
@@ -205,7 +357,7 @@ public sealed class TypedWorkSpecs : IDisposable
 
     public interface ICalculator
     {
-        [DurableOperation("increment.compute")]
+        [Durable("increment.compute")]
         Task<int> Double(int amount, IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken);
     }
 
@@ -236,21 +388,30 @@ public sealed class TypedWorkSpecs : IDisposable
     }
 
     private async Task<IHost> StartHost(Calls calls, bool registerService = true, string? journal = null,
-        Action<AkkaPersistenceJournalBuilder>? adapters = null)
+        Action<AkkaPersistenceJournalBuilder>? adapters = null, bool sharded = false)
     {
         var host = new HostBuilder()
             .ConfigureServices(services =>
             {
                 services.AddDurableEntities();
+                services.AddDurableEntityRecoveryHealthCheck();
                 services.AddSingleton(calls);
                 if (registerService)
                     services.AddScoped<ICalculator, Calculator>();
-                services.AddAkka("typed-work", builder => builder
-                    .WithSqlPersistence(connectionString: $"Data Source={journal ?? _journal}", providerName: ProviderName.SQLiteMS,
-                        journalBuilder: adapters)
-                    .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
-                    .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
-                    .WithDurableEntity(Definition));
+                services.AddAkka("typed-work", builder =>
+                {
+                    if (sharded)
+                        builder.WithRemoting("localhost", 0).WithClustering().AddStartup((system, _) =>
+                        {
+                            var cluster = Akka.Cluster.Cluster.Get(system);
+                            cluster.Join(cluster.SelfAddress);
+                        });
+                    builder.WithSqlPersistence(connectionString: $"Data Source={journal ?? _journal}", providerName: ProviderName.SQLiteMS,
+                            journalBuilder: adapters)
+                        .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
+                        .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
+                        .WithDurableEntity(Definition, sharded ? new ShardedHosting() : null);
+                });
             })
             .Build();
         await host.StartAsync(TestContext.Current.CancellationToken);

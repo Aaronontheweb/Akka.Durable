@@ -46,7 +46,7 @@ internal static class WorkRuntime
 
     private static StoredMethod RememberOperation(ServiceCall call, WorkMethodIndex? index, bool remember)
     {
-        var pinned = call.Method.IsDefined(typeof(DurableOperationAttribute), inherit: false);
+        var pinned = call.Method.IsDefined(typeof(DurableAttribute), inherit: false);
         var reference = Reference(call.ServiceType, call.Method, call.Operation, pinned);
         if (pinned)
             index?.Verify(reference, call.Method, call.ServiceType);
@@ -59,7 +59,7 @@ internal static class WorkRuntime
     {
         if (method is null)
             return null;
-        var pinned = method.IsDefined(typeof(DurableContinuationAttribute), inherit: false);
+        var pinned = method.IsDefined(typeof(DurableAttribute), inherit: false);
         var reference = Reference(method.DeclaringType!, method, WorkNames.Continuation(method), pinned);
         if (pinned)
             index?.Verify(reference, method, service: null);
@@ -181,9 +181,7 @@ internal static class WorkRuntime
             : BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         var matches = type.GetMethods(flags)
             .Where(method => !method.IsGenericMethod && Signature(method, pinned: false) == reference.Signature)
-            .Where(method => operation
-                ? !method.IsDefined(typeof(DurableOperationAttribute), inherit: false)
-                : !method.IsDefined(typeof(DurableContinuationAttribute), inherit: false))
+            .Where(method => !method.IsDefined(typeof(DurableAttribute), inherit: false))
             .Where(method => (operation ? WorkNames.Operation(type, method) : WorkNames.Continuation(method)) == reference.Name)
             .Take(2).ToArray();
         if (matches.Length == 1)

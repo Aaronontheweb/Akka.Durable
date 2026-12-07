@@ -10,6 +10,8 @@ public enum WorkflowSignalStatus
     Duplicate,
     NotStarted,
     Closed,
+    /// <summary>The run is parked. The signal ID is stored and the run can consume the signal after release.</summary>
+    Parked,
 }
 
 /// <summary>Whether entity work is complete when the target run has no start record.</summary>
@@ -54,7 +56,8 @@ internal sealed record RunStart(
 [AkkaSerializable(Manifest = "durable-run-start-reply-v1")]
 internal sealed record RunStartReply(
     [property: AkkaField(0)] bool Started,
-    [property: AkkaField(1)] RunFinished? Finished = null) : IDurableEntityProtocol;
+    [property: AkkaField(1)] RunFinished? Finished = null,
+    [property: AkkaField(2)] bool Parked = false) : IDurableEntityProtocol;
 
 [AkkaSerializable(Manifest = "durable-run-signal-v1")]
 internal sealed record RunSignal(
@@ -75,6 +78,28 @@ internal sealed record InspectRun : IDurableEntityProtocol
 internal sealed record AcceptRunStepKey(
     [property: AkkaField(0)] int Step,
     [property: AkkaField(1)] WorkflowStepKey Key) : IDurableEntityProtocol;
+
+[AkkaSerializable(Manifest = "durable-run-capture-history-v1", AllowEmpty = true)]
+internal sealed record CaptureRunHistory : IDurableEntityProtocol
+{
+    internal static readonly CaptureRunHistory Instance = new();
+}
+
+[AkkaSerializable(Manifest = "durable-run-history-position-v1")]
+internal sealed record RunHistoryPosition(
+    [property: AkkaField(0)] int Step,
+    [property: AkkaField(1)] WorkflowStepKey Key);
+
+[AkkaSerializable(Manifest = "durable-run-history-reply-v1")]
+internal sealed record RunHistoryReply(
+    [property: AkkaField(0)] object Input,
+    [property: AkkaField(1)] string WorkflowName,
+    [property: AkkaField(2)] string PersistenceId,
+    [property: AkkaField(3)] ImmutableArray<StoredWorkflowStep> Steps,
+    [property: AkkaField(4)] ImmutableArray<RunStepChange> Stops,
+    [property: AkkaField(5)] ImmutableArray<RunHistoryPosition> Attempts,
+    [property: AkkaField(6)] RunHistoryPosition? Pending,
+    [property: AkkaField(7)] bool Finished) : IDurableEntityProtocol;
 
 // Keep the step and kind in a known envelope so older readers can park on future changes.
 [AkkaSerializable(Manifest = "durable-run-step-change-v1")]

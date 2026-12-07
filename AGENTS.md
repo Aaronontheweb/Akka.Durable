@@ -24,7 +24,9 @@ Keep the amount of ceremony that developers must observe to a minimum.
 
 If the answer is yes, do that.
 
-**The limit.** Less ceremony must never mean less safety. A mistake must still fail loudly and early: at compile time, or at host start, with a message that names the line to add. It must never fail silently at run time.
+**The limit.** Less ceremony must never mean less safety. A mistake must still fail loudly and early: at compile time, at host start, or in the application's test suite through a check that the TestKit provides, with a message that names the line to add. It must never fail silently at run time.
+
+A test suite check is for a mistake that only a comparison with an earlier build can find, such as a stored name that was removed or renamed. It is checked in, it runs in CI, and a deliberate break must be written into it with a reason. A mistake that the host can find alone still fails at compile time or at host start.
 
 **An example.** An effect was a record that had to implement `IEffect<TCommand>` with a `GaveUp` method. Now an effect is a plain record, and the entity's definition has one line:
 

@@ -1,5 +1,6 @@
 using Akka.Durable;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using CalculatorWork = Akka.Durable.Work<int, Command, Event>;
 
 var command = new Calculate(3);
@@ -25,8 +26,11 @@ Decision<Command, Event> asked = context.Then(target.At(new EntityId("other")).A
 if (asked is not Handled<Command, Event> { Effects: [WorkEffect] })
     throw new InvalidOperationException("Durable ask construction failed.");
 
-var services = new ServiceCollection().AddSingleton<Calculator>();
+var services = new ServiceCollection().AddLogging().AddSingleton<Calculator>().AddDurableEntityRecoveryHealthCheck();
 using var provider = services.BuildServiceProvider();
+var health = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync();
+if (health.Entries["akka-durable-entity-recovery"].Status != HealthStatus.Healthy)
+    throw new InvalidOperationException("The recovery health check failed with no entities in backoff.");
 var index = WorkMethodIndex.Build([typeof(Continuations)], [], new WorkServiceTypes(services));
 var stored = (StoredCall)WorkRuntime.Store(work, context.UtcNow, null, index);
 if (!stored.Method.IsPinned || stored.Method.DeclaringType is not null || stored.Method.Assembly is not null)
@@ -49,6 +53,8 @@ var firstReplay = new WorkflowReplay(journal);
 if (workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflow.Definition.Name, "smoke", firstReplay), out _)
     || firstReplay.Pending is not { Request: WorkflowCallRequest call } pending)
     throw new InvalidOperationException("The workflow did not suspend at its durable call.");
+if (pending.Key.Target is not null || pending.Key.Operation?.StartsWith("smoke.calculate ", StringComparison.Ordinal) != true)
+    throw new InvalidOperationException("The workflow step key did not use its durable name.");
 var answer = await WorkRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, provider,
     new WorkDelivery("smoke/1", 1), CancellationToken.None);
 journal.Add(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.Value).WithAnswer(answer));
@@ -75,7 +81,7 @@ if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWork
     || stoppedOutcome != -1)
     throw new InvalidOperationException("The handle did not replay the stopped call.");
 
-Console.WriteLine("Native AOT smoke passed: typed work, enum arguments, pinned dispatch, continuation lookup, plain call and call handle replay.");
+Console.WriteLine("Native AOT smoke passed: typed work, enum arguments, pinned dispatch, continuation lookup, plain call and call handle replay, and recovery health.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>
 {
@@ -89,7 +95,7 @@ public sealed record Rejected(string Reason);
 public readonly union Reply(Answer, Rejected);
 public static class Continuations
 {
-    [DurableContinuation("smoke.calculated")]
+    [Durable("smoke.calculated")]
     public static Decision<Command, Event> Calculated(int state, int result, Calculate request,
         DecisionContext<int, Command, Event> context) => context.Persist(new Added(result));
     public static Decision<Command, Event> GaveUp(int state, Calculate request,
@@ -100,7 +106,7 @@ public enum SmokeMode { Calculate = -3 }
 
 public sealed class Calculator
 {
-    [DurableOperation("smoke.calculate")]
+    [Durable("smoke.calculate")]
     public Task<int> CalculateAsync(int value, SmokeMode mode, CancellationToken ct) =>
         Task.FromResult(mode == SmokeMode.Calculate ? value : -1);
 }

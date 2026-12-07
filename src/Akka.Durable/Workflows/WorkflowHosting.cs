@@ -39,6 +39,8 @@ public static class WorkflowHosting
         if (sharding is not null) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.NumberOfShards);
         if (!Names.GetOrCreateValue(builder).Add(name.Value))
             throw new InvalidOperationException($"Workflow [{name.Value}] is registered twice. Choose a unique workflow name.");
+        DurableEntityHostingExtensions.ConfigureWorkMethods(builder).Workflows
+            .Add(name.Value, (workflow.ImplementationType, workflow.HasExplicitName));
         DurableEntityHostingExtensions.AddFrameworkSerializerOnce(builder);
         ReminderMessageTypes.Register<RunWake>();
 

@@ -281,7 +281,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             ObserveWork(pending.Sequence, work, WorkStage.StillFailing, pending.Attempt);
         }
 
-        DeferStashing(async () =>
+        RunWhileStashing(async () =>
         {
             // Only make the attempt eligible once the reminder store confirms the write.
             try

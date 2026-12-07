@@ -1,6 +1,7 @@
 using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Durable.CrashHost;
+using Akka.Durable.Tests.Fixtures;
 using Akka.Hosting;
 using Akka.Remote.Hosting;
 using Akka.Persistence.Hosting;
@@ -36,7 +37,7 @@ public sealed class WorkflowHostingRulesSpecs
                     cluster.Join(cluster.SelfAddress);
                 });
             var mode = sharded ? new ShardedHosting() : null;
-            builder.WithInMemoryJournal().WithCustomSerializer(CrashSerializer.CreateSerializerDetails)
+            builder.WithStrictInMemoryJournal().WithCustomSerializer(CrashSerializer.CreateSerializerDetails)
                 .WithDurableWorkflow(CrashChild.Definition, mode).WithDurableWorkflow(Second.Definition, mode);
         })).Build();
         await host.StartAsync(ct);

@@ -1,0 +1,67 @@
+# Check for stored work breaks
+
+Part of the [Akka.Durable guide](../README.md#guide).
+
+Add the `Aaron.Akka.Durable.TestKit` package to the application's test project. Keep the approval file and workflow histories with the test sources.
+
+## Approve stored names and signatures
+
+Reuse the application's Akka registration method. Pass the configured builder to TestKit. The check reads compiled method bodies and attributes. It invokes no decisions, workflows, service methods or continuations.
+
+```csharp
+[Fact]
+public void Stored_work_is_compatible() =>
+    DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt",
+        requireExplicitNames: true);
+```
+
+Here `ConfigureBillingAkka()` returns the builder after it registers the entities and workflows. It needs no running host. The check follows compiled call sites from the entity deciders and workflow `Run` methods. It includes annotated methods in their assemblies. Pass extra assemblies to include annotated methods kept in a separate project.
+
+The first run writes `billing.approved.txt.received`. Review it, copy it over `billing.approved.txt`, and commit the approved file. A later change writes a new received file when the text differs. TestKit compares plain text and prints the breaking removals and additions. It uses no external snapshot package.
+
+New entries pass the check. Review and approve them so the check protects them on later builds. Removing a stored name, renaming a CLR-derived name or changing a signature fails the check. A pinned method can move when it keeps the same name and signature. Adding a pin to a method that stored its CLR name changes its identity.
+
+After the first approval, give CI the approved file from the target branch or last release. Save that file at a separate path. For example, export the file with `git show "$BASE_SHA:tests/Baselines/billing.approved.txt"` before running the tests. Pass that path to `Verify`.
+
+```csharp
+DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt",
+    previousApprovedPath: previousApprovalPath, requireExplicitNames: true);
+```
+
+This check catches a deleted line even when the method and its approved entry disappear in the same change. The one-file check compares only the current code and the file you pass it.
+
+For a deliberate break, replace the old row with a retirement. Copy the stored name and signature from the old row. After `#`, explain why the break is safe.
+
+```text
+retired: "billing.read.v1" System.Int32@System.Private.CoreLib() # All requests using this operation have settled.
+```
+
+Keep the quotes around names that contain spaces. An empty reason fails the check. Keep retirement rows in the approval file. The received file carries them forward and keeps any old row that still needs a decision. Use a new stored name when you change the signature of a retired name. Follow the upgrade rules before retiring an entry. See [Entity versioning](entity-versioning.md) and [Workflow versioning](workflow-versioning.md).
+
+A call made from a runtime-built expression can be too dynamic to resolve. The file shows an `unresolved:` line with its call site. Set `requireExplicitNames: true` to fail for each unresolved site and each CLR-derived name. Pass a stable name to `Define` for a workflow with a CLR-derived name. Use a direct call expression or a named static continuation at that site. Add `[Durable("name")]` to pin the method.
+
+## Replay a recorded workflow path
+
+First, run the path in a hosted test. Save it after the step or outcome that you want to keep. Use test data because the file contains the input and recorded answers.
+
+```csharp
+await run.Start(input, ct);
+await run.WaitForOutcome(ct);
+await WorkflowHistory.RecordAsync("Histories/paid.json", run, ct);
+```
+
+Commit the file once. Replay it against the current workflow with a short test. The replay returns stored answers without running service operations. Pass a workflow instance with test dependencies.
+
+```csharp
+[Theory]
+[InlineData("Histories/paid.json")]
+[InlineData("Histories/cancelled.json")]
+public void Old_invoice_paths_replay(string path) =>
+    WorkflowHistory.Replay(path, new CollectInvoice(new InvoiceServiceStub()));
+```
+
+Keep a file for each main path, including a run with work pending if that path matters to an upgrade. Replay starts at the beginning of `Run`. A key mismatch reports the step, the recorded key and the current key. The file uses JSON for payloads. Pass the same `payloadFormat` to recording and replay if a payload needs a JSON converter. Only replay files from trusted tests.
+
+Replay uses the same step comparison as the host. The saved expression text helps explain mismatches. A change to a call argument can keep the same key, so give the new path a new workflow type name when the argument changes what the workflow does.
+
+Use `JournalFixture` when the change also needs a test of journal serializers or read event adapters.

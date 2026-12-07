@@ -53,7 +53,7 @@ return orders
         (OrderMessage m) => (new WorkflowId(m.Order), new PlaceOrder(m.Order, m.Total)),
         parallelism: 8,
         timeout: TimeSpan.FromSeconds(5)))
-    // A stored start is a value: Started, AlreadyRunning or AlreadyFinished.
+    // A stored start returns Started, AlreadyRunning, AlreadyParked or AlreadyFinished.
     // Only a timeout or an exception means we do not know.
     .DivertTo(park, r => r.Answer is TimedOut or Failed)
     .Select(r => r.Input)
@@ -183,7 +183,7 @@ A slow reader gets the newest state it has not read. It can skip states, but it 
 
 `TimedOut` means unknown. It does not mean failed. The entity or the workflow may still have handled the element. The stage stopped waiting for the answer, and nothing more.
 
-- **`Start` is safe to repeat** when the id is computed from the element. Send the element through again. If the first start was stored, the answer is `AlreadyRunning` or `AlreadyFinished`. If it was not, the workflow starts now.
+- **`Start` is safe to repeat** when the id is computed from the element. Send the element through again. If the first start was stored, the answer is `AlreadyRunning`, `AlreadyParked` or `AlreadyFinished`. If it was not, the workflow starts now.
 - **A command sent with `Ask` must be safe to repeat** if you send it again. Look at the entity's state first if it is not.
 - **`Notify` is safe to repeat with the same signal ID.** The run can recognize a repeat while retaining the original signal in its history.
 - **`Until` can be repeated.** It only reads.

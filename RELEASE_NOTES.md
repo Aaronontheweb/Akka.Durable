@@ -1,3 +1,20 @@
+#### 0.2.0-alpha.7 December 7th 2026 ####
+
+**Breaking changes from 0.2.0-alpha.6**
+
+* **Stored name attributes.** Replace `[DurableOperation]` and `[DurableContinuation]` with `[Durable("name")]`. Keep each name and signature so stored entity work still resolves. The attribute is optional. Methods without it keep their CLR names. Duplicate pins fail at host start, including on hosts that register only workflows.
+* **Parked run results.** Add `AlreadyParked` to exhaustive switches on `StartResult<TOutcome>`. `Start` returns this case for an existing parked run. `Signal` returns `WorkflowSignalStatus.Parked` after saving the signal. It keeps one inbox entry per signal ID. The run can consume the signal after release.
+* **Pinned workflow call keys.** A pinned call uses the stored name and signature as its identity. Alpha.6 keys also carried the CLR service. Most of those keys replay as written. If an old pin starts with its service's full CLR name followed by a dot, finish those runs before upgrading or use a read event adapter to clear the CLR service from the stored key. See [Workflow versioning](docs/workflow-versioning.md).
+
+**Entity hosting and upgrade checks**
+
+* **SQL journals.** Entities and workflows hold commands during async reminder operations without sending empty journal writes. Repeated empty writes could open the SQL journal's shared circuit breaker. TestKit guards against empty batches.
+* **Entity recovery.** A failed recovery logs an error and retries with exponential backoff from one second up to 30 seconds. Local and sharded hosting keep the same backoff when commands and reminders arrive. The error names unresolved stored work and points to ways to repair it.
+* **Entity metrics.** The `Akka.Durable` meter reports entities waiting to retry recovery, recovery failures, work give-ups and failed attempts. See [Observing what entities do](docs/observing-what-entities-do.md).
+* **Recovery health check.** Register `AddDurableEntityRecoveryHealthCheck()` to report entities on the node that are waiting to retry recovery. The check includes each entity's type, id and error. Use it to gate a deploy after reminders have had time to activate pending work. See [Observing what entities do](docs/observing-what-entities-do.md).
+* **Surface approvals.** `DurableSurface` reads compiled C# and F# call sites and checks stored names and signatures. It can require explicit names. Give it the previous approved file in CI to catch deleted entries. Deliberate breaks keep a retirement row with a reason. A retired name is reserved against signature changes. See [Check for stored work breaks](docs/version-break-checks.md).
+* **Workflow history checks.** `WorkflowHistory` records a run in a hosted test and replays its history without a host. Replay ignores local variable renames and formatting changes. The journal keeps expression text for diagnostics. Give a changed path a new workflow type name while old runs are still active.
+
 #### 0.2.0-alpha.6 December 6th 2026 ####
 
 * **Wait again on a call.** A signal or deadline leaves the call running. Wait again on the same handle to get its answer. The answer keeps the call's step and each signal or deadline that wins gets its own step. C# and F# support the same waits.
