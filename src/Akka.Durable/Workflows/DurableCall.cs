@@ -1,29 +1,15 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
-using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
 
 namespace Akka.Durable;
 
-/// <summary>Pins the name used to identify a service operation or continuation in stored work.</summary>
+/// <summary>Pins the name used to identify a service operation in a durable-await workflow.</summary>
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class DurableAttribute(string name) : Attribute
 {
     public string Name { get; } = name;
-}
-
-/// <summary>Identifies one delivery of recorded work.</summary>
-public readonly record struct WorkDelivery(string Id, int Attempt);
-
-/// <summary>Placeholders that can be passed as arguments in a durable service call.</summary>
-public static class Durable
-{
-    public static CancellationToken Token =>
-        throw new InvalidOperationException("Use Durable.Token as a direct argument to the service call.");
-
-    public static WorkDelivery Delivery =>
-        throw new InvalidOperationException("Use Durable.Delivery as a direct argument to the service call.");
 }
 
 internal enum CallArgumentKind
@@ -49,20 +35,6 @@ internal sealed class ServiceCall(
     public string Operation { get; } = operation;
     public ImmutableArray<CallArgument> Arguments { get; } = arguments;
 
-    public static ServiceCall Capture(
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type service,
-        LambdaExpression expression)
-    {
-        ArgumentNullException.ThrowIfNull(expression);
-        Expression body = expression.Body;
-        if (body is UnaryExpression { NodeType: ExpressionType.Convert } conversion)
-            body = conversion.Operand;
-        if (body is not MethodCallExpression call || call.Object != expression.Parameters[0])
-            throw new ArgumentException("Use a direct call to a public, non-generic service method in Work.Call.", nameof(expression));
-
-        return Capture(service, call);
-    }
-
     public static ServiceCall CaptureWorkflow(LambdaExpression expression)
     {
         ArgumentNullException.ThrowIfNull(expression);
@@ -76,7 +48,7 @@ internal sealed class ServiceCall(
         var operation = Operations.GetOrAdd((service, call.Method), static key =>
         {
             if (!key.Method.IsPublic || key.Method.IsGenericMethod || key.Method.GetParameters().Any(p => p.ParameterType.IsByRef))
-                throw new ArgumentException("Use a direct call to a public, non-generic service method in Work.Call.", "expression");
+                throw new ArgumentException("Use a direct call to a public, non-generic service method in a workflow call.", "expression");
             return WorkNames.Operation(key.Service, key.Method);
         });
 
@@ -129,7 +101,7 @@ internal sealed class ServiceCall(
             }
             if (member.Member is PropertyInfo property && property.GetMethod is { } getter)
             {
-                value = WorkRuntime.Invoke(getter, owner, []);
+                value = WorkflowCallRuntime.Invoke(getter, owner, []);
                 return true;
             }
         }
@@ -145,24 +117,10 @@ internal static class WorkNames
         Validate(method.GetCustomAttribute<DurableAttribute>()?.Name
             ?? $"{service.FullName}.{method.Name}", method);
 
-    public static string Continuation(MethodInfo method) =>
-        Validate(method.GetCustomAttribute<DurableAttribute>()?.Name
-            ?? $"{method.DeclaringType?.FullName}.{method.Name}", method);
-
     public static string Validate(string name, MethodInfo method)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException($"Supply a non-empty durable name for {method.DeclaringType?.FullName}.{method.Name}.");
         return name;
-    }
-
-    public static void RequireNamedStatic(Delegate? continuation, string parameter)
-    {
-        if (continuation is null)
-            return;
-        var method = continuation.Method;
-        if (!method.IsStatic || method.IsGenericMethod || method.Name.Contains('<') || method.DeclaringType is null ||
-            !continuation.HasSingleTarget)
-            throw new ArgumentException($"Use a named static method for {parameter}: {method.Name} cannot be stored.", parameter);
     }
 }

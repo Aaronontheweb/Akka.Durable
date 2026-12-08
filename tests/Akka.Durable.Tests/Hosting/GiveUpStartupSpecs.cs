@@ -69,6 +69,17 @@ internal static class StartupProbe
 
 public sealed class GiveUpStartupSpecs
 {
+    [Fact]
+    public async Task A_bounded_effect_without_a_give_up_mapping_fails_at_host_start()
+    {
+        var definition = Counter.Definition.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token), retry: Retry.Once);
+        var error = await StartupProbe.Start(services => services.AddSingleton<Gate>(),
+            builder => StartupProbe.HostCounter(builder, definition));
+
+        Assert.Contains(StartupProbe.Messages(error), message =>
+            message.Contains("Effect<Noop> has a bounded policy") && message.Contains("Add gaveUp:"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

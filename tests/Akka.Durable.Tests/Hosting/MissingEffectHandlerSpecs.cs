@@ -66,7 +66,7 @@ public abstract class EntityMissingHandlerLogSpecs(ITestOutputHelper output) : C
 
         // One entry for each occurrence names the effect type, the interface to register and the entity.
         await AwaitAssertAsync(() => Assert.True(log.Count(e => e is Error
-            && LogCollector.Text(e) is var text && text.Contains("IUnregisteredService") && text.Contains("counter")
+            && LogCollector.Text(e) is var text && text.Contains(nameof(Unregistered)) && text.Contains("Add .Effect") && text.Contains("counter")
             && text.Contains("m1")) >= 2), cancellationToken: TestCancellation);
 
         Assert.DoesNotContain(log, e => LogCollector.Text(e).Contains(Secret));

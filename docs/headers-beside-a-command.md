@@ -48,7 +48,7 @@ If no propagator is registered, or none adds anything, the command is sent exact
 
 **Carried.** When there are headers, the command travels in one library message beside them, inside the same envelope. The entity unwraps it and decides on the command as usual. The sender is unchanged, so `Ask` replies work as before. Every node on this version understands it, whether or not it has a propagator.
 
-**Passed on.** Typed `Ask`, `Start` and `Signal` carry the headers of the issuing decision to the target. The continuation of any work request inherits those headers. Work issued by that continuation carries the same headers.
+**Passed on.** Typed `Ask`, `Start` and `Signal` carry the headers of the issuing decision to the target. An outcome decision inherits those headers. Work it issues carries the same headers.
 
 **Stored.** A work request keeps its headers in the same journal write as the decision's events. A snapshot keeps them with the pending work.
 

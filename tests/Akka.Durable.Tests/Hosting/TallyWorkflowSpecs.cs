@@ -91,7 +91,7 @@ public sealed class TallyWorkflowSpecs(ITestOutputHelper output) : DurableEntity
         DeciderScenario.For(Tally.Definition)
             .When(request)
             .ThenPersisted(new TallyStarted(request))
-            .Ask(Counter.Definition.At(new EntityId("c9")), new Increment(2));
+            .Issue(new IncrementCounter("c9", 2));
 
         DeciderScenario.For(Tally.Definition)
             .Given(new TallyStarted(request))

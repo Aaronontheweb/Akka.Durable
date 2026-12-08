@@ -32,12 +32,7 @@ public abstract class OutboxHostingSpec(ITestOutputHelper output) : CounterHosti
     protected virtual EntityOptions Options => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(500) };
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
-        ProbeEntity.Definition(World, Options) with
-        {
-            Decide = (state, command, ctx) => command is IncrementViaService request && state.Pending is null
-                ? ctx.Persist(new ServiceIncrementStarted(request)).Then(Counter.Compute(request, ComputePolicy))
-                : ProbeEntity.Definition(World, Options).Decide(state, command, ctx),
-        };
+        ProbeEntity.Definition(World, Options, ComputePolicy);
 
     protected override IReminderStorage CreateReminderStorage(ActorSystem system) => Reminders;
 
@@ -46,7 +41,7 @@ public abstract class OutboxHostingSpec(ITestOutputHelper output) : CounterHosti
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
         base.ConfigureTestServices(context, services);
-        World.ProbePolicy = probe => probe.Name == "short" ? Retry.Once : ProbePolicy ?? Retry.Once;
+        World.ProbePolicy = ProbePolicy ?? Retry.Once;
         World.NotePolicy = NotePolicy ?? Retry.Once;
         services.AddProbe(World);
     }

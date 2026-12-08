@@ -2,16 +2,17 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-An entity can record the start of a workflow with its own events. Use an ID that comes from the decision. A retry reaches the same run. The host checks that the target and its dependencies are available before it accepts the decision.
+An entity can record a start with its own events. Give the workflow an explicit name in `Define` and choose a run ID from the decision. A retry reaches the same run. The host checks the target and its dependencies before accepting the decision.
+
+Use `CollectInvoice.Definition.Start(runId, input)` when the start acknowledgement is enough. To use the workflow's outcome, issue an effect and register its start on the entity definition.
 
 ```csharp
-using InvoiceWork = Akka.Durable.Work<InvoiceState, InvoiceCommand, InvoiceEvent>;
-
-ctx.Persist(new CollectionRequested(attempt))
-    .Then(InvoiceWork.Start(CollectInvoice.Definition, runId, input, then: CollectionEnded));
+.Effect((StartCollection effect) =>
+        CollectInvoice.Definition.StartWithOutcome(new WorkflowId(effect.RunId), effect.Input),
+    answer: (effect, outcome, _) => new CollectionEnded(effect.RunId, outcome))
 ```
 
-`CollectionEnded` is a named static continuation. It takes the current invoice state, the typed `CollectionOutcome` and the decision context. The start stays pending until the workflow has an outcome. Use `CollectInvoice.Definition.Start(runId, input)` when the acknowledgement of the start is enough.
+The effect stays pending until the workflow has an outcome. Handle `CollectionEnded` in `Decide`.
 
 ## Send a signal
 
@@ -26,11 +27,13 @@ The default, `Retry`, keeps the signal pending when the target has yet to start.
 
 ## Order two requests
 
-To send a stop signal and then ask the intent to stop, record the ask in the signal's named continuation.
+To send a stop signal and then ask an entity to stop, map the delivery status to a command.
 
 ```csharp
-ctx.Then(InvoiceWork.Signal(CollectInvoice.Definition.Of(runId), stop,
-    then: StopIntentAfterSignal, whenNotStarted: SignalWhenNotStarted.Acknowledge));
+.Effect((EffectContext target, StopCollection effect) =>
+        target.Signal(CollectInvoice.Definition.Of(new WorkflowId(effect.RunId)),
+            effect.Signal, SignalWhenNotStarted.Acknowledge),
+    answer: (_, status, _) => new StopDelivered(status))
 ```
 
-`stop` has the type `CollectionSignal`. `StopIntentAfterSignal` receives a `WorkflowSignalStatus`. An acceptance means the signal is durably in the inbox. A `Parked` result also confirms the signal is stored. The run can consume it at a wait after it resumes. A closed workflow also settles a signal. If you need to act on the result of the whole workflow, use the outcome continuation from `Start`.
+An accepted or parked status confirms the signal is in the inbox. Issue the next ask when `Decide` handles `StopDelivered`.

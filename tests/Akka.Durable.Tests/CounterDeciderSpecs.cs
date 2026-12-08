@@ -76,7 +76,7 @@ public class CounterDeciderSpecs
         Scenario()
             .When(request)
             .ThenPersisted(new ServiceIncrementStarted(request))
-            .Call<IComputeService>(service => service.Compute(request, Durable.Delivery, Durable.Token))
+            .Issue(new Compute(request))
             .ThenState(s => Assert.Equal(request, s.Pending));
     }
 

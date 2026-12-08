@@ -115,7 +115,7 @@ public sealed class OutboxStartupSpecs
     public async Task Missing_reminders_refuses_the_first_call_before_writing(bool withPolicy)
     {
         var ct = TestContext.Current.CancellationToken;
-        var world = new ProbeWorld { ProbePolicy = _ => withPolicy ? Retry.Every(TimeSpan.FromSeconds(1), 3) : Retry.Once };
+        var world = new ProbeWorld { ProbePolicy = withPolicy ? Retry.Every(TimeSpan.FromSeconds(1), 3) : Retry.Once };
         using var host = new HostBuilder().ConfigureServices(services =>
         {
             services.AddDurableEntities().AddProbe(world);

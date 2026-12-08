@@ -55,7 +55,7 @@ Keep small decision tables in a switch on `(state, command)`. For a larger table
 
 ## Attach work
 
-Use `Then` to attach recorded work. Its named continuation handles the reply on the current state. Use `Schedule` to store a timer in Akka.Reminders. Its command returns to `Decide` and can arrive more than once. See [Work and continuations](work-and-continuations.md) and the [invoice tutorial](invoice-tutorial.md).
+Use `Then` to attach recorded work. Its outcome can return to `Decide` as a command. Use `Schedule` to store a timer in Akka.Reminders. Its command returns to `Decide` and can arrive more than once. See [Work and outcomes](work-and-continuations.md) and the [invoice tutorial](invoice-tutorial.md).
 
 ---
 

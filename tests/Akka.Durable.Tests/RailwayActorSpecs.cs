@@ -223,8 +223,8 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
     {
         var definition = Railway.Definition with
         {
-            Decide = (state, command, ctx) => command is Adjust request
-                ? ctx.None().Then(Railway.Calculate(request, OnCalculatedAndStop))
+            Decide = (state, command, ctx) => command is CalculationAnswered answer
+                ? OnCalculatedAndStop(state, Railway.ToCalculation(answer), answer.Request, ctx)
                 : Railway.Decide(state, command, ctx),
         };
         var probe = CreateTestProbe();

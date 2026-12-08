@@ -13,8 +13,6 @@ using Xunit;
 // Its own namespace: two small entity types, orders and shipments, each with its own protocol and serializer.
 namespace Akka.Durable.Tests.Hosting.Ownership;
 
-using OrderWork = Work<OrderState, OrderCommand, OrderEvent>;
-using ShipmentWork = Work<ShipmentState, ShipmentCommand, ShipmentEvent>;
 using OrderContext = DecisionContext<OrderState, OrderCommand, OrderEvent>;
 using ShipmentContext = DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent>;
 
@@ -266,26 +264,28 @@ public sealed class PlainDispatchNoticeService(HandlerCalls calls)
 
 public static class Orders
 {
-    public static readonly EntityDefinition<OrderState, OrderCommand, OrderEvent> Definition = new(
+    public static readonly EntityDefinition<OrderState, OrderCommand, OrderEvent> Definition = new EntityDefinition<OrderState, OrderCommand, OrderEvent>(
         new EntityTypeName("orders"),
         _ => new OrderState(false, 0, 0),
         Decide,
-        Evolve);
+        Evolve)
+        .Effect((IStockService service, StockReservation e) => service.Send(e, Durable.Token),
+            answer: (_, _, _) => new StockReserved())
+        .Effect((BuyerNoticeService service, BuyerNotice e) => service.Send(e, Durable.Token));
+
+    public static EntityDefinition<OrderState, OrderCommand, OrderEvent> WithPlainNotice =>
+        Definition.Effect((PlainBuyerNoticeService service, PlainBuyerNotice e) => service.Send(e, Durable.Token));
 
     private static Decision<OrderCommand, OrderEvent> Decide(OrderState state, OrderCommand command, OrderContext ctx) =>
         command switch
         {
             OpenOrder c => ctx.Persist(new OrderOpened()).Reply(c, new OrderAck()),
-            ReserveStock => ctx.Persist(new StockRequested()).Then(OrderWork.Call((IStockService service) => service.Send(new StockReservation(ctx.EntityId.Value), Durable.Token), then: Reserved)),
+            ReserveStock => ctx.Persist(new StockRequested()).Then(Work.Issue(new StockReservation(ctx.EntityId.Value))),
             StockReserved => ctx.Persist(new StockConfirmed()),
-            NotifyBuyer => ctx.Persist(new BuyerNotified()).Then(OrderWork.Call((BuyerNoticeService service) => service.Send(new BuyerNotice(ctx.EntityId.Value), Durable.Token))),
-            NotifyBuyerPlainly => ctx.Persist(new BuyerNotified()).Then(OrderWork.Call((PlainBuyerNoticeService service) => service.Send(new PlainBuyerNotice(ctx.EntityId.Value), Durable.Token))),
+            NotifyBuyer => ctx.Persist(new BuyerNotified()).Then(Work.Issue(new BuyerNotice(ctx.EntityId.Value))),
+            NotifyBuyerPlainly => ctx.Persist(new BuyerNotified()).Then(Work.Issue<object>(new PlainBuyerNotice(ctx.EntityId.Value))),
             OrderEffectGaveUp => ctx.Ignore(),
         };
-
-    private static Decision<OrderCommand, OrderEvent> Reserved(OrderState state,
-        OrderCommand reply, DecisionContext<OrderState, OrderCommand, OrderEvent> context) =>
-        context.Persist(new StockConfirmed());
 
     private static OrderState Evolve(OrderState state, OrderEvent @event) =>
         @event switch
@@ -299,29 +299,35 @@ public static class Orders
 
 public static class Shipments
 {
-    public static readonly EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent> Definition = new(
+    public static readonly EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent> Definition = new EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent>(
         new EntityTypeName("shipments"),
         _ => new ShipmentState(false, 0, 0),
         Decide,
-        Evolve);
+        Evolve)
+        .Effect((CarrierBookingService service, CarrierBooking e) => service.Send(e, Durable.Token),
+            answer: (_, _, _) => new CarrierBooked())
+        .Effect((DispatchNoticeService service, DispatchNotice e) => service.Send(e, Durable.Token));
+
+    public static EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent> WithPlainBooking =>
+        Definition.Effect((PlainCarrierBookingService service, PlainCarrierBooking e) => service.Send(e, Durable.Token),
+            answer: (_, _, _) => new CarrierBooked());
+
+    public static EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent> WithPlainDispatch =>
+        Definition.Effect((PlainDispatchNoticeService service, PlainDispatchNotice e) => service.Send(e, Durable.Token));
 
     private static Decision<ShipmentCommand, ShipmentEvent> Decide(
         ShipmentState state, ShipmentCommand command, ShipmentContext ctx) =>
         command switch
         {
             CreateShipment c => ctx.Persist(new ShipmentCreated()).Reply(c, new ShipmentAck()),
-            BookCarrier => ctx.Persist(new CarrierRequested()).Then(ShipmentWork.Call((CarrierBookingService service) => service.Send(new CarrierBooking(ctx.EntityId.Value), Durable.Token), then: Booked)),
-            BookCarrierPlainly => ctx.Persist(new CarrierRequested()).Then(ShipmentWork.Call((PlainCarrierBookingService service) => service.Send(new PlainCarrierBooking(ctx.EntityId.Value), Durable.Token), then: Booked)),
+            BookCarrier => ctx.Persist(new CarrierRequested()).Then(Work.Issue(new CarrierBooking(ctx.EntityId.Value))),
+            BookCarrierPlainly => ctx.Persist(new CarrierRequested()).Then(Work.Issue<object>(new PlainCarrierBooking(ctx.EntityId.Value))),
             CarrierBooked => ctx.Persist(new CarrierConfirmed()),
-            AnnounceDispatch => ctx.Persist(new DispatchAnnounced()).Then(ShipmentWork.Call((DispatchNoticeService service) => service.Send(new DispatchNotice(ctx.EntityId.Value), Durable.Token))),
+            AnnounceDispatch => ctx.Persist(new DispatchAnnounced()).Then(Work.Issue(new DispatchNotice(ctx.EntityId.Value))),
             AnnounceDispatchPlainly =>
-                ctx.Persist(new DispatchAnnounced()).Then(ShipmentWork.Call((PlainDispatchNoticeService service) => service.Send(new PlainDispatchNotice(ctx.EntityId.Value), Durable.Token))),
+                ctx.Persist(new DispatchAnnounced()).Then(Work.Issue<object>(new PlainDispatchNotice(ctx.EntityId.Value))),
             ShipmentEffectGaveUp => ctx.Ignore(),
         };
-
-    private static Decision<ShipmentCommand, ShipmentEvent> Booked(ShipmentState state,
-        ShipmentCommand reply, DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent> context) =>
-        context.Persist(new CarrierConfirmed());
 
     private static ShipmentState Evolve(ShipmentState state, ShipmentEvent @event) =>
         @event switch
@@ -560,7 +566,7 @@ public sealed class EffectRouteOwnershipSpecs
     {
         var refusal = await RefusedBeforeAnyWrite(
             services => services.AddScoped<PlainCarrierBookingService>(),
-            builder => HostShipments(builder),
+            builder => builder.WithCustomSerializer(ShipmentSerializer.CreateSerializerDetails).WithDurableEntity(Shipments.WithPlainBooking),
             nameof(PlainCarrierBooking),
             first: async host =>
             {
@@ -570,7 +576,7 @@ public sealed class EffectRouteOwnershipSpecs
             issue: host => ShipmentRef(host, "s-4").Tell(new BookCarrierPlainly()),
             sequenceNr: async host => (await ShipmentRef(host, "s-4").GetStateAsync(AskCancellation())).SequenceNr);
 
-        Assert.False(refusal.AtStart);
+        Assert.True(refusal.AtStart);
         Assert.Contains("shipments", refusal.Text);
         Assert.Contains(nameof(PlainCarrierBooking), refusal.Text);
     }
@@ -582,7 +588,7 @@ public sealed class EffectRouteOwnershipSpecs
             services => services
                 .AddScoped<CarrierBookingService>()
                 .AddScoped<PlainDispatchNoticeService>(),
-            builder => HostShipments(builder),
+            builder => builder.WithCustomSerializer(ShipmentSerializer.CreateSerializerDetails).WithDurableEntity(Shipments.WithPlainDispatch),
             nameof(PlainDispatchNotice),
             first: async host =>
             {
@@ -609,7 +615,7 @@ public sealed class EffectRouteOwnershipSpecs
                     .AddScoped<IStockService, StockReservationService>()
                     .AddScoped<PlainBuyerNoticeService>();
             },
-            builder => HostOrders(builder),
+            builder => builder.WithCustomSerializer(OrderSerializer.CreateSerializerDetails).WithDurableEntity(Orders.WithPlainNotice),
             nameof(PlainBuyerNotice),
             first: async host =>
             {

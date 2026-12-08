@@ -58,7 +58,7 @@ public sealed class TypedContractSpecs
                 .Then(Counter.Definition.At(new EntityId("b")).Ask(new Increment(1)))
                 .Schedule("tick", TimeSpan.FromSeconds(1), new Increment(1));
             Handled<CounterCommand, CounterEvent> ran = ctx.None()
-                .Then(Work<CounterState, CounterCommand, CounterEvent>.Call((Gate gate) => gate.WaitAsync(Durable.Token)))
+                .Then(Work.Issue(new WaitForGate()))
                 .Reply(new GetCount(), new CountIs(0))
                 .Stop();
             Decision<CounterCommand, CounterEvent> explicitConversion = ctx.None().ToDecision();

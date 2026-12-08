@@ -2,19 +2,29 @@ using Akka.Actor;
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Hosting;
+using Akka.Serialization.V2;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
 using CounterContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 using CounterDecision = Akka.Durable.Decision<Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
-using CounterWork = Akka.Durable.Work<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 
 namespace Akka.Durable.Tests.Hosting;
+
+[AkkaSerializable(Manifest = "counter-publish-mail-v1", AllowEmpty = true)]
+public sealed record PublishMail : ICounterProtocol;
+
+[AkkaSerializable(Manifest = "counter-give-up-mail-failed-v1")]
+public sealed record GiveUpMailFailed([property: AkkaField(0)] string? Recipient) : ICounterProtocol;
 
 public sealed class GiveUpCommandWithEffectSpecs(ITestOutputHelper output) : CounterHostingSpec(output)
 {
     private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> WithMail =
-        Counter.Definition with { Decide = Decide };
+        (Counter.Definition with { Decide = Decide })
+        .Effect((Mail mail, PublishMail _) => mail.Publish(),
+            gaveUp: (_, _) => new GiveUpMailFailed(null), retry: Retry.Once)
+        .Effect((Mail mail, NoHandler e) => mail.Send(e.Note),
+            gaveUp: (e, _) => new GiveUpMailFailed(e.Note), retry: Retry.Once);
 
     protected override ShardedHosting? Sharding => null;
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => WithMail;
@@ -25,22 +35,16 @@ public sealed class GiveUpCommandWithEffectSpecs(ITestOutputHelper output) : Cou
         services.AddScoped<Mail>();
     }
 
-    private static CounterDecision Decide(CounterState state, CounterCommand command, CounterContext ctx)
-    {
-        if (command is not NoHandler request)
-            return Counter.Decide(state, command, ctx);
-        return ctx.None().Then(Build(request));
-    }
-
-    private static CounterWork Build(NoHandler request) => request.Note == "publish"
-        ? CounterWork.Call((Mail mail) => mail.Publish(), Retry.Once, gaveUp: IgnorePublicationFailure)
-        : CounterWork.Call((Mail mail) => mail.Send(request.Note), Retry.Once, with: request.Note, gaveUp: PostponeReminder);
-
-    private static CounterDecision PostponeReminder(CounterState state, string recipient, CounterContext ctx) =>
-        ctx.Persist(new GaveUpNoted($"postponed:{recipient}", EndsServiceIncrement: false));
-
-    private static CounterDecision IgnorePublicationFailure(CounterState state, CounterContext ctx) =>
-        ctx.Ignore();
+    private static CounterDecision Decide(CounterState state, CounterCommand command, CounterContext ctx) =>
+        command switch
+        {
+            NoHandler { Note: "publish" } => ctx.Then(Work.Issue(new PublishMail())),
+            NoHandler request => ctx.Then(Work.Issue(request)),
+            GiveUpMailFailed { Recipient: { } recipient } =>
+                ctx.Persist(new GaveUpNoted($"postponed:{recipient}", EndsServiceIncrement: false)),
+            GiveUpMailFailed => ctx.Ignore(),
+            _ => Counter.Decide(state, command, ctx),
+        };
 
     public sealed class Mail
     {

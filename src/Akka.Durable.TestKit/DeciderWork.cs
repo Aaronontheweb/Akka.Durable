@@ -1,6 +1,4 @@
 using System.Collections.Immutable;
-using System.Diagnostics.CodeAnalysis;
-using System.Linq.Expressions;
 using Xunit;
 
 namespace Akka.Durable.TestKit;
@@ -23,11 +21,17 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
         WorkItem work, bool isAnswer, object? answer, WorkGiveUpReason reason)
     {
         ArgumentNullException.ThrowIfNull(work);
-        var options = work.Inspect().Options;
-        if ((isAnswer ? options.Then : options.GaveUp) is null)
-            throw new Xunit.Sdk.XunitException($"The work has no {(isAnswer ? "answer" : "give-up")} continuation.");
+        if (work.Inspect() is not StoredEffect issued)
+            throw new Xunit.Sdk.XunitException("Only registered effects map their outcomes to commands.");
+        var effect = definition.EffectFor(issued.Effect.GetType());
         var (state, context) = Recover();
-        var decision = isAnswer ? work.Answer(state, context, answer) : work.GiveUp(state, context, reason);
+        var delivery = new WorkDelivery("test/1", 1);
+        var command = isAnswer
+            ? (effect.Answer ?? throw new Xunit.Sdk.XunitException("The effect has no answer mapping."))
+                .Map(issued.Effect, (answer, new WorkAnswer(context.UtcNow, delivery)))
+            : (effect.GaveUp ?? throw new Xunit.Sdk.XunitException("The effect has no give-up mapping."))
+                .Map(issued.Effect, new WorkGaveUp(reason, context.UtcNow, delivery));
+        var decision = definition.Decide(state, command, context with { Work = delivery });
         return new DeciderOutcome<TState, TCommand, TEvent>(definition, state, decision);
     }
 }
@@ -39,14 +43,10 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
 
     public bool RetryRequested => Handled.RetryRequested;
 
-    /// <summary>Asserts that the decision calls the service with these arguments.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> Call<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] TService>(
-        Expression<Func<TService, Task>> call)
+    /// <summary>Asserts that the decision issues this effect record.</summary>
+    public DeciderOutcome<TState, TCommand, TEvent> Issue<TEffect>(TEffect effect) where TEffect : notnull
     {
-        var expected = (StoredCall)Work<TState, TCommand, TEvent>.Call(call).Inspect();
-        Assert.Contains(Work, item => item.Inspect() is StoredCall actual &&
-            actual.Method == expected.Method && actual.Arguments.SequenceEqual(expected.Arguments));
+        Assert.Contains(Work, item => item.Inspect() is StoredEffect actual && Equals(actual.Effect, effect));
         return this;
     }
 
@@ -57,7 +57,7 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
         var expected = (StoredAsk)target.Ask(command).Inspect();
         Assert.Contains(Work, item => item.Inspect() is StoredAsk actual &&
             actual.EntityType == expected.EntityType && actual.EntityId == expected.EntityId &&
-            actual.ReplyType == expected.ReplyType && Equals(actual.Command, expected.Command));
+            Equals(actual.Command, expected.Command));
         return this;
     }
 

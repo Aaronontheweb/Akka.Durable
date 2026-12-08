@@ -35,7 +35,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
 
     protected override void ConfigureServices(HostBuilderContext context, IServiceCollection services)
     {
-        _world.ProbePolicy = probe => probe.Name == "short" ? Retry.Once : ProbePolicy;
+        _world.ProbePolicy = ProbePolicy;
         _world.NotePolicy = Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200));
         services.AddProbe(_world).AddSingleton(_mail).AddScoped<MailService>();
     }
@@ -45,6 +45,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         base.ConfigureAkka(builder, provider);
         builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
             .WithCustomSerializer(ProbeSerializer.CreateSerializerDetails)
+            .WithCustomSerializer(MailEffectsSerializer.CreateSerializerDetails)
             .WithLocalReminders(reminders => reminders
             .WithStorage(_ => _reminders)
             .WithResolver(_ => _resolver));
@@ -52,8 +53,8 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
 
     private readonly SpawnedEntityResolver _resolver = new();
 
-    private StoredCall Stored(string name, RetryPolicy? policy = null) =>
-        (StoredCall)WorkRuntime.Store(ProbeEntity.CallProbe(_world, name, policy), DateTimeOffset.UnixEpoch, headers: null);
+    private static StoredEffect Stored(string name) =>
+        (StoredEffect)WorkRuntime.Store(ProbeEntity.CallProbe(name), DateTimeOffset.UnixEpoch, headers: null);
 
     #region Helpers
 
@@ -349,7 +350,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         // The process stopped after the write and before the first attempt.
         var rows = await WriteJournal("counter-never-started",
             (CounterEvent)new Incremented(1),
-            Stored("a", ProbePolicy));
+            Stored("a"));
         var entity = Spawn("never-started");
 
         await AwaitState(entity, s => s.Count == 2); // 1 from the journal, 1 from the answer
@@ -384,35 +385,31 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
 
     #endregion
 
-    #region The policy in the journal
+    #region Policy changes on recovery
 
     [Fact]
-    public async Task A_pending_effect_keeps_the_policy_it_was_issued_with_when_the_registration_has_a_shorter_one()
+    public async Task A_shorter_registration_can_exhaust_pending_work_on_recovery()
     {
-        // Issued without a limit; attempt 5 started. The registration today allows 4 attempts, which has run out.
-        var rows = await WriteJournal("counter-keeps-policy",
-            Stored("a", Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200))));
-        await WriteJournal("counter-keeps-policy", new WorkAttemptStarted(rows[0], 5, DateTimeOffset.UnixEpoch));
-        var entity = Spawn("keeps-policy");
+        var rows = await WriteJournal("counter-shorter-policy", Stored("a"));
+        await WriteJournal("counter-shorter-policy", new WorkAttemptStarted(rows[0], 5, DateTimeOffset.UnixEpoch));
+        var entity = Spawn("shorter-policy");
 
-        await AwaitState(entity, s => s.Count == 1);
-
-        Assert.Equal([6], Attempts);
-        Assert.Empty(GaveUpDecisions);
+        await AwaitState(entity, state => state.LastGaveUp == "a:gave up");
+        Assert.Empty(_world.ProbeCalls);
+        Assert.Single(GaveUpDecisions);
     }
 
     [Fact]
-    public async Task A_pending_effect_that_was_issued_without_a_policy_is_interrupted_even_if_the_registration_has_one_now()
+    public async Task A_longer_registration_can_retry_pending_work_on_recovery()
     {
-        await WriteJournal("counter-no-policy",
-            Stored("a", Retry.Once));
-        var entity = Spawn("no-policy");
+        var rows = await WriteJournal("counter-longer-policy", Stored("a"));
+        await WriteJournal("counter-longer-policy", new WorkAttemptStarted(rows[0], 5, DateTimeOffset.UnixEpoch));
+        _world.ProbePolicy = Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200));
+        var entity = Spawn("longer-policy");
 
-        var state = await StateOf(entity);
-
-        Assert.Equal("a:gave up", state.LastGaveUp);
-        await ExpectNoMsgAsync(NoMsgWindow, Ct);
-        Assert.Empty(_world.ProbeCalls);
+        await AwaitState(entity, state => state.Count == 1);
+        Assert.Equal([6], Attempts);
+        Assert.Empty(GaveUpDecisions);
     }
 
     #endregion
@@ -513,7 +510,7 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var entity = Spawn("wake-first");
         await StateOf(entity);
 
-        await WithJournalWrite(write => write.SetInterceptorAsync(new RecordWhen(p => p is StoredCall, () => order.Enqueue("journal"))), async () =>
+        await WithJournalWrite(write => write.SetInterceptorAsync(new RecordWhen(p => p is StoredEffect, () => order.Enqueue("journal"))), async () =>
         {
             Say(entity, "issue:a");
             await AwaitProbeCalls(1);

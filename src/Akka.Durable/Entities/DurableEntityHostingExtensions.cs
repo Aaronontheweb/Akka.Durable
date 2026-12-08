@@ -2,9 +2,7 @@ using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Cluster.Sharding;
 using Akka.DependencyInjection;
-using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Serialization;
 using Akka.Hosting;
 using Akka.Reminders;
@@ -52,7 +50,6 @@ public static class DurableEntityHostingExtensions
     {
         services.TryAddSingleton(typeof(IEntityRefs<>), typeof(EntityRefs<>));
         services.TryAddSingleton(typeof(IDurableEntityRefs<,,>), typeof(DurableEntityRefs<,,>));
-        services.TryAddSingleton(_ => new WorkServiceTypes(services));
         HeaderPropagation.Register(services);
         return services;
     }
@@ -77,13 +74,8 @@ public static class DurableEntityHostingExtensions
         ShardedHosting? sharding = null)
     {
         EnsureOwnCommandType(builder, definition.TypeName, typeof(TCommand));
-        var methods = ConfigureWorkMethods(builder);
-        methods.EntityMethods.Add(definition.Decide.Method);
-        methods.EntityTypes.UnionWith(new[]
-        {
-            typeof(TState), typeof(TCommand), typeof(TEvent), definition.InitialState.Method.DeclaringType!,
-            definition.Decide.Method.DeclaringType!, definition.Evolve.Method.DeclaringType!,
-        });
+        SurfaceSourcesFor(builder).Entities.Add(definition.TypeName.Value, definition.Effects.Values
+            .Select(effect => new EffectSurface(effect.EffectType, effect.Answer?.CommandType, effect.GaveUp?.CommandType)).ToArray());
 
         return builder.HostEntity<TState, TCommand, TEvent, EntityRegion<TCommand>>(definition, sharding,
             (system, registry, region) =>
@@ -93,46 +85,21 @@ public static class DurableEntityHostingExtensions
             });
     }
 
-    /// <summary>
-    /// Adds a type that contains durable pins and preserves its methods when trimming.
-    /// Use this for methods that must be found on cold recovery and are otherwise outside
-    /// the assemblies or retained methods of the entity and its registered services.
-    /// </summary>
-    public static AkkaConfigurationBuilder WithDurableMethodContainer(this AkkaConfigurationBuilder builder,
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods |
-                                    DynamicallyAccessedMemberTypes.NonPublicMethods)] Type type)
-    {
-        ArgumentNullException.ThrowIfNull(type);
-        ConfigureWorkMethods(builder).Containers.Add(type);
-        return builder;
-    }
+    internal sealed record EffectSurface(Type Effect, Type? Answer, Type? GaveUp);
 
-    internal sealed class WorkMethodSources
+    internal sealed class SurfaceSources
     {
-        public HashSet<Type> EntityTypes { get; } = [];
-        public HashSet<MethodInfo> EntityMethods { get; } = [];
+        public Dictionary<string, EffectSurface[]> Entities { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (Type Implementation, bool HasExplicitName)> Workflows { get; } = new(StringComparer.Ordinal);
         public HashSet<Type> Containers { get; } = [];
     }
 
-    private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, WorkMethodSources> WorkMethods = new();
+    private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, SurfaceSources> Sources = new();
 
-    internal static WorkMethodSources? GetWorkMethodSources(AkkaConfigurationBuilder builder) =>
-        WorkMethods.TryGetValue(builder, out var sources) ? sources : null;
+    internal static SurfaceSources? GetSurfaceSources(AkkaConfigurationBuilder builder) =>
+        Sources.TryGetValue(builder, out var sources) ? sources : null;
 
-    internal static WorkMethodSources ConfigureWorkMethods(AkkaConfigurationBuilder builder) =>
-        WorkMethods.GetValue(builder, config =>
-        {
-            var sources = new WorkMethodSources();
-            config.WithActors((system, _, resolver) =>
-            {
-                var services = resolver.GetService<IServiceProvider>();
-                WorkMethodIndex.Register(system, WorkMethodIndex.Build(
-                    sources.EntityTypes.Concat(sources.Workflows.Values.Select(workflow => workflow.Implementation)),
-                    sources.Containers, services.GetService<WorkServiceTypes>(), services.GetService<IServiceProviderIsService>()));
-            });
-            return sources;
-        });
+    internal static SurfaceSources SurfaceSourcesFor(AkkaConfigurationBuilder builder) => Sources.GetOrCreateValue(builder);
 
     /// <summary>
     /// Hosts an entity type and registers its shard region or local host in the <see cref="ActorRegistry"/>
@@ -180,6 +147,14 @@ public static class DurableEntityHostingExtensions
         builder.WithActors((system, _) =>
         {
             EnsureSerializable(system, "Durable entity", definition.TypeName, typeof(TState), typeof(TCommand), typeof(TEvent));
+            foreach (var type in EntityWorkTypes.IssuedBy(definition.Decide.Method).Distinct())
+                definition.EffectFor(type);
+            foreach (var effect in definition.Effects.Values)
+            {
+                effect.Validate(definition.TypeName, typeof(TCommand));
+                var types = new[] { effect.EffectType, effect.Answer?.CommandType, effect.GaveUp?.CommandType }.OfType<Type>().Distinct().ToArray();
+                EnsureSerializable(system, "Durable entity effect", definition.TypeName, types);
+            }
             EntityMetrics.Initialize();
         });
 

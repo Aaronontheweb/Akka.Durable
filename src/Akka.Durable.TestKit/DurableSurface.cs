@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Akka.Hosting;
+using Akka.Serialization.V2;
 
 namespace Akka.Durable.TestKit;
 
@@ -72,7 +73,7 @@ public static class DurableSurface
         {
             problems.AddRange(current.NamingProblems);
             problems.AddRange(current.Unresolved.Select(site =>
-                $"Use a direct service-call expression or named static continuation at {site}, then add [Durable(\"name\")]."));
+                $"Use a direct workflow service-call expression at {site}, then add [Durable(\"name\")]."));
         }
         if (approved is not null && problems.Count == 0)
             return;
@@ -144,39 +145,45 @@ public static class DurableSurface
 
     private static Surface Discover(AkkaConfigurationBuilder application, Assembly[] additionalAssemblies)
     {
-        var sources = DurableEntityHostingExtensions.GetWorkMethodSources(application)
+        var sources = DurableEntityHostingExtensions.GetSurfaceSources(application)
             ?? throw new ArgumentException("Configure at least one durable entity or workflow before checking its surface.", nameof(application));
-        var assemblies = sources.EntityTypes.Concat(sources.Containers)
-            .Concat(sources.Workflows.Values.Select(workflow => workflow.Implementation))
+        var assemblies = sources.Containers.Concat(sources.Workflows.Values.Select(workflow => workflow.Implementation))
             .Select(type => type.Assembly).Concat(additionalAssemblies).ToHashSet();
         var rows = new SortedSet<string>(StringComparer.Ordinal);
         var namingProblems = new SortedSet<string>(StringComparer.Ordinal);
         var unresolved = new SortedSet<string>(StringComparer.Ordinal);
 
-        void AddMethod(string kind, MethodInfo method, Type? service)
+        void AddMethod(string kind, MethodInfo method, Type service)
         {
             var explicitlyNamed = method.IsDefined(typeof(DurableAttribute), inherit: false);
-            var name = service is null ? WorkNames.Continuation(method) : WorkNames.Operation(service, method);
+            var name = WorkNames.Operation(service, method);
             if (!explicitlyNamed) namingProblems.Add($"Add [Durable(\"name\")] to {Display(method)}.");
             if (method.DeclaringType is { } owner) assemblies.Add(owner.Assembly);
             rows.Add(Row(kind, name, explicitlyNamed ? "explicit" : "CLR", Display(method),
-                WorkRuntime.Signature(method, pinned: true)));
+                WorkflowCallRuntime.Signature(method, pinned: true)));
         }
 
-        void Scan(IEnumerable<MethodBase> roots, string? workflow)
+        void Scan(MethodInfo run, string workflow)
         {
             var scanner = new DurableCallSites(assemblies,
                 (method, service) =>
                 {
-                    var kind = service is null ? "continuation" : "operation";
-                    AddMethod(kind, method, service);
-                    if (workflow is not null) AddMethod($"workflow {JsonSerializer.Serialize(workflow, Names)} {kind}", method, service);
+                    AddMethod("operation", method, service);
+                    AddMethod($"workflow {JsonSerializer.Serialize(workflow, Names)} operation", method, service);
                 },
                 site => unresolved.Add(site));
-            scanner.Scan(roots);
+            scanner.Scan([run]);
         }
 
-        Scan(sources.EntityMethods, null);
+        foreach (var (entity, effects) in sources.Entities)
+        foreach (var effect in effects)
+        {
+            var manifest = effect.Effect.GetCustomAttribute<AkkaSerializableAttribute>()?.Manifest;
+            rows.Add(Row($"entity {JsonSerializer.Serialize(entity, Names)} effect", manifest ?? effect.Effect.FullName!,
+                manifest is null ? "CLR" : "explicit", effect.Effect.FullName!,
+                $"answer={effect.Answer?.FullName ?? "-"}; gaveUp={effect.GaveUp?.FullName ?? "-"}"));
+        }
+
         foreach (var (name, (implementation, hasExplicitName)) in sources.Workflows)
         {
             if (!hasExplicitName)
@@ -188,17 +195,18 @@ public static class DurableSurface
                     method.GetBaseDefinition().DeclaringType is { IsGenericType: true } parent &&
                     parent.GetGenericTypeDefinition() == typeof(WorkflowBase<,,>));
             rows.Add(Row("workflow", name, hasExplicitName ? "explicit" : "CLR",
-                Display(run), WorkRuntime.Signature(run, pinned: true)));
-            Scan([run], name);
+                Display(run), WorkflowCallRuntime.Signature(run, pinned: true)));
+            Scan(run, name);
         }
 
-        foreach (var assembly in assemblies.ToArray())
-        foreach (var type in assembly.GetTypes())
-        foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic |
-                     BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+        if (sources.Workflows.Count > 0)
         {
-            if (method.IsDefined(typeof(DurableAttribute), inherit: false))
-                AddMethod(method.IsStatic ? "continuation" : "operation", method, method.IsStatic ? null : type);
+            foreach (var type in sources.Containers.Concat(additionalAssemblies.SelectMany(assembly => assembly.GetTypes())))
+            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            {
+                if (method.IsDefined(typeof(DurableAttribute), inherit: false))
+                    AddMethod("operation", method, type);
+            }
         }
 
         rows.UnionWith(unresolved.Select(site => "unresolved: " + site));

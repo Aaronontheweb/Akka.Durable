@@ -238,7 +238,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         {
             Validate(pending.Work, recovering: true);
 
-            var policy = pending.Work.Options.Policy;
+            var policy = PolicyOf(pending.Work);
             if (policy.Allows(pending.Attempt + 1))
                 _retryAt[pending.Sequence] = RetryWakeAt(pending.Work, NextAttemptAt(pending.StartedAt, policy, pending.Attempt));
             else
@@ -282,21 +282,20 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
 
         Command<GetPendingWork>(_ => Sender.Tell(new PendingWorkReply([.. _pending.Values
             .Select(pending => pending.Work)
-            .GroupBy(work => (work.Operation, Then: work.Options.Then?.Name, GaveUp: work.Options.GaveUp?.Name, Guard: work.Options.Guard?.Name))
-            .Select(group => new PendingWorkGroup(group.Key.Operation, group.Count(), group.Key.Then, group.Key.GaveUp, group.Key.Guard))])));
+            .GroupBy(work => work.Operation)
+            .Select(group => new PendingWorkGroup(group.Key, group.Count()))])));
 
         // Before Command<TCommand>: a command that travels with headers is unwrapped here.
         Command<Carried>(carried => HandleForeign(carried.Command, Sender, carried.Headers));
         Command<RunEntityAsk>(asked => HandleWorkflowAsk(asked, Sender, headers: null));
 
-        Command<TCommand>(command => HandleCommand(command, Sender, reminder: null, headers: null));
         Command<EffectCompleted>(HandleEffectCompleted);
         Command<RetryDue>(HandleRetryDue);
         Command<ContinueWork>(continuation =>
         {
             if (_pending.TryGetValue(continuation.Sequence, out var pending) &&
                 pending.Attempt == continuation.Attempt)
-                FinishWork(pending, pending.Work, continuation.Stage, continuation.Answer, OriginOf(pending.Sequence));
+                DecideWork(pending, pending.Work, continuation.Stage, continuation.Command, OriginOf(pending.Sequence));
         });
         Command<StopEntity>(_ => RequestStop());
 
@@ -310,6 +309,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         Command<DeleteMessagesFailure>(f =>
             _log.Warning(f.Cause, "Failed to delete events up to SeqNr {0}", f.ToSequenceNr));
 
+        Command<TCommand>(command => HandleCommand(command, Sender, reminder: null, headers: null));
+
         // Last: a message of any other type is a command only if the definition says how (Accepts).
         Command<object>(message => HandleForeign(message, Sender, headers: null));
     }
@@ -317,6 +318,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
     private void HandleCommand(TCommand command, IActorRef origin, ReminderEnvelope? reminder,
         ImmutableDictionary<string, string>? headers, string? deliveryId = null)
     {
+        if (RefuseWorkCommand(command, origin, reminder))
+            return;
+
         var decision = _definition.Decide(State, command, NewContext() with { DeliveryId = deliveryId });
 
         // A stashed timer comes back through HandleReminder when the stash is released, so it fires once: when decided.
@@ -402,6 +406,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
             return;
         }
 
+        if (RefuseWorkCommand(message, origin, reminder: null))
+            return;
+
         if (_definition.TryAccept(message, out var accepted))
         {
             HandleCommand(accepted, origin, reminder: null, headers);
@@ -416,6 +423,20 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
             "Declare the type with Accepts<{2}>, or send one of its commands.",
             EntityType.Value, _entityId.Value, type);
         Unhandled(message);
+    }
+
+    private bool RefuseWorkCommand(object? command, IActorRef origin, ReminderEnvelope? reminder)
+    {
+        if (!_definition.IsWorkCommand(command))
+            return false;
+
+        var message = $"Entity [{EntityType.Value}] accepts {Unwrap(command)?.GetType().Name} only from its work runtime.";
+        if (reminder is not null)
+            NackReminder(reminder, message);
+        else
+            origin.Tell(new Status.Failure(new InvalidOperationException(message)), Self);
+        StopIfRequested();
+        return true;
     }
 
     private void HandleWorkflowAsk(RunEntityAsk asked, IActorRef origin, ImmutableDictionary<string, string>? headers)
@@ -442,13 +463,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         }
 
         var origin = OriginOf(completed.Sequence);
-        if (completed.Failure is { } failure)
+        if (completed.Failure is WorkflowOutcomePending)
+            RetryWork(pending, pending.Work, origin, failure: null, awaitingOutcome: true);
+        else if (completed.Failure is { } failure)
         {
             EntityMetrics.WorkAttemptFailed();
             RetryWork(pending, pending.Work, origin, failure);
         }
-        else if (completed.Outcome is WorkflowOutcomePending)
-            RetryWork(pending, pending.Work, origin, failure: null, awaitingOutcome: true);
         else
             FinishWork(pending, pending.Work, WorkStage.Acknowledged, completed.Outcome, origin);
     }
@@ -473,7 +494,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         ImmutableArray<object> records = default, Action? then = null)
     {
         if (handled.RetryRequested)
-            throw new InvalidOperationException("Use ctx.RetryLater() only in a work answer continuation.");
+            throw new InvalidOperationException("Use ctx.RetryLater() only when deciding a work answer.");
 
         ImmutableArray<TEvent> events = handled.Events.IsDefault ? [] : handled.Events;
         ImmutableArray<EntityEffect> effects = handled.Effects.IsDefault ? [] : handled.Effects;
@@ -499,7 +520,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                 }
             }
 
-        var earliestIssued = issued.Select(item => NextAttemptAt(now, item.Record.Options.Policy, 1))
+        var earliestIssued = issued.Select(item => NextAttemptAt(now, PolicyOf(item.Record), 1))
             .DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
         if (earliestIssued != DateTimeOffset.MaxValue && (!_wakeStored || earliestIssued < _wakeDue))
         {
@@ -725,7 +746,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         foreach (var pending in _pending.Values)
         {
             var due = _retryAt.TryGetValue(pending.Sequence, out var at)
-                ? at : NextAttemptAt(pending.StartedAt, pending.Work.Options.Policy, pending.Attempt);
+                ? at : NextAttemptAt(pending.StartedAt, PolicyOf(pending.Work), pending.Attempt);
             if (due < earliest) earliest = due;
         }
 
@@ -738,7 +759,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         var earliest = DateTimeOffset.MaxValue;
         foreach (var pending in _pending.Values)
         {
-            var policy = pending.Work.Options.Policy;
+            var policy = PolicyOf(pending.Work);
             var due = _retryAt.TryGetValue(pending.Sequence, out var at)
                 ? at > now ? at : NextAttemptAt(now, policy, pending.Attempt + 1)
                 : NextAttemptAt(pending.StartedAt, policy, pending.Attempt);

@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Reflection;
 using Akka.Actor;
 using Akka.Event;
 using Akka.Reminders;
@@ -11,98 +10,62 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 {
     private readonly Dictionary<long, DateTimeOffset> _workAlerts = [];
     private bool _retryWakeWriteFailed;
-    private WorkMethodIndex WorkMethods => WorkMethodIndex.For(Context.System);
-
     private IStoredWork Issue(WorkItem item, DateTimeOffset now, ImmutableDictionary<string, string>? headers)
     {
-        var continuation = item.Continuations;
-        if (continuation.StateType is not null && (continuation.StateType != typeof(TState) ||
-            continuation.CommandType != typeof(TCommand) || continuation.EventType != typeof(TEvent)))
-            throw new InvalidOperationException($"The work of [{EntityType.Value}] must use the entity's own state, command and event types.");
-
-        if (item.Request is CallRequest request)
-            EnsureWorkService(request.Call.Operation, request.Call.ServiceType);
-        var stored = WorkRuntime.Store(item, now, headers, WorkMethods);
+        var stored = WorkRuntime.Store(item, now, headers);
         Validate(stored, recovering: false);
         return stored;
     }
 
+    private EffectRegistration<TState, TCommand>? Registration(IStoredWork work) =>
+        work is StoredEffect effect ? _definition.EffectFor(effect.Effect.GetType()) : null;
+
+    private static object EffectOf(IStoredWork work) => ((StoredEffect)work).Effect;
+
+    private RetryPolicy PolicyOf(IStoredWork work) => work switch
+    {
+        StoredEffect effect => _definition.EffectFor(effect.Effect.GetType()).Retry,
+        StoredAsk ask => new UnboundedRetry(ask.FirstWait, ask.MaxWait),
+        _ => Retry.Default,
+    };
+
     private void Validate(IStoredWork work, bool recovering)
     {
-        var options = work.Options;
-        var then = WorkRuntime.Continuation(options.Then, WorkMethods);
-        var gaveUp = WorkRuntime.Continuation(options.GaveUp, WorkMethods);
-        var guard = WorkRuntime.Continuation(options.Guard, WorkMethods);
-        if (options.AttemptLimit > 0 && gaveUp is null)
-            throw new InvalidOperationException($"Work '{work.Operation}' has a bounded policy. Supply gaveUp: with a named static method.");
-
-        Type? answer = null;
         switch (work)
         {
-            case StoredCall call:
-                var (method, serviceType) = WorkRuntime.Operation(call.Method, WorkMethods);
-                if (recovering) EnsureWorkService(work.Operation, serviceType);
-                var parameters = method.GetParameters();
-                if (parameters.Length != call.Arguments.Length)
-                    throw new InvalidOperationException($"Stored work '{work.Operation}' has the wrong argument count.");
-                for (var i = 0; i < parameters.Length; i++)
-                {
-                    var argument = call.Arguments[i];
-                    var parameter = parameters[i].ParameterType;
-                    var valid = argument.Kind switch
-                    {
-                        (int)StoredArgumentKind.Value => CanPass(parameter, argument.Value),
-                        (int)StoredArgumentKind.CancellationToken => parameter == typeof(CancellationToken),
-                        (int)StoredArgumentKind.Delivery => parameter == typeof(WorkDelivery),
-                        _ => false,
-                    };
-                    if (!valid)
-                        throw new InvalidOperationException($"Stored work '{work.Operation}' has an invalid argument for {parameters[i].Name}.");
-                    if (!recovering && argument.Kind == (int)StoredArgumentKind.Value)
-                        EnsureWorkValueSerializer(work, argument.Value);
-                }
-                if (options.HasAnswer)
-                    answer = method.ReturnType.GenericTypeArguments.Single();
+            case StoredEffect effect:
+                var registration = Registration(work)!;
+                registration.Validate(EntityType, typeof(TCommand));
+                if (registration.ServiceType is { } service) EnsureWorkService(work.Operation, service);
+                if (!recovering) EnsureWorkSerializer(work, effect.Effect);
+                if (registration.Start?.Invoke(effect.Effect) is { } workflowStart)
+                    ValidateStart(work, workflowStart.Type.Value, workflowStart.Input, recovering);
                 break;
             case StoredAsk ask:
                 ValidateTarget(ask.EntityType, workflow: false, ask.Command, isInput: false);
                 if (!recovering) EnsureWorkSerializer(work, ask.Command);
-                if (then is not null)
-                {
-                    var reply = then.GetParameters().ElementAtOrDefault(1)?.ParameterType;
-                    if (reply?.ToString() != ask.ReplyType)
-                        throw new InvalidOperationException($"Continuation '{options.Then!.Name}' requires the reply type {ask.ReplyType}.");
-                    answer = reply;
-                }
                 break;
             case StoredSignal signal:
                 ValidateTarget(signal.WorkflowType, workflow: true, signal.Signal, isInput: false);
                 if (!recovering) EnsureWorkValueSerializer(work, signal.Signal);
-                if (options.HasAnswer) answer = typeof(WorkflowSignalStatus);
                 break;
             case StoredStart start:
-                ValidateTarget(start.WorkflowType, workflow: true, start.Input, isInput: true);
-                var workflow = WorkTargetRoute.Get(Context.System, workflow: true, start.WorkflowType);
-                if (workflow.IsTemporary)
-                    throw new InvalidOperationException($"Durable work cannot start temporary workflow '{start.WorkflowType}'.");
-                if (!recovering)
-                {
-                    EnsureWorkValueSerializer(work, start.Input);
-                    workflow.ValidateStart?.Invoke();
-                }
-                if (options.HasAnswer)
-                    answer = workflow.Outcome ?? throw new InvalidOperationException($"Workflow '{start.WorkflowType}' cannot return a durable outcome.");
+                ValidateStart(work, start.WorkflowType, start.Input, recovering);
                 break;
         }
+    }
 
+    private void ValidateStart(IStoredWork work, string name, object input, bool recovering)
+    {
+        ValidateTarget(name, workflow: true, input, isInput: true);
+        var workflow = WorkTargetRoute.Get(Context.System, workflow: true, name);
+        if (workflow.IsTemporary)
+            throw new InvalidOperationException($"Durable work cannot start temporary workflow '{name}'.");
         if (!recovering)
-            EnsureWorkValueSerializer(work, options.Context);
-        ValidateContinuation(options.Then, then, options.Context, answer, guard: false);
-        if (options.GiveUpHasReason && gaveUp is null)
-            throw new InvalidOperationException($"Work '{work.Operation}' expects a give-up continuation that accepts a reason. Supply gaveUp:.");
-        ValidateContinuation(options.GaveUp, gaveUp, options.Context,
-            options.GiveUpHasReason ? typeof(WorkGiveUpReason) : null, guard: false);
-        ValidateContinuation(options.Guard, guard, options.Context, answer: null, guard: true);
+        {
+            EnsureWorkValueSerializer(work, input);
+            workflow.ValidateStart?.Invoke();
+        }
     }
 
     private void ValidateTarget(string name, bool workflow, object payload, bool isInput)
@@ -142,26 +105,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         return scope.ServiceProvider.GetService(serviceType) is not null;
     }
 
-    private static bool CanPass(Type parameter, object? value) =>
-        value is not null ? parameter.IsInstanceOfType(value) : !parameter.IsValueType || Nullable.GetUnderlyingType(parameter) is not null;
-
-    private static void ValidateContinuation(StoredMethod? reference, MethodInfo? method, object? context, Type? answer, bool guard)
-    {
-        if (method is null)
-            return;
-        var parameters = method.GetParameters();
-        var contextIndex = answer is null ? 1 : 2;
-        var required = contextIndex + (guard ? 0 : 1);
-        if ((parameters.Length != required && parameters.Length != required + 1) ||
-            parameters[0].ParameterType != typeof(TState) ||
-            (answer is not null && parameters[1].ParameterType != answer) ||
-            (parameters.Length == required + 1 && !CanPass(parameters[contextIndex].ParameterType, context)) ||
-            (parameters.Length == required && context is not null) ||
-            (!guard && parameters[^1].ParameterType != typeof(DecisionContext<TState, TCommand, TEvent>)) ||
-            method.ReturnType != (guard ? typeof(bool) : typeof(Decision<TCommand, TEvent>)))
-            throw new InvalidOperationException($"Stored continuation '{reference!.Name}' has an invalid signature for this entity's work.");
-    }
-
     private void Track(IStoredWork work, long sequence) =>
         _pending[sequence] = new PendingWork(sequence, work, 1, work.Options.IssuedAt);
 
@@ -173,15 +116,14 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     private void StartWork(PendingWork pending, IStoredWork work, IActorRef origin)
     {
-        var guard = WorkRuntime.Continuation(work.Options.Guard, WorkMethods);
-        if (guard is not null && WorkRuntime.Invoke(guard, null,
-                guard.GetParameters().Length == 1 ? [State] : [State, work.Options.Context]) is false)
+        var registration = Registration(work);
+        if (registration?.Guard is { } guard && !guard(State, EffectOf(work)))
         {
             FinishWork(pending, work, WorkStage.Skipped, answer: null, origin);
             return;
         }
 
-        if (work.Options.NotAfter is { } deadline && _timeProvider.Now > deadline)
+        if (registration?.Deadline?.Invoke(EffectOf(work)) is { } deadline && _timeProvider.Now > deadline)
         {
             FinishWork(pending, work, WorkStage.Expired, answer: null, origin);
             return;
@@ -191,30 +133,28 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         var system = Context.System;
         ObserveWork(pending.Sequence, work, WorkStage.AttemptStarted, pending.Attempt);
         var scope = _services.CreateAsyncScope();
-        StartHandler(scope, ct => DeliverWork(system, work, scope.ServiceProvider, delivery, ct),
+        StartHandler(scope, ct => DeliverWork(system, work, registration, scope.ServiceProvider, delivery, ct),
             work.Operation, pending.Sequence, pending.Attempt, work.Options.Headers);
     }
 
-    private static async Task<object?> DeliverWork(ActorSystem system, IStoredWork work, IServiceProvider services,
+    private static async Task<object?> DeliverWork(ActorSystem system, IStoredWork work,
+        EffectRegistration<TState, TCommand>? registration, IServiceProvider services,
         WorkDelivery delivery, CancellationToken cancellationToken)
     {
         var headers = work.Options.Headers;
         switch (work)
         {
-            case StoredCall call:
-                return await WorkRuntime.Call(call, WorkMethodIndex.For(system), services, delivery, cancellationToken).ConfigureAwait(false);
+            case StoredEffect effect:
+                var context = new EffectContext(system, delivery, cancellationToken, headers);
+                return await Durable.Invoke(context, () => registration!.Invoke(effect.Effect, services, context)).ConfigureAwait(false);
             case StoredAsk ask:
-                var answer = await WorkTargetRoute.Get(system, workflow: false, ask.EntityType)
+                await WorkTargetRoute.Get(system, workflow: false, ask.EntityType)
                     .Ask(ask.EntityId, ask.Command, headers, cancellationToken).ConfigureAwait(false);
-                if (ask.Options.HasAnswer && answer.GetType().ToString() != ask.ReplyType)
-                    throw new InvalidOperationException($"Work '{ask.Operation}' expected a {ask.ReplyType} reply, but received {answer.GetType()}.");
-                return answer;
+                return null;
             case StoredStart start:
-                var target = WorkTargetRoute.Get(system, workflow: true, start.WorkflowType);
-                var started = (RunStartReply)await target.Ask(start.WorkflowId,
+                await WorkTargetRoute.Get(system, workflow: true, start.WorkflowType).Ask(start.WorkflowId,
                     new RunStart(WorkValues.Encode(start.Input)!), headers, cancellationToken).ConfigureAwait(false);
-                if (!start.Options.HasAnswer) return null;
-                return started.Finished is { } finished ? WorkValues.Decode(finished.Outcome) : WorkflowOutcomePending.Instance;
+                return null;
             case StoredSignal signal:
                 var recipient = WorkTargetRoute.Get(system, workflow: true, signal.WorkflowType);
                 var status = ((RunSignalReply)await recipient.Ask(signal.WorkflowId,
@@ -229,22 +169,32 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     private void FinishWork(PendingWork pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
     {
-        var method = WorkRuntime.Continuation(stage == WorkStage.Acknowledged ? work.Options.Then : work.Options.GaveUp, WorkMethods);
-        var acknowledged = stage == WorkStage.Acknowledged;
-        var hasOutcome = acknowledged ? work.Options.HasAnswer : work.Options.GiveUpHasReason;
-        Decision<TCommand, TEvent> decision = method is null ? Decisions.Ignore() :
-            WorkRuntime.Continue(method, State, work.Options.Context, NewContext(), hasOutcome,
-                !acknowledged && hasOutcome ? GiveUpReason(stage) : answer);
+        var registration = Registration(work);
+        var now = _timeProvider.Now;
+        var delivery = new WorkDelivery(WorkIdText(pending.Sequence), pending.Attempt);
+        WorkCommand? command = null;
+        if (stage == WorkStage.Acknowledged && registration?.Answer is { } mapped)
+            command = new(mapped.Map(EffectOf(work), (answer, new WorkAnswer(now, delivery))), now, delivery);
+        if (stage != WorkStage.Acknowledged && registration?.GaveUp is { } failure)
+            command = new(failure.Map(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), now, delivery)), now, delivery);
+        DecideWork(pending, work, stage, command, origin, then);
+    }
+
+    private void DecideWork(PendingWork pending, IStoredWork work, WorkStage stage, WorkCommand? command,
+        IActorRef origin, Action? then = null)
+    {
+        Decision<TCommand, TEvent> decision = command is null ? Decisions.Ignore() :
+            _definition.Decide(State, command.Command, NewContext() with { UtcNow = command.At, Work = command.Delivery });
         if (decision is Handled<TCommand, TEvent> { RetryRequested: true } retry)
         {
             if (stage != WorkStage.Acknowledged || !retry.Events.IsDefaultOrEmpty || !retry.Effects.IsDefaultOrEmpty)
-                throw new InvalidOperationException("Return ctx.RetryLater() by itself from a work answer continuation.");
+                throw new InvalidOperationException("Return ctx.RetryLater() by itself when deciding a work answer.");
             RetryWork(pending, work, origin, failure: null);
             return;
         }
         if (decision is Stashed)
         {
-            Stash.Prepend([new Envelope(new ContinueWork(pending.Sequence, pending.Attempt, stage, answer), Self)]);
+            Stash.Prepend([new Envelope(new ContinueWork(pending.Sequence, pending.Attempt, stage, command), Self)]);
             then?.Invoke();
             return;
         }
@@ -252,7 +202,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         {
             Handled<TCommand, TEvent> result => result,
             Ignored or NotHandled => Decisions.None<TCommand, TEvent>(),
-            _ => throw new InvalidOperationException($"Continuation '{method?.Name}' returned an uninitialized decision."),
+            _ => throw new InvalidOperationException($"{EntityType.Value}.Decide returned an uninitialized decision for work '{work.Operation}'."),
         };
         Commit(handled, origin, reminder: null, Trigger.FromWork(pending.Sequence, pending.Headers),
             [new WorkSettled(pending.Sequence, (int)stage)], then);
@@ -260,7 +210,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     private void RetryWork(PendingWork pending, IStoredWork work, IActorRef origin, Exception? failure, bool awaitingOutcome = false)
     {
-        var policy = work.Options.Policy;
+        var policy = PolicyOf(work);
         if (!policy.Allows(pending.Attempt + 1))
         {
             if (failure is not null)
@@ -315,8 +265,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     // A retry whose wait crosses the cutoff wakes for expiry. Waking at the cutoff
     // itself would permit that try before the policy's wait ends.
-    private static DateTimeOffset RetryWakeAt(IStoredWork work, DateTimeOffset due) =>
-        work.Options.NotAfter is { } deadline && deadline < due ? deadline.ToUniversalTime().AddTicks(1) : due;
+    private DateTimeOffset RetryWakeAt(IStoredWork work, DateTimeOffset due) =>
+        Registration(work)?.Deadline?.Invoke(EffectOf(work)) is { } deadline && deadline < due ? deadline.ToUniversalTime().AddTicks(1) : due;
 
     private void ObserveWork(long sequence, IStoredWork work, WorkStage stage, int attempt)
     {
@@ -336,11 +286,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
     }
 
-    private sealed record ContinueWork(long Sequence, int Attempt, WorkStage Stage, object? Answer)
-        : INoSerializationVerificationNeeded;
+    private sealed record WorkCommand(TCommand Command, DateTimeOffset At, WorkDelivery Delivery);
 
-    private sealed class WorkflowOutcomePending
-    {
-        public static readonly WorkflowOutcomePending Instance = new();
-    }
+    private sealed record ContinueWork(long Sequence, int Attempt, WorkStage Stage, WorkCommand? Command)
+        : INoSerializationVerificationNeeded;
 }

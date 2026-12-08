@@ -50,7 +50,10 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     public NotHandled Unhandled() => Decisions.Unhandled();
     public Stashed Stash() => Decisions.Stash();
 
-    /// <summary>Asks for another attempt of the same work from its answer continuation.</summary>
+    /// <summary>The delivery that produced this command, when it came from the work runtime.</summary>
+    public WorkDelivery? Work { get; init; }
+
+    /// <summary>Asks for another attempt of the same work when deciding its answer.</summary>
     public Handled<TCommand, TEvent> RetryLater() => None() with { RetryRequested = true };
 }
 
@@ -69,6 +72,21 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
 {
     /// <summary>Addresses an entity of this type for durable work.</summary>
     public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
+
+    internal ImmutableDictionary<Type, EffectRegistration<TState, TCommand>> Effects { get; init; } =
+        ImmutableDictionary<Type, EffectRegistration<TState, TCommand>>.Empty;
+
+    internal EffectRegistration<TState, TCommand> EffectFor(Type type) =>
+        Effects.TryGetValue(type, out var effect) ? effect :
+            throw new InvalidOperationException($"Entity [{TypeName.Value}] has no effect handler for {type}. " +
+                $"Add .Effect((YourService service, {type.Name} effect) => ...) to its definition.");
+
+    internal bool IsWorkCommand(object? command)
+    {
+        if (command is System.Runtime.CompilerServices.IUnion union) command = union.Value;
+        return Effects.Values.Any(effect => effect.Answer?.CommandType.IsInstanceOfType(command) == true ||
+            effect.GaveUp?.CommandType.IsInstanceOfType(command) == true);
+    }
 
     internal ImmutableDictionary<Type, Func<object, TCommand>> Accepted { get; init; } =
         ImmutableDictionary<Type, Func<object, TCommand>>.Empty;

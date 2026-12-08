@@ -6,43 +6,42 @@ An invoice starts in `Draft`. An `IssueInvoice` command starts a recipient check
 
 ## Record the check with the request
 
-Keep the request in the state so an event can explain why verification began. The call carries the request into its continuation.
+Add the effect and its outcomes as records. Use the outcome cases in the command protocol.
 
 ```csharp
-using InvoiceWork = Akka.Durable.Work<InvoiceState, InvoiceCommand, InvoiceEvent>;
+public sealed record VerifyRecipient(IssueInvoice Request);
+public sealed record RecipientChecked(IssueInvoice Request, LookupReply Result);
+public sealed record RecipientCheckFailed(IssueInvoice Request, WorkGiveUpReason Reason);
 
-static InvoiceDecision Verify(IssueInvoice request, InvoiceContext ctx) =>
-    ctx.Persist(new VerificationStarted(request))
-        .Then(InvoiceWork.Call((IRecipientDirectory directory) =>
-                directory.LookupAsync(request.Recipient, Durable.Token),
-            Retry.Once, with: request, then: OnLookup, gaveUp: OnLookupFailed));
+// On the entity definition
+.Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
+        directory.LookupAsync(effect.Request.Recipient, Durable.Token),
+    answer: (effect, result, _) => new RecipientChecked(effect.Request, result),
+    gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
+    retry: Retry.Once)
 ```
 
-Call `Verify` from the `(Draft, IssueInvoice)` arm of `Decide`. In `Evolve`, apply `VerificationStarted` by moving from `Draft` to `Verifying`. Register `IRecipientDirectory` with DI and bind serializers for the journaled types. Host the invoice with `WithDurableEntity` and configure Akka.Reminders.
+Register the service with DI and bind serializers for the effect and outcome records. Host the invoice with `WithDurableEntity` and configure Akka.Reminders.
 
 ## Decide what the result means
 
-Suppose the directory's reply has two cases, `Known` and `Unknown`. The continuation matches each state and reply. Other states ignore this verification because they represent a different part of the invoice's life.
-
 ```csharp
-static InvoiceDecision OnLookup(InvoiceState state, LookupReply answer,
-    IssueInvoice request, InvoiceContext ctx) =>
-    (state, answer) switch
-    {
-        (Verifying, Known) =>
-            ctx.Persist(new InvoiceIssued(request.Total, request.Recipient, ctx.UtcNow))
-                .Reply(request, new InvoiceAccepted(ctx.EntityId)),
-        (Verifying, Unknown unknown) =>
-            ctx.Persist(new VerificationFailed(unknown.Reason))
-                .Reply(request, new InvoiceRejected(unknown.Reason)),
-        (Draft or Issued or Paid, Known or Unknown) => ctx.Ignore(),
-    };
-
-static InvoiceDecision OnLookupFailed(InvoiceState state, IssueInvoice request, InvoiceContext ctx) =>
-    OnLookup(state, new Unknown("Directory unavailable"), request, ctx);
+// Arms of the (state, command) switch in Decide
+(Draft, IssueInvoice request) => ctx.Persist(new VerificationStarted(request))
+    .Then(Work.Issue(new VerifyRecipient(request))),
+(Verifying, RecipientChecked { Request: var request, Result: Known }) =>
+    ctx.Persist(new InvoiceIssued(request.Total, request.Recipient, ctx.UtcNow))
+        .Reply(request, new InvoiceAccepted(ctx.EntityId)),
+(Verifying, RecipientChecked { Request: var request, Result: Unknown unknown }) =>
+    ctx.Persist(new VerificationFailed(unknown.Reason))
+        .Reply(request, new InvoiceRejected(unknown.Reason)),
+(Verifying, RecipientCheckFailed failed) =>
+    ctx.Persist(new VerificationFailed(failed.Reason.ToString()))
+        .Reply(failed.Request, new InvoiceRejected(failed.Reason.ToString())),
+(_, RecipientChecked or RecipientCheckFailed) => ctx.Ignore(),
 ```
 
-`Evolve` applies `InvoiceIssued` by entering `Issued`. It applies `VerificationFailed` by returning to `Draft`. Only the continuation calls `Reply` on this path. An in-flight ask belongs to the live caller. A caller that loses its connection can read the invoice state by ID.
+`Evolve` enters `Verifying` on `VerificationStarted`, enters `Issued` on `InvoiceIssued` and returns to `Draft` on `VerificationFailed`. A caller that loses its connection can read the invoice state by ID.
 
 ## Apply a payment
 

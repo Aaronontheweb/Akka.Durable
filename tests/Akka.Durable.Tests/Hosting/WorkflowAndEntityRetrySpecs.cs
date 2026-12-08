@@ -19,7 +19,7 @@ public sealed class WorkflowAndEntityRetrySpecs(ITestOutputHelper output) : Work
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
         base.ConfigureTestServices(context, services);
-        _world.ProbePolicy = _ => Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 4);
+        _world.ProbePolicy = Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 4);
         services.AddProbe(_world);
     }
 
@@ -90,7 +90,7 @@ public sealed class WorkflowAndEntityRetrySpecs(ITestOutputHelper output) : Work
     }
 
     [Theory]
-    [InlineData(typeof(StoredCall), true)]
+    [InlineData(typeof(StoredEffect), true)]
     [InlineData(typeof(StoredAsk), true)]
     [InlineData(typeof(StoredSignal), true)]
     [InlineData(typeof(StoredStart), true)]

@@ -10,6 +10,7 @@ using Akka.Persistence.Journal;
 using Akka.Persistence.Hosting;
 using Akka.Persistence.Sql.Hosting;
 using Akka.Reminders;
+using Akka.Serialization.V2;
 using Akka.Remote.Hosting;
 using LinqToDB;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,9 +19,25 @@ using Microsoft.Extensions.Hosting;
 using Xunit;
 using CounterContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 using CounterDecision = Akka.Durable.Decision<Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
-using CounterWork = Akka.Durable.Work<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 
 namespace Akka.Durable.Tests.Hosting;
+
+[AkkaSerializable(Manifest = "typed-double-v1")]
+public sealed record DoubleRequest(
+    [property: AkkaField(0)] IncrementViaService Request,
+    [property: AkkaField(1)] DateTimeOffset? Deadline,
+    [property: AkkaField(2)] int Offset = 0) : ICounterProtocol;
+
+[AkkaSerializable(Manifest = "typed-doubled-v1")]
+public sealed record Doubled(
+    [property: AkkaField(0)] DoubleRequest Effect,
+    [property: AkkaField(1)] int Result,
+    [property: AkkaField(2)] DateTimeOffset ArrivedAt) : ICounterProtocol;
+
+[AkkaSerializable(Manifest = "typed-double-failed-v1")]
+public sealed record DoubleFailed(
+    [property: AkkaField(0)] IncrementViaService Request,
+    [property: AkkaField(1)] DateTimeOffset ArrivedAt) : ICounterProtocol;
 
 [Collection(nameof(EntityMetricsSpecs))]
 public sealed class TypedWorkSpecs : IDisposable
@@ -29,14 +46,18 @@ public sealed class TypedWorkSpecs : IDisposable
     private static readonly TimeSpan Wait = TimeSpan.FromMilliseconds(100);
     private static readonly BoundedRetry Policy = Retry.Backoff(Wait, Wait, 3);
     private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =
-        Counter.Definition with
+        (Counter.Definition with
         {
             Decide = Decide,
             Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(2), SnapshotEvery = 0 },
-        };
+        })
+        .Effect((ICalculator calculator, DoubleRequest e) => calculator.Double(e.Request.By, e.Request, Durable.Delivery, Durable.Token),
+            answer: (e, value, arrival) => new Doubled(e, value, arrival.UtcNow),
+            gaveUp: (e, arrival) => new DoubleFailed(e.Request, arrival.UtcNow), retry: Policy,
+            @while: (state, _) => !state.Locked, notAfter: e => e.Deadline);
 
     [Fact]
-    public async Task Result_and_retry_later_reach_the_named_continuation_with_the_original_request()
+    public async Task Answer_goes_through_Decide_and_can_retry_with_the_original_record()
     {
         using var timeout = Timeout();
         var calls = new Calls();
@@ -46,8 +67,20 @@ public sealed class TypedWorkSpecs : IDisposable
         await entity.Ask(new IncrementViaService(4, false), timeout.Token);
         var first = await calls.Next(timeout.Token);
         Assert.Equal(1, first.Delivery.Attempt);
-        Assert.Equal("increment.compute", Assert.Single(await entity.GetPendingWorkAsync(timeout.Token)).Operation);
-        Assert.Equal("increment.done", Assert.Single(await entity.GetPendingWorkAsync(timeout.Token)).Then);
+        Assert.Equal(nameof(DoubleRequest), Assert.Single(await entity.GetPendingWorkAsync(timeout.Token)).Operation);
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => entity.Ask(
+            new ForgedAnswer(new Doubled(new DoubleRequest(first.Request, null), 999, DateTimeOffset.UtcNow)), timeout.Token));
+        Assert.Contains("only from its work runtime", refused.Message);
+        var falseGiveUp = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            entity.Ask(new ForgedAnswer(new DoubleFailed(first.Request, DateTimeOffset.UtcNow)), timeout.Token));
+        Assert.Contains("only from its work runtime", falseGiveUp.Message);
+        var system = host.Services.GetRequiredService<ActorSystem>();
+        var actor = system.ActorSelection($"/user/{LocalEntityHost.ActorName(Counter.TypeName)}/work/entity");
+        var raw = new Doubled(new DoubleRequest(first.Request, null), 999, DateTimeOffset.UtcNow);
+        var rawRefusal = await Assert.ThrowsAsync<InvalidOperationException>(() => actor.Ask<Accepted>(raw, timeout.Token));
+        Assert.Contains("only from its work runtime", rawRefusal.Message);
+        Assert.Equal(0, (await entity.GetStateAsync(timeout.Token)).State.Count);
 
         first.Answer.SetResult(0);
         var second = await calls.Next(timeout.Token);
@@ -96,18 +129,16 @@ public sealed class TypedWorkSpecs : IDisposable
     }
 
     [Fact]
-    public void Anonymous_continuation_fails_with_the_parameter_to_fix()
+    public async Task Host_start_names_the_registration_for_a_statically_issued_effect()
     {
-        var request = new IncrementViaService(1, false);
-        var error = Assert.Throws<ArgumentException>(() => CounterWork.Call(
-            (ICalculator calculator) => calculator.Double(request.By, request, Durable.Delivery, Durable.Token),
-            Policy, with: request, then: static (_, _, _, ctx) => ctx.Ignore(), gaveUp: OnFailure));
-        Assert.Equal("then", error.ParamName);
-        Assert.Contains("named static method", error.Message);
+        var definition = Definition with { Effects = Definition.Effects.Remove(typeof(DoubleRequest)) };
+        var failure = await StartupProbe.Start(_ => { }, builder => StartupProbe.HostCounter(builder, definition));
+        Assert.Contains(StartupProbe.Messages(failure), message =>
+            message.Contains("no effect handler for") && message.Contains("Add .Effect((YourService service, DoubleRequest effect)"));
     }
 
     [Fact]
-    public async Task Pending_work_recovers_after_a_restart_with_the_same_id_and_serialized_arguments()
+    public async Task Pending_work_recovers_after_renaming_the_service_interface_method_and_entity_class()
     {
         using var timeout = Timeout();
         var first = new Calls();
@@ -116,11 +147,17 @@ public sealed class TypedWorkSpecs : IDisposable
         {
             await CounterRef(writer).Ask(new IncrementViaService(9, false), timeout.Token);
             interrupted = await first.Next(timeout.Token);
+            var system = writer.Services.GetRequiredService<ActorSystem>();
+            var actor = await system.ActorSelection($"/user/{LocalEntityHost.ActorName(Counter.TypeName)}/work/entity")
+                .ResolveOne(TimeSpan.FromSeconds(5), timeout.Token);
+            // Stop the actor while the service is still waiting. Only the pending work can survive.
+            Assert.True(await actor.GracefulStop(TimeSpan.FromSeconds(5), PoisonPill.Instance));
+            Assert.False(interrupted.Answer.Task.IsCompleted);
             await writer.StopAsync(timeout.Token);
         }
 
         var second = new Calls();
-        using var reader = await StartHost(second);
+        using var reader = await StartHost(second, renamed: true);
         var entity = CounterRef(reader);
         Assert.Single(await entity.GetPendingWorkAsync(timeout.Token));
         var next = await second.Next(timeout.Token);
@@ -133,7 +170,7 @@ public sealed class TypedWorkSpecs : IDisposable
     }
 
     [Fact]
-    public async Task Sharded_recovery_backs_off_under_commands_and_reminders_and_recovers_when_the_method_returns()
+    public async Task Sharded_recovery_backs_off_under_commands_and_reminders_and_recovers_when_the_service_returns()
     {
         using var timeout = Timeout();
         var ct = timeout.Token;
@@ -206,16 +243,16 @@ public sealed class TypedWorkSpecs : IDisposable
     private static void AssertRecoveryError(Error error)
     {
         Assert.Contains("cannot recover", error.Message.ToString());
-        Assert.Contains("increment.compute", error.Message.ToString());
-        Assert.Contains("Restore its method", error.Message.ToString());
-        Assert.Contains("IReadEventAdapter", error.Message.ToString());
+        Assert.Contains(nameof(DoubleRequest), error.Message.ToString());
+        Assert.Contains(nameof(ICalculator), error.Cause!.Message);
+        Assert.Contains("Register it in the host", error.Cause.Message);
     }
 
     private sealed class RecoveryErrors : ReceiveActor
     {
         public RecoveryErrors(ChannelWriter<(Error, long)> attempts) => Receive<Error>(error =>
         {
-            if (error.Cause?.Message.Contains("increment.compute", StringComparison.Ordinal) == true)
+            if (error.Cause?.Message.Contains(nameof(DoubleRequest), StringComparison.Ordinal) == true)
                 attempts.TryWrite((error, Stopwatch.GetTimestamp()));
         });
     }
@@ -223,7 +260,7 @@ public sealed class TypedWorkSpecs : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Recovery_health_reports_the_missing_stored_name_until_the_method_returns(bool sharded)
+    public async Task Recovery_health_reports_the_missing_service_until_it_returns(bool sharded)
     {
         using var timeout = Timeout();
         var ct = timeout.Token;
@@ -253,7 +290,7 @@ public sealed class TypedWorkSpecs : IDisposable
             var entity = Assert.Single(Assert.IsAssignableFrom<IEnumerable<IReadOnlyDictionary<string, string>>>(health.Data["entities"]));
             Assert.Equal(Counter.TypeName.Value, entity["entityType"]);
             Assert.Equal("work", entity["entityId"]);
-            Assert.Contains("Stored durable pin 'increment.compute' is missing", entity["error"]);
+            Assert.Contains(nameof(ICalculator), Assert.IsType<string>(entity["error"]));
             await incompatible.StopAsync(ct);
         }
 
@@ -296,10 +333,10 @@ public sealed class TypedWorkSpecs : IDisposable
         {
             var readerCalls = new Calls();
             using var reader = await StartHost(readerCalls, journal: database, adapters: journal =>
-                journal.AddReadEventAdapter<RewriteWork>("rewrite-work", [typeof(StoredCall)]));
+                journal.AddReadEventAdapter<RewriteWork>("rewrite-work", [typeof(StoredEffect)]));
             var entity = CounterRef(reader);
             var pending = Assert.Single(await entity.GetPendingWorkAsync(ct));
-            Assert.Equal("increment.updated", pending.Then);
+            Assert.Equal(nameof(DoubleRequest), pending.Operation);
             var attempt = await readerCalls.Next(ct);
             attempt.Answer.SetResult(10);
             var snapshot = await entity.WaitForStateAsync(state => state.Count > 0, ct);
@@ -322,43 +359,83 @@ public sealed class TypedWorkSpecs : IDisposable
         Assert.Empty(await entity.GetPendingWorkAsync(timeout.Token));
     }
 
-    private static CounterDecision Decide(CounterState state, CounterCommand command, CounterContext ctx)
+    private sealed record ForgedAnswer(CounterCommand Answer) : IReplies<CounterCommand, Accepted>
     {
-        if (command is not IncrementViaService request)
-            return Counter.Decide(state, command, ctx);
-        var work = CounterWork.Call((ICalculator calculator) => calculator.Double(request.By, request, Durable.Delivery, Durable.Token),
-            Policy, with: request, @while: Unlocked, notAfter: request.Wait ? ctx.UtcNow : null, then: OnDoubled, gaveUp: OnFailure);
-        return ctx.None().Then(work).Reply(request, new Accepted());
+        public CounterCommand ToCommand() => Answer;
     }
 
-    private static bool Unlocked(CounterState state, IncrementViaService request) => !state.Locked;
+    private static CounterDecision Decide(CounterState state, CounterCommand command, CounterContext ctx) =>
+        command switch
+        {
+            IncrementViaService request => ctx.Then(Work.Issue(new DoubleRequest(request, request.Wait ? ctx.UtcNow : null)))
+                .Reply(request, new Accepted()),
+            Doubled { Result: 0 } => ctx.RetryLater(),
+            Doubled answer => DecideAnswer(answer, ctx),
+            DoubleFailed failure => DecideGiveUp(failure, ctx),
+            _ => Counter.Decide(state, command, ctx),
+        };
 
-    [Durable("increment.done")]
-    private static CounterDecision OnDoubled(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
-        doubled == 0 ? ctx.RetryLater() : ctx.Persist(new Incremented(request.By + doubled));
-
-    private static CounterDecision OnFailure(CounterState state, IncrementViaService request, CounterContext ctx) =>
-        ctx.Persist(new GaveUpNoted($"gave up {request.By}", EndsServiceIncrement: false));
-
-    private static class UpgradedContinuations
+    private static CounterDecision DecideAnswer(Doubled answer, CounterContext ctx)
     {
-        [Durable("increment.updated")]
-        private static CounterDecision OnDoubledAfterUpgrade(CounterState state, int doubled, IncrementViaService request, CounterContext ctx) =>
-            ctx.Persist(new Incremented(100 + doubled));
+        Assert.Equal(answer.ArrivedAt, ctx.UtcNow);
+        Assert.NotNull(ctx.Work);
+        var effect = answer.Effect;
+        return ctx.Persist(new Incremented((effect.Offset == 0 ? effect.Request.By : effect.Offset) + answer.Result));
+    }
+
+    private static CounterDecision DecideGiveUp(DoubleFailed failure, CounterContext ctx)
+    {
+        Assert.Equal(failure.ArrivedAt, ctx.UtcNow);
+        Assert.NotNull(ctx.Work);
+        return ctx.Persist(new GaveUpNoted($"gave up {failure.Request.By}", EndsServiceIncrement: false));
+    }
+
+    private static class RenamedEntity
+    {
+        public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =
+            (TypedWorkSpecs.Definition with
+            {
+                Decide = Handle,
+                Effects = TypedWorkSpecs.Definition.Effects.Remove(typeof(DoubleRequest)),
+            })
+            .Effect((IRenamedCalculator calculator, DoubleRequest e) => calculator.Calculate(e.Request, Durable.Delivery, Durable.Token),
+                answer: (e, value, arrival) => new Doubled(e, value, arrival.UtcNow),
+                gaveUp: (e, arrival) => new DoubleFailed(e.Request, arrival.UtcNow), retry: Policy,
+                @while: (state, _) => !state.Locked, notAfter: e => e.Deadline);
+
+        private static CounterDecision Handle(CounterState state, CounterCommand command, CounterContext ctx) =>
+            command switch
+            {
+                IncrementViaService => throw new InvalidOperationException("Recovery must use the stored effect record."),
+                Doubled answer => DecideAnswer(answer, ctx),
+                DoubleFailed failed => DecideGiveUp(failed, ctx),
+                _ => Counter.Decide(state, command, ctx),
+            };
     }
 
     public sealed class RewriteWork : IReadEventAdapter
     {
         public IEventSequence FromJournal(object evt, string manifest) =>
-            evt is StoredCall { Options.Then: { } then } call
-                ? EventSequence.Single(call with { Options = call.Options with { Then = then with { Name = "increment.updated" } } })
+            evt is StoredEffect { Effect: DoubleRequest request } work
+                ? EventSequence.Single(work with { Effect = request with { Offset = 100 } })
                 : EventSequence.Single(evt);
     }
 
     public interface ICalculator
     {
-        [Durable("increment.compute")]
         Task<int> Double(int amount, IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken);
+    }
+
+    private interface IRenamedCalculator
+    {
+        Task<int> Calculate(IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken);
+    }
+
+    private sealed class RenamedCalculator(Calls calls) : IRenamedCalculator
+    {
+        public Task<int> Calculate(IncrementViaService request, WorkDelivery delivery, CancellationToken cancellationToken) =>
+            calls.Run(new Attempt(request, delivery, Guid.NewGuid(), new(TaskCreationOptions.RunContinuationsAsynchronously)),
+                cancellationToken);
     }
 
     private sealed class Calculator(Calls calls) : ICalculator
@@ -388,7 +465,7 @@ public sealed class TypedWorkSpecs : IDisposable
     }
 
     private async Task<IHost> StartHost(Calls calls, bool registerService = true, string? journal = null,
-        Action<AkkaPersistenceJournalBuilder>? adapters = null, bool sharded = false)
+        Action<AkkaPersistenceJournalBuilder>? adapters = null, bool sharded = false, bool renamed = false)
     {
         var host = new HostBuilder()
             .ConfigureServices(services =>
@@ -396,7 +473,9 @@ public sealed class TypedWorkSpecs : IDisposable
                 services.AddDurableEntities();
                 services.AddDurableEntityRecoveryHealthCheck();
                 services.AddSingleton(calls);
-                if (registerService)
+                if (registerService && renamed)
+                    services.AddScoped<IRenamedCalculator, RenamedCalculator>();
+                else if (registerService)
                     services.AddScoped<ICalculator, Calculator>();
                 services.AddAkka("typed-work", builder =>
                 {
@@ -410,7 +489,7 @@ public sealed class TypedWorkSpecs : IDisposable
                             journalBuilder: adapters)
                         .WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)))
                         .WithCustomSerializer(CounterSerializer.CreateSerializerDetails)
-                        .WithDurableEntity(Definition, sharded ? new ShardedHosting() : null);
+                        .WithDurableEntity(renamed ? RenamedEntity.Definition : Definition, sharded ? new ShardedHosting() : null);
                 });
             })
             .Build();

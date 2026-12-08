@@ -364,7 +364,7 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
 
         Send(entity, new NoHandler());
         var failure = await ExpectMsgAsync<Status.Failure>(cancellationToken: Ct);
-        Assert.Contains(nameof(IUnregisteredService), failure.Cause.Message);
+        Assert.Contains(nameof(Unregistered), failure.Cause.Message);
 
         Assert.Equal(0, await CountOf(entity));
     }

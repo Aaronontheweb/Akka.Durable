@@ -10,7 +10,7 @@ namespace Akka.Durable.TestKit;
 // Unknown values stay unknown. In particular, a method token used in an argument expression
 // cannot stand in for the service method at the root of the call.
 internal sealed partial class DurableCallSites(HashSet<Assembly> applicationAssemblies,
-    Action<MethodInfo, Type?> add, Action<string> unresolved)
+    Action<MethodInfo, Type> add, Action<string> unresolved)
 {
     private static readonly Assembly DurableAssembly = typeof(WorkItem).Assembly;
     private static readonly string DurableAssemblyName = DurableAssembly.GetName().Name!;
@@ -78,8 +78,7 @@ internal sealed partial class DurableCallSites(HashSet<Assembly> applicationAsse
     {
         var type = method.DeclaringType!;
         if (type.IsGenericType) type = type.GetGenericTypeDefinition();
-        return type == typeof(Work<,,>) ||
-            (type == typeof(WorkflowContext<>) && method.Name is "Call" or "Start" or "Work") ||
+        return (type == typeof(WorkflowContext<>) && method.Name is "Call" or "Start" or "Work") ||
             (IsFSharpContext(type) && method.Name is "Call" or "Start");
     }
 
@@ -102,18 +101,12 @@ internal sealed partial class DurableCallSites(HashSet<Assembly> applicationAsse
                 var definition = parameters[parameter];
                 var parameterType = definition.ParameterType;
                 var expression = IsExpression(parameterType);
-                var continuation = target.DeclaringType?.GetGenericTypeDefinition() == typeof(Work<,,>) &&
-                    definition.Name is "then" or "gaveUp" or "while";
-                if (!expression && !continuation) continue;
+                if (!expression) continue;
 
                 var missing = false;
                 foreach (var value in args[parameter])
                 {
-                    if (continuation && value == Null) continue;
-                    if (continuation && value is MethodInfo method && method.IsStatic && !method.Name.Contains('<'))
-                        add(method, null);
-                    else if (expression && value is ExpressionValue { Call: { } call } tree &&
-                             (target.IsStatic && target.Name == "Call" ? target.GetGenericArguments()[0] : tree.Receiver) is { } service)
+                    if (value is ExpressionValue { Call: { } call, Receiver: { } service })
                         add(call, service);
                     else
                         missing = true;

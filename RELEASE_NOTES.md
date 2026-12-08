@@ -1,3 +1,12 @@
+#### 0.2.0-alpha.8 December 7th 2026 ####
+
+**Breaking changes from 0.2.0-alpha.7**
+
+* **Entity effects are records.** Issue a record with `Work.Issue` and register its handler once with `Effect` on the entity definition. Register the effect and outcome serializers. The new entity work format uses `-v3` manifests. Use clean entity storage when upgrading.
+* **Decide outcomes as commands.** Map success and give-up to concrete command cases. The runtime checks the delivery before handing the command to `Decide`. It refuses plain sends of these cases. The mapper and the decision receive the arrival time.
+* **Retry settings live on the registration.** A deploy can change the retry policy, guard and deadline for pending effects. A bounded policy requires a give-up mapper at host start.
+* **Entity method names leave the journal.** Effect types replace method pins and continuations in entity work. `DurableSurface` lists entity effect and outcome records and keeps its workflow rows. Durable-await workflows keep their existing replay keys and pins.
+
 #### 0.2.0-alpha.7 December 7th 2026 ####
 
 **Breaking changes from 0.2.0-alpha.6**

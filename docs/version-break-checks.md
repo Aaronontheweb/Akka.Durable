@@ -4,9 +4,9 @@ Part of the [Akka.Durable guide](../README.md#guide).
 
 Add the `Aaron.Akka.Durable.TestKit` package to the application's test project. Keep the approval file and workflow histories with the test sources.
 
-## Approve stored names and signatures
+## Approve effect records and workflow keys
 
-Reuse the application's Akka registration method. Pass the configured builder to TestKit. The check reads compiled method bodies and attributes. It invokes no decisions, workflows, service methods or continuations.
+Reuse the application's Akka registration method. Pass the configured builder to TestKit. The check reads effect registrations and compiled workflow call sites.
 
 ```csharp
 [Fact]
@@ -15,11 +15,11 @@ public void Stored_work_is_compatible() =>
         requireExplicitNames: true);
 ```
 
-Here `ConfigureBillingAkka()` returns the builder after it registers the entities and workflows. It needs no running host. The check follows compiled call sites from the entity deciders and workflow `Run` methods. It includes annotated methods in their assemblies. Pass extra assemblies to include annotated methods kept in a separate project.
+Here `ConfigureBillingAkka()` returns the builder after it registers the entities and workflows. It needs no running host. Entity rows list the durable entity name, effect manifest, and answer and give-up record types. Workflow rows list replay keys and signatures as before.
 
 The first run writes `billing.approved.txt.received`. Review it, copy it over `billing.approved.txt`, and commit the approved file. A later change writes a new received file when the text differs. TestKit compares plain text and prints the breaking removals and additions. It uses no external snapshot package.
 
-New entries pass the check. Review and approve them so the check protects them on later builds. Removing a stored name, renaming a CLR-derived name or changing a signature fails the check. A pinned method can move when it keeps the same name and signature. Adding a pin to a method that stored its CLR name changes its identity.
+New entries pass the check. Review and approve them so the check protects them on later builds. Removing an approved effect or changing its outcome types fails the check. Workflow rows also check stored names and signatures. A pinned method can move when it keeps the same name and signature. Adding a pin to a method that stored its CLR name changes its identity.
 
 After the first approval, give CI the approved file from the target branch or last release. Save that file at a separate path. For example, export the file with `git show "$BASE_SHA:tests/Baselines/billing.approved.txt"` before running the tests. Pass that path to `Verify`.
 
@@ -28,7 +28,7 @@ DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt",
     previousApprovedPath: previousApprovalPath, requireExplicitNames: true);
 ```
 
-This check catches a deleted line even when the method and its approved entry disappear in the same change. The one-file check compares only the current code and the file you pass it.
+This check catches a deleted line even when a registration and its approved entry disappear in the same change. The one-file check compares only the current code and the file you pass it.
 
 For a deliberate break, replace the old row with a retirement. Copy the stored name and signature from the old row. After `#`, explain why the break is safe.
 
@@ -38,7 +38,7 @@ retired: "billing.read.v1" System.Int32@System.Private.CoreLib() # All requests 
 
 Keep the quotes around names that contain spaces. An empty reason fails the check. Keep retirement rows in the approval file. The received file carries them forward and keeps any old row that still needs a decision. Use a new stored name when you change the signature of a retired name. Follow the upgrade rules before retiring an entry. See [Entity versioning](entity-versioning.md) and [Workflow versioning](workflow-versioning.md).
 
-A call made from a runtime-built expression can be too dynamic to resolve. The file shows an `unresolved:` line with its call site. Set `requireExplicitNames: true` to fail for each unresolved site and each CLR-derived name. Pass a stable name to `Define` for a workflow with a CLR-derived name. Use a direct call expression or a named static continuation at that site. Add `[Durable("name")]` to pin the method.
+A workflow call made from a runtime-built expression can be too dynamic to resolve. The file shows an `unresolved:` line with its call site. Set `requireExplicitNames: true` to fail for each unresolved site and each CLR-derived workflow name. Pass a stable name to `Define` for a workflow with a CLR-derived name. Use a direct workflow call expression at that site. Add `[Durable("name")]` to pin the method.
 
 ## Replay a recorded workflow path
 

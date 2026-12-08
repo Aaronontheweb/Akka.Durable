@@ -1,15 +1,30 @@
+using Akka.Actor;
+using Akka.Serialization;
+using Akka.Serialization.V2;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 
 namespace Akka.Durable.Tests.Fixtures;
 
 using OutboxContext = DecisionContext<OutboxState, OutboxCommand, OutboxEvent>;
-using OutboxWork = Work<OutboxState, OutboxCommand, OutboxEvent>;
 using OutboxDecision = Decision<OutboxCommand, OutboxEvent>;
 
 public sealed record OutboxState(ImmutableArray<string> Log);
-public sealed record SendMail(string Name);
-public readonly union OutboxCommand(SendMail);
+public interface IMailEffect;
+
+[AkkaSerializable(Manifest = "outbox-send-mail-v1")]
+public sealed record SendMail([property: AkkaField(0)] string Name) : IMailEffect;
+
+[AkkaSerializable(Manifest = "outbox-mail-completed-v1")]
+public sealed record MailCompleted([property: AkkaField(0)] string Line) : IMailEffect;
+
+[AkkaSerializer<IMailEffect>("outbox-effect-test", 22701)]
+public sealed partial class MailEffectsSerializer : AkkaSerializer
+{
+    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
+}
+
+public readonly union OutboxCommand(SendMail, MailCompleted);
 public sealed record Logged(string Line);
 public readonly union OutboxEvent(Logged);
 
@@ -34,21 +49,18 @@ public static class Outbox
     private static readonly BoundedRetry Policy = Retry.Every(TimeSpan.FromMilliseconds(100), attempts: 3);
 
     public static readonly EntityDefinition<OutboxState, OutboxCommand, OutboxEvent> Definition =
-        new(new EntityTypeName("outbox"), _ => new OutboxState([]), Decide, Evolve);
+        new EntityDefinition<OutboxState, OutboxCommand, OutboxEvent>(
+            new EntityTypeName("outbox"), _ => new OutboxState([]), Decide, Evolve)
+        .Effect((MailService service, SendMail e) => service.Deliver(e.Name, Durable.Delivery, Durable.Token),
+            answer: (e, attempt, _) => new MailCompleted($"delivered:{e.Name}:{attempt}"),
+            gaveUp: (e, _) => new MailCompleted($"gaveup:{e.Name}"), retry: Policy);
 
     private static OutboxDecision Decide(OutboxState state, OutboxCommand command, OutboxContext ctx) =>
         command switch
         {
-            SendMail request => ctx.None().Then(OutboxWork.Call(
-                (MailService service) => service.Deliver(request.Name, Durable.Delivery, Durable.Token),
-                Policy, with: request.Name, then: OnDelivered, gaveUp: OnGiveUp)),
+            SendMail request => ctx.Then(Work.Issue(request)),
+            MailCompleted done => ctx.Persist(new Logged(done.Line)),
         };
-
-    private static OutboxDecision OnDelivered(OutboxState state, int attempt, string name, OutboxContext ctx) =>
-        ctx.Persist(new Logged($"delivered:{name}:{attempt}"));
-
-    private static OutboxDecision OnGiveUp(OutboxState state, string name, OutboxContext ctx) =>
-        ctx.Persist(new Logged($"gaveup:{name}"));
 
     private static OutboxState Evolve(OutboxState state, OutboxEvent @event) =>
         @event switch

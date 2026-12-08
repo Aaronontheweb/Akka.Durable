@@ -5,7 +5,6 @@ using Akka.Serialization.V2;
 namespace Akka.Durable.Tests.Fixtures;
 
 using RailwayContext = DecisionContext<RailwayState, RailwayCommand, RailwayEvent>;
-using RailwayWork = Work<RailwayState, RailwayCommand, RailwayEvent>;
 using RailwayDecision = Decision<RailwayCommand, RailwayEvent>;
 
 // Two-track entity: a request becomes an effect, the effect's handler answers with one of two outcome
@@ -36,8 +35,13 @@ public sealed record Calculated([property: AkkaField(0)] int Result) : IRailwayP
 [AkkaSerializable(Manifest = "railway-calculation-failed-v1")]
 public sealed record CalculationFailed([property: AkkaField(0)] string Reason) : IRailwayProtocol;
 
+[AkkaSerializable(Manifest = "railway-calculation-answered-v1")]
+public sealed record CalculationAnswered([property: AkkaField(0)] Adjust Request, [property: AkkaField(1)] int? Result, [property: AkkaField(2)] string? Failure) : IRailwayProtocol;
+
+[AkkaSerializable(Manifest = "railway-calculation-gave-up-v1")]
+public sealed record CalculationGaveUp([property: AkkaField(0)] Adjust Request) : IRailwayProtocol;
 [AkkaSerializable(Manifest = "railway-command-v1")]
-public readonly union RailwayCommand(Adjust, BeginAdjust) : IRailwayProtocol;
+public readonly union RailwayCommand(Adjust, BeginAdjust, CalculationAnswered, CalculationGaveUp) : IRailwayProtocol;
 
 [AkkaSerializable(Manifest = "railway-added-v1")]
 public sealed record Added([property: AkkaField(0)] int Value) : IRailwayProtocol;
@@ -67,21 +71,30 @@ public sealed partial class RailwaySerializer : AkkaSerializer
 
 public static class Railway
 {
-    public static readonly EntityDefinition<RailwayState, RailwayCommand, RailwayEvent> Definition = new(
+    public static readonly EntityDefinition<RailwayState, RailwayCommand, RailwayEvent> Definition = new EntityDefinition<RailwayState, RailwayCommand, RailwayEvent>(
         new EntityTypeName("railway"), _ => new RailwayState(0), Decide,
-        (state, e) => e switch { Added added => state with { Count = state.Count + added.Value } });
+        (state, e) => e switch { Added added => state with { Count = state.Count + added.Value } })
+        .Effect((ScopedCalculator service, Calculate e) => service.TryCalculateAsync(e.By, Durable.Token),
+            answer: (e, result, _) => result switch
+            {
+                Calculated value => new CalculationAnswered(e.Request, value.Result, null),
+                CalculationFailed failed => new CalculationAnswered(e.Request, null, failed.Reason),
+            },
+            gaveUp: (e, _) => new CalculationGaveUp(e.Request), retry: Retry.Once);
 
     public static RailwayDecision Decide(RailwayState state, RailwayCommand command, RailwayContext ctx) =>
         command switch
         {
             Adjust request => ctx.None().Then(Calculate(request)),
             BeginAdjust request => ctx.Persist(new Added(request.Before)).Then(Calculate(new Adjust(request.By))),
+            CalculationAnswered answer => OnCalculated(state, ToCalculation(answer), answer.Request, ctx),
+            CalculationGaveUp failed => OnGiveUp(state, failed.Request, ctx),
         };
 
-    public static RailwayWork Calculate(Adjust request,
-        Func<RailwayState, Calculation, Adjust, RailwayContext, RailwayDecision>? then = null) =>
-        RailwayWork.Call((ScopedCalculator service) => service.TryCalculateAsync(request.By, Durable.Token),
-            Retry.Once, with: request, then: then ?? OnCalculated, gaveUp: OnGiveUp);
+    public static WorkItem Calculate(Adjust request) => Work.Issue(new Calculate(request, request.By));
+
+    public static Calculation ToCalculation(CalculationAnswered answer) => answer.Result is { } value
+        ? new Calculated(value) : new CalculationFailed(answer.Failure!);
 
     private static RailwayDecision OnCalculated(RailwayState state, Calculation result, Adjust request, RailwayContext ctx) =>
         result switch

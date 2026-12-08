@@ -32,7 +32,7 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(BellEffectsSerializer.CreateSerializerDetails).WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
             .WithResolver(_ => _resolver));
     }

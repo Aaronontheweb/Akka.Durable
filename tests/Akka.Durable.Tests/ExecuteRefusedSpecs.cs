@@ -14,18 +14,13 @@ public sealed class WorkRecoveryRefusedSpecs(ITestOutputHelper output) : Persist
     protected override void ConfigureServices(HostBuilderContext context, IServiceCollection services) =>
         services.AddSingleton<Gate>().AddSingleton<EffectRecorder>().AddScoped<ScopedRecorder>().AddCounterServices();
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_missing_operation_or_continuation_stops_recovery_and_names_the_method(bool operation)
+    [Fact]
+    public async Task An_unregistered_effect_refuses_recovery_and_names_the_record()
     {
         var ct = TestContext.Current.CancellationToken;
         var request = new IncrementViaService(3, false);
-        var call = Assert.IsType<StoredCall>(WorkRuntime.Store(Counter.Compute(request), DateTimeOffset.UnixEpoch, null));
-        const string missing = "removed.payment";
-        var changed = operation
-            ? call with { Method = call.Method with { Name = missing } }
-            : call with { Options = call.Options with { Then = call.Options.Then! with { Name = missing } } };
+        const string missing = nameof(Unregistered);
+        var changed = new StoredEffect(new Unregistered("refused"), new StoredWorkOptions(DateTimeOffset.UnixEpoch));
         var id = new EntityId("refused");
         var writer = Sys.ActorOf(Props.Create(() => new JournalScript($"counter-{id.Value}")));
         writer.Tell(new JournalScript.Append([(CounterEvent)new ServiceIncrementStarted(request), changed]), TestActor);
