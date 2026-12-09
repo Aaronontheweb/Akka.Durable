@@ -53,7 +53,7 @@ What you get:
 
 - On subscribing, the entity's current state and its sequence number. No write can fall between the subscribe and this first snapshot.
 - Then one snapshot after each write that holds at least one event, in the order of the writes. A write that holds only the library's own records, such as the acknowledgement of a handler with no answer, sends none: the state did not change.
-- Each snapshot is sent after the decision's events are committed. An in-flight call can settle later. If its continuation writes an event, that decision sends a snapshot of its own.
+- Each snapshot is sent after the decision's events are committed. An in-flight call can settle later. If deciding its outcome writes an event, that decision sends a snapshot of its own.
 - `SequenceNr` is the journal's sequence number, the same as for `GetStateAsync`. It grows from one snapshot to the next. It counts the library's records too, so a jump does not mean a missed state.
 - When the entity stops, passivates, restarts or moves to another node, the wait or the stream subscribes again by itself. It then goes on from the state the entity has at that moment. A live subscription starts a passivated entity again.
 
@@ -61,7 +61,7 @@ What it is not:
 
 - It is not durable. The subscription is held in memory, on your side and in the entity. Nothing about it is journaled, snapshotted or put in the reminder store, and nothing is sent again. When your process stops, the subscription is gone.
 - It does not give every state. The stream skips states for a slow reader, and while the entity is not running, a state that held only in that time is not seen.
-- So a reaction that must happen for every change, also after a crash, does not belong here. Record the reaction as work with a retry policy. See [Work and continuations](work-and-continuations.md).
+- So a reaction that must happen for every change, also after a crash, does not belong here. Record the reaction as work with a retry policy. See [Work and outcomes](work-and-continuations.md).
 
 During a rolling upgrade, a subscription to an entity that runs on a node with an older version of the library does not connect until that node is upgraded. Until then, a wait runs to its token.
 

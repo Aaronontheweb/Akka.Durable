@@ -32,7 +32,7 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
         base.ConfigureAkka(builder, provider);
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithCustomSerializer(BellEffectsSerializer.CreateSerializerDetails).WithLocalReminders(reminders => reminders
             .WithStorage(_ => new InMemoryReminderStorage())
             .WithResolver(_ => _resolver));
     }
@@ -102,11 +102,11 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
     private static EntityOptions ShortTimeout => EntityOptions.Default with { WorkTimeout = TimeSpan.FromMilliseconds(300) };
 
     [Theory]
-    [InlineData("throw")]
-    [InlineData("nothing")] // an answer that is the empty union is no answer
-    [InlineData("hang")] // past EntityOptions.WorkTimeout
+    [InlineData("throw", WorkGiveUpReason.RetriesExhausted)]
+    [InlineData("nothing", WorkGiveUpReason.RetriesExhausted)] // an answer that is the empty union is no answer
+    [InlineData("hang", WorkGiveUpReason.OutcomeUnknown)] // past EntityOptions.WorkTimeout: the service may still finish
     public async Task A_call_that_fails_or_runs_out_of_time_invokes_its_give_up(
-        string how)
+        string how, WorkGiveUpReason reason)
     {
         World.ReturnEmptyAnswer = how == "nothing";
         World.OnCall = (_, _, ct) => how switch
@@ -121,7 +121,7 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
 
         await AwaitLog(entity, log => log.Length == 2);
         Assert.Equal(new Ring("a", Volume: 3), Assert.Single(World.Calls).Request);
-        Assert.Equal(["asked:a", "ring-failed:a"], await LogOf(entity));
+        Assert.Equal(["asked:a", $"ring-failed:a:{reason}"], await LogOf(entity));
         Assert.Empty(await PendingOf(entity));
         Assert.Single(World.Calls);
     }
@@ -135,11 +135,12 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
         await AwaitCalls(1);
         await Kill(entity);
 
-        // The new incarnation has only the journaled effect. It decides the give-up before it answers.
+        // The new incarnation has only the journaled effect. It cannot know whether the call did its work,
+        // so it gives up with OutcomeUnknown before it answers.
         var recovered = Spawn("interrupted");
         var log = await LogOf(recovered);
 
-        Assert.Equal(["asked:a", "ring-failed:a"], log);
+        Assert.Equal(["asked:a", "ring-failed:a:OutcomeUnknown"], log);
         Assert.Empty(await PendingOf(recovered));
         Assert.Single(World.Calls); // not run again
     }
@@ -170,7 +171,7 @@ public sealed class GiveUpMappingSpecs(ITestOutputHelper output) : BellActorSpec
 
         await AwaitLog(entity, log => log.Length == 4);
         var log = await LogOf(entity);
-        Assert.Contains("ring-failed:a", log);
+        Assert.Contains("ring-failed:a:RetriesExhausted", log);
         Assert.Contains("whisper-failed:w", log);
         Assert.Equal(2, World.Calls.Count);
         Assert.Empty(await PendingOf(entity));
@@ -185,8 +186,8 @@ public sealed class GiveUpByEffectDeciderSpecs
     {
         var scenario = DeciderScenario.For(Bell.Definition).Given(new Heard("asked:a"));
         scenario.WhenWorkGaveUp(Bell.Ring("a", 9))
-            .ThenPersisted(new Heard("ring-failed:a"))
-            .ThenState(state => Assert.Equal(["asked:a", "ring-failed:a"], state.Log));
+            .ThenPersisted(new Heard("ring-failed:a:RetriesExhausted"))
+            .ThenState(state => Assert.Equal(["asked:a", "ring-failed:a:RetriesExhausted"], state.Log));
         scenario.WhenWorkGaveUp(Bell.Whisper("w")).ThenPersisted(new Heard("whisper-failed:w"));
         scenario.WhenWorkGaveUp(Bell.Flash("b")).ThenPersisted(new Heard("flash-failed:b"));
     }

@@ -81,19 +81,19 @@ public sealed class OutboxSmokeSpecs(ITestOutputHelper output) : CounterHostingS
     protected override IReminderStorage CreateReminderStorage(ActorSystem system) => _reminders;
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
+        services.AddCounterServices()
             .AddSingleton<FlakyCompute>()
             .AddScoped<IComputeService, FlakyComputeService>();
 
     private static readonly BoundedRetry Policy = Retry.Every(TimeSpan.FromMilliseconds(100), 3);
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
-        Counter.Definition with
+        (Counter.Definition with
         {
             Decide = (state, command, ctx) => command is IncrementViaService request
-                ? ctx.Persist(new ServiceIncrementStarted(request)).Then(Counter.Compute(request, Policy))
+                ? ctx.Persist(new ServiceIncrementStarted(request)).Then(Counter.Compute(request))
                 : Counter.Decide(state, command, ctx),
-        };
+        }).WithComputeRetry(Policy);
 
     private FlakyCompute Flaky => Host.Services.GetRequiredService<FlakyCompute>();
 

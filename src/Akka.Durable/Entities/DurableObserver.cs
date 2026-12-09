@@ -99,6 +99,9 @@ public enum WorkStage
     Skipped,
     Expired,
     StillFailing,
+
+    /// <summary>The work gave up because the result of its last permitted attempt never arrived.</summary>
+    OutcomeUnknown,
 }
 
 /// <summary>A change in the delivery of a recorded work request.</summary>

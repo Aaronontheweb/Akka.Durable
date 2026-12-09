@@ -1,92 +1,174 @@
 module Akka.Durable.FSharp.Tests.TypedRequestSpecs
 
-open System
+open System.Threading
 open System.Threading.Tasks
 open Akka.Durable
+open Akka.Durable.FSharp
 open Akka.Durable.TestKit
+open Akka.Serialization.V2
 open Xunit
+open Xunit.Sdk
 
 type Reply =
     | Accepted of int
-    | Rejected of string
-
-type Event = Added of int
+    | Rejected of WorkGiveUpReason
 
 type Command =
-    | Issue of Request
+    | Add of Request
+    | AddAfterFirst of Request
+    | Clear
+    | Check
 and Request =
     { Amount: int }
     interface IReplies<Command, Reply> with
-        member this.ToCommand() = Issue this
+        member this.ToCommand() = Add this
+
+type Event = Added of int | Cleared
+type State = Empty | Total of int
+type Outcome = Computed of Request * int | Failed of Request * WorkGiveUpReason
+
+[<AkkaSerializable(Manifest = "calculator-compute-v1")>]
+type Compute = { Request: Request }
+
+[<AkkaSerializable(Manifest = "calculator-notify-v1")>]
+type NotifyTotal = { Total: int }
 
 type Calculator =
-    abstract Compute: int -> Task<int>
+    abstract Compute: int * CancellationToken -> Task<int>
 
-type Context = DecisionContext<int, Command, Event>
-type Result = Decision<Command, Event>
+type Notifier =
+    abstract Send: int * CancellationToken -> Task
 
-type Continuations =
-    static member Computed(_: int, result: int, request: Request, ctx: Context) : Result =
-        ctx.Persist(Added result).Reply(request, Accepted result).ToDecision()
+let decide state command (ctx: DecisionContext<State, Command, Event>) =
+    match state, command with
+    | Empty, AddAfterFirst _ -> stash ctx
+    | _, (Add request | AddAfterFirst request) -> ctx.Then(Work.Issue({ Request = request })) |> handled
+    | Empty, Clear -> ignored ctx
+    | Total _, Clear -> ctx.Persist(Cleared) |> handled
+    | _, Check -> unhandled ctx
 
-    static member Failed(_: int, request: Request, ctx: Context) : Result =
-        ctx.None().Reply(request, Rejected "failed").ToDecision()
+let evolve state event =
+    match event with
+    | Added value ->
+        match state with
+        | Empty -> Total value
+        | Total total -> Total (total + value)
+    | Cleared -> Empty
 
-let private bind<'T when 'T :> Delegate> name =
-    match typeof<Continuations>.GetMethod(name: string) with
-    | null -> invalidOp $"Continuation {name} was not found."
-    | method -> method.CreateDelegate<'T>()
-
-let computed = bind<Func<int, int, Request, Context, Result>> "Computed"
-let failed = bind<Func<int, Request, Context, Result>> "Failed"
-
-let compute (request: Request) =
-    Work<int, Command, Event>.Call((fun (service: Calculator) -> service.Compute(request.Amount)),
-        Retry.Once, request, computed, failed)
-
-// This signature only compiles if the command supplies the Ask reply type.
-let inferAsk (entity: IEntityRef<Command>) (command: Request) : Task<Reply> =
-    entity.Ask(command)
+let onOutcome state outcome (ctx: DecisionContext<State, Command, Event>) =
+    match outcome with
+    | Computed (request, value) ->
+        let added = Added value
+        let total = match evolve state added with Total total -> total | Empty -> 0
+        ctx.Persist(added)
+            .Then(Work.Issue({ Total = total }))
+            .Reply(request, Accepted value)
+            .UnstashAll()
+        |> handled
+    | Failed (request, reason) -> ctx.Reply(request, Rejected reason) |> handled
 
 let definition =
-    EntityDefinition<int, Command, Event>(
-        EntityTypeName("fsharp"),
-        (fun _ -> 0),
-        (fun _ command ctx ->
-            match command with
-            | Issue c -> ctx.None().Then(compute c).ToDecision()),
-        (fun state (Added value) -> state + value))
+    EntityDefinition<State, Command, Event, Outcome>(
+        EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve)
+        .Effect(
+            (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, Durable.Token)),
+            answer = (fun effect result -> Computed (effect.Request, result)),
+            gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
+            retry = Retry.Once)
+        .Effect(fun (service: Notifier) (effect: NotifyTotal) -> service.Send(effect.Total, Durable.Token))
 
-[<Fact>]
-let ``record command converts to its native FSharp DU without reflection`` () =
-    let command = { Amount = 3 }
-    let contract = command :> IReplies<Command, Reply>
-    Assert.Equal(Issue command, contract.ToCommand())
+[<Theory>]
+[<InlineData("positive amount", 3)>]
+[<InlineData("negative amount", -3)>]
+let ``add issues a calculation and waits for its result`` (_caseName: string) amount =
+    let request = { Amount = amount }
+    DeciderScenario.For(definition).When(Add request).ThenNothingPersisted().Issue({ Request = request })
+    |> ignore
 
-[<Fact>]
-let ``request issues its work as data`` () =
-    let command = { Amount = 3 }
+[<Theory>]
+[<InlineData("increases the total", 7, 12)>]
+[<InlineData("decreases the total", -7, -2)>]
+let ``a calculation result updates the total and replies`` (_caseName: string) result expected =
+    let request = { Amount = 3 }
+    let scenario = DeciderScenario.For(definition)
+    let work = scenario.When(Add request).SingleEffect<Compute>()
+    scenario
+        .Given(Added 5)
+        .WhenAnswered(work, result)
+        .ThenPersisted(Added result)
+        .ThenReplied(request, Accepted result)
+        .Issue({ Total = expected })
+        .ThenState(fun state -> Assert.Equal(Total expected, state))
+    |> ignore
+
+[<Theory>]
+[<InlineData("retries exhausted", WorkGiveUpReason.RetriesExhausted)>]
+[<InlineData("deadline expired", WorkGiveUpReason.DeadlineExpired)>]
+let ``giving up replies with the reason and keeps the total`` (_caseName: string) reason =
+    let request = { Amount = 3 }
     DeciderScenario.For(definition)
-        .When(Issue command)
+        .Given(Added 5)
+        .WhenWorkGaveUp(Work.Issue({ Request = request }), reason)
         .ThenNothingPersisted()
-        .Call<Calculator>(fun service -> service.Compute(3) :> Task)
+        .ThenReplied(request, Rejected reason)
+        .ThenState(fun state -> Assert.Equal(Total 5, state))
     |> ignore
 
 [<Fact>]
-let ``success outcome persists and replies with the declared FSharp DU`` () =
-    let command = { Amount = 3 }
-    DeciderScenario.For(definition)
-        .WhenAnswered(compute command, 7)
-        .ThenPersisted(Added 7)
-        .ThenReplied(command, Accepted 7)
-        .ThenState(fun state -> Assert.Equal(7, state))
+let ``clear removes a total and ignores an empty state`` () =
+    DeciderScenario.For(definition).Given(Added 5).When(Clear)
+        .ThenPersisted(Cleared).ThenState(fun state -> Assert.Equal(Empty, state))
     |> ignore
+    DeciderScenario.For(definition).When(Clear).ThenIgnored()
 
 [<Fact>]
-let ``failure outcome replies without persisting`` () =
-    let command = { Amount = 3 }
-    DeciderScenario.For(definition)
-        .WhenWorkGaveUp(compute command)
-        .ThenNothingPersisted()
-        .ThenReplied(command, Rejected "failed")
-    |> ignore
+let ``add after first is stashed until the first total`` () =
+    let scenario = DeciderScenario.For(definition)
+    let command = AddAfterFirst { Amount = 4 }
+    scenario.When(command).ThenStashed()
+    scenario.Given(Added 2).When(command).Issue({ Request = { Amount = 4 } }) |> ignore
+
+[<Fact>]
+let ``check is unhandled`` () =
+    DeciderScenario.For(definition).When(Check).ThenUnhandled()
+
+[<Theory>]
+[<InlineData("reply union")>]
+[<InlineData("event union")>]
+[<InlineData("effect record")>]
+let ``assertions show the values in FSharp records and unions`` kind =
+    let request = { Amount = 3 }
+    let scenario = DeciderScenario.For(definition)
+    let result = scenario.WhenAnswered(scenario.When(Add request).SingleEffect<Compute>(), 71)
+    let assertion =
+        match kind with
+        | "reply union" -> fun () -> result.ThenReplied(request, Accepted 82) |> ignore
+        | "event union" -> fun () -> result.ThenPersisted(Added 82) |> ignore
+        | _ -> fun () -> result.Issue({ Total = 82 }) |> ignore
+    let error = Assert.ThrowsAny<XunitException>(assertion)
+    Assert.Contains("71", error.Message)
+    Assert.Contains("82", error.Message)
+
+[<Theory>]
+[<InlineData("decide")>]
+[<InlineData("onOutcome")>]
+let ``the scenario finds missing effect registrations in FSharp functions`` origin =
+    let incomplete =
+        let baseDefinition =
+            EntityDefinition<State, Command, Event, Outcome>(
+                EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve)
+        if origin = "decide" then
+            baseDefinition.Effect(fun (_: Notifier) (_: NotifyTotal) -> Task.CompletedTask)
+        else
+            baseDefinition.Effect(fun (_: Calculator) (_: Compute) -> Task.CompletedTask)
+    let error = Assert.Throws<System.InvalidOperationException>(fun () -> DeciderScenario.For(incomplete) |> ignore)
+    let expected = if origin = "decide" then "Compute" else "NotifyTotal"
+    Assert.Contains("no effect handler", error.Message)
+    Assert.Contains(expected, error.Message)
+
+[<Fact>]
+let ``registration rejects an inferred object effect parameter`` () =
+    let error =
+        Assert.Throws<System.InvalidOperationException>(fun () ->
+            definition.Effect(fun (_: Notifier) _ -> Task.CompletedTask) |> ignore)
+    Assert.Contains("Type the effect parameter", error.Message)

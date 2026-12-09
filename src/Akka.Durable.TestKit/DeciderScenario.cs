@@ -15,23 +15,46 @@ namespace Akka.Durable.TestKit;
 /// </example>
 public static class DeciderScenario
 {
+    /// <summary>Checks the definition and starts a scenario.</summary>
     public static DeciderScenario<TState, TCommand, TEvent> For<TState, TCommand, TEvent>(
-        EntityDefinition<TState, TCommand, TEvent> definition) => new(definition);
+        EntityDefinition<TState, TCommand, TEvent> definition) =>
+        new(definition);
+
+    /// <summary>Checks the definition and starts a scenario. Optionally requires explicit effect manifests.</summary>
+    public static DeciderScenario<TState, TCommand, TEvent> For<TState, TCommand, TEvent>(
+        EntityDefinition<TState, TCommand, TEvent> definition, bool requireExplicitNames) =>
+        new(definition, requireExplicitNames);
 }
 
-public sealed partial class DeciderScenario<TState, TCommand, TEvent>(
-    EntityDefinition<TState, TCommand, TEvent> definition)
+public sealed partial class DeciderScenario<TState, TCommand, TEvent>
 {
-    private ImmutableArray<TEvent> _history = [];
+    private readonly EntityDefinition<TState, TCommand, TEvent> _definition;
+    private readonly ImmutableArray<TEvent> _history = [];
     private EntityId _entityId = new("test-entity");
     private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    /// <summary>Prior events, folded through Evolve starting from InitialState.</summary>
-    public DeciderScenario<TState, TCommand, TEvent> Given(params TEvent[] history)
+    public DeciderScenario(EntityDefinition<TState, TCommand, TEvent> definition)
+        : this(definition, requireExplicitNames: true)
     {
-        _history = [.. history];
-        return this;
     }
+
+    public DeciderScenario(EntityDefinition<TState, TCommand, TEvent> definition, bool requireExplicitNames)
+    {
+        definition.ValidateEffects(requireExplicitNames);
+        definition.ValidateIssuedEffectRegistrations();
+        _definition = definition;
+    }
+
+    private DeciderScenario(DeciderScenario<TState, TCommand, TEvent> original, ImmutableArray<TEvent> history)
+    {
+        _definition = original._definition;
+        _history = history;
+        _entityId = original._entityId;
+        _now = original._now;
+    }
+
+    /// <summary>Starts a new scenario with these prior events, folded through Evolve from InitialState.</summary>
+    public DeciderScenario<TState, TCommand, TEvent> Given(params TEvent[] history) => new(this, [.. history]);
 
     public DeciderScenario<TState, TCommand, TEvent> ForEntity(EntityId entityId)
     {
@@ -49,13 +72,21 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>(
     public DeciderOutcome<TState, TCommand, TEvent> When(TCommand command)
     {
         var (state, context) = Recover();
-        return new DeciderOutcome<TState, TCommand, TEvent>(definition, state, definition.Decide(state, command, context));
+        return CheckDecision(state, _definition.Decide(state, command, context));
+    }
+
+    private DeciderOutcome<TState, TCommand, TEvent> CheckDecision(TState state, Decision<TCommand, TEvent> decision)
+    {
+        foreach (var work in decision.WorkItems())
+            if (work.Request is EffectRequest issued)
+                _definition.EffectFor(issued.Effect.GetType());
+        return new DeciderOutcome<TState, TCommand, TEvent>(_definition, state, decision);
     }
 
     private (TState State, DecisionContext<TState, TCommand, TEvent> Context) Recover()
     {
-        var state = _history.Aggregate(definition.InitialState(_entityId), definition.Evolve);
-        return (state, new DecisionContext<TState, TCommand, TEvent>(_entityId, definition.TypeName, _now));
+        var state = _history.Aggregate(_definition.InitialState(_entityId), _definition.Evolve);
+        return (state, new DecisionContext<TState, TCommand, TEvent>(_entityId, _definition.TypeName, _now));
     }
 }
 
@@ -72,12 +103,14 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>(
 
     public ImmutableArray<EntityEffect> Effects => Handled.Effects.IsDefault ? [] : Handled.Effects;
 
+    /// <summary>Asserts that the decision persists exactly these events in order.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenPersisted(params TEvent[] expected)
     {
         Assert.Equal(expected, Handled.Events.IsDefault ? [] : Handled.Events);
         return this;
     }
 
+    /// <summary>Asserts that the decision persists no events.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenNothingPersisted() => ThenPersisted();
 
     /// <summary>Asserts on the state after the decision's events are evolved.</summary>
@@ -87,25 +120,31 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>(
         return this;
     }
 
+    /// <summary>Asserts that the decision sends the expected reply of the type declared by the command.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenReplied<TReply>(IReplies<TCommand, TReply> command, TReply expected)
         where TReply : notnull
     {
         ArgumentNullException.ThrowIfNull(command);
-        Assert.Contains(Effects, e => e.Value is ReplyEffect r && Equals(r.Response, expected));
+        Assert.Contains<object>(expected, Effects.Select(e => e.Value).OfType<ReplyEffect>().Select(r => r.Response));
         return this;
     }
 
     /// <summary>
-    /// Asserts the ordered sequence of effect kinds. Effects that hold delegates (Run) can't be
-    /// compared by value, so ordering is checked by type; inspect <see cref="Effects"/> for detail.
+    /// Asserts the ordered types of effects, excluding replies. Check reply values with <see cref="ThenReplied{TReply}"/>.
     /// </summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenEffects(params Type[] expectedEffectTypes)
     {
-        Assert.Equal(expectedEffectTypes, Effects.Select(e => e.Value!.GetType()));
+        Assert.Equal(expectedEffectTypes, Effects.Select(e => e.Value).Where(value => value is not ReplyEffect)
+            .Select(value => value!.GetType()));
         return this;
     }
 
+    /// <summary>Asserts that the decision acknowledges the message without any change.</summary>
     public void ThenIgnored() => Assert.True(decision is Ignored, $"Expected Ignored but got {decision.Value}");
+
+    /// <summary>Asserts that the decider does not handle the message.</summary>
     public void ThenUnhandled() => Assert.True(decision is NotHandled, $"Expected NotHandled but got {decision.Value}");
+
+    /// <summary>Asserts that the decision defers the message until UnstashAll.</summary>
     public void ThenStashed() => Assert.True(decision is Stashed, $"Expected Stashed but got {decision.Value}");
 }

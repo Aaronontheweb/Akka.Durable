@@ -70,6 +70,29 @@ internal static class StartupProbe
 public sealed class GiveUpStartupSpecs
 {
     [Theory]
+    [InlineData("a bounded policy")]
+    [InlineData("a guard")]
+    [InlineData("a deadline")]
+    public async Task A_stop_condition_without_a_give_up_mapping_fails_at_host_start(string condition)
+    {
+        var definition = Counter.Definition.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token));
+        var effect = definition.Effects[typeof(Noop)];
+        var invalid = condition switch
+        {
+            "a bounded policy" => effect with { Retry = Retry.Once },
+            "a guard" => effect with { Guard = (_, _) => false },
+            "a deadline" => effect with { Deadline = _ => DateTimeOffset.UnixEpoch },
+            _ => throw new ArgumentOutOfRangeException(nameof(condition)),
+        };
+        definition = definition with { Effects = definition.Effects.SetItem(typeof(Noop), invalid) };
+        var error = await StartupProbe.Start(services => services.AddSingleton<Gate>(),
+            builder => StartupProbe.HostCounter(builder, definition));
+
+        Assert.Contains(StartupProbe.Messages(error), message =>
+            message.Contains($"Effect<Noop> has {condition}") && message.Contains("Add gaveUp:"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Registered_services_do_not_change_hosting_requirements_before_work_is_issued(bool withWorkflow)

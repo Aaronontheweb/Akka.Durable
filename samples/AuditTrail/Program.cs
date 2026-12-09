@@ -15,9 +15,8 @@ builder.Services.AddAuditTrail();
 builder.Services.AddAkka("audit-trail", akka => akka
     .WithInMemoryJournal()
     .WithInMemorySnapshotStore()
-    .WithLocalReminders(reminders => reminders
+    .WithDurableEntityReminders(reminders => reminders
         .WithStorage(_ => new InMemoryReminderStorage())
-        .WithResolver(system => new DurableEntityReminderResolver(system))
         .WithSettings(new ReminderSettings { MaxSlippage = TimeSpan.FromMilliseconds(500) }))
     .WithShop(expireAfter)
     .WithAuditCollector());

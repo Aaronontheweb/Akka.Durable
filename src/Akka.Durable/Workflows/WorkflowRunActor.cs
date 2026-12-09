@@ -550,7 +550,7 @@ internal sealed partial class WorkflowRunActor<TInput, TSignal, TOutcome> : Dura
     private async Task<object?> Invoke(WorkflowCallRequest call, WorkDelivery delivery, CancellationToken cancellation)
     {
         await using var scope = _services.CreateAsyncScope();
-        return await WorkRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, scope.ServiceProvider, delivery,
+        return await WorkflowCallRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, scope.ServiceProvider, delivery,
             cancellation).ConfigureAwait(false);
     }
 

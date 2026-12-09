@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
@@ -24,6 +25,16 @@ public static class WorkflowHosting
         where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
         Host(builder, workflow, sharding, options, static signal => typeof(IUnion).IsAssignableFrom(signal));
 
+    /// <summary>Preserves methods on a container of durable-await workflow pins when trimming.</summary>
+    public static AkkaConfigurationBuilder WithDurableMethodContainer(this AkkaConfigurationBuilder builder,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods |
+                                    DynamicallyAccessedMemberTypes.NonPublicMethods)] Type type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        DurableEntityHostingExtensions.SurfaceSourcesFor(builder).Containers.Add(type);
+        return builder;
+    }
+
     internal static AkkaConfigurationBuilder Host<TInput, TSignal, TOutcome>(
         AkkaConfigurationBuilder builder, WorkflowType<TInput, TSignal, TOutcome> workflow,
         ShardedHosting? sharding, EntityOptions? options, Func<Type, bool> isSignalUnion,
@@ -39,8 +50,12 @@ public static class WorkflowHosting
         if (sharding is not null) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.NumberOfShards);
         if (!Names.GetOrCreateValue(builder).Add(name.Value))
             throw new InvalidOperationException($"Workflow [{name.Value}] is registered twice. Choose a unique workflow name.");
-        DurableEntityHostingExtensions.ConfigureWorkMethods(builder).Workflows
-            .Add(name.Value, (workflow.ImplementationType, workflow.HasExplicitName));
+        var sources = DurableEntityHostingExtensions.SurfaceSourcesFor(builder);
+        if (sources.Workflows.Count == 0)
+            builder.WithActors((_, _, resolver) => WorkflowMethodPins.Validate(
+                sources.Workflows.Values.Select(entry => entry.Implementation), sources.Containers,
+                resolver.GetService<IServiceProvider>().GetService<IServiceProviderIsService>()));
+        sources.Workflows.Add(name.Value, (workflow.ImplementationType, workflow.HasExplicitName));
         DurableEntityHostingExtensions.AddFrameworkSerializerOnce(builder);
         ReminderMessageTypes.Register<RunWake>();
 

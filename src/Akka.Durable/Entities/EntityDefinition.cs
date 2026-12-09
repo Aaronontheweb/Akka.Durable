@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Akka.Durable;
 
@@ -50,7 +52,10 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     public NotHandled Unhandled() => Decisions.Unhandled();
     public Stashed Stash() => Decisions.Stash();
 
-    /// <summary>Asks for another attempt of the same work from its answer continuation.</summary>
+    /// <summary>The delivery that produced this effect outcome.</summary>
+    public WorkDelivery? Work { get; init; }
+
+    /// <summary>Asks for another attempt of the same work when deciding its answer.</summary>
     public Handled<TCommand, TEvent> RetryLater() => None() with { RetryRequested = true };
 }
 
@@ -60,7 +65,7 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
 /// <param name="Decide">What a command means in a state: the events to persist and the effects to run.</param>
 /// <param name="Evolve">The state after an event.</param>
 /// <param name="Options">Settings of the entity type: shards, passivation, snapshots, the time limit of an effect.</param>
-public sealed record EntityDefinition<TState, TCommand, TEvent>(
+public record EntityDefinition<TState, TCommand, TEvent>(
     EntityTypeName TypeName,
     Func<EntityId, TState> InitialState,
     Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
@@ -69,6 +74,40 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
 {
     /// <summary>Addresses an entity of this type for durable work.</summary>
     public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
+
+    internal ImmutableDictionary<Type, EffectRegistration<TState>> Effects { get; init; } =
+        ImmutableDictionary<Type, EffectRegistration<TState>>.Empty;
+
+    internal EffectRegistration<TState> EffectFor(Type type) =>
+        Effects.TryGetValue(type, out var effect) ? effect :
+            throw new InvalidOperationException($"Entity [{TypeName.Value}] has no effect handler for {type}. " +
+                $"Add .Effect((YourService service, {type.Name} effect) => ...) to its definition.");
+
+    internal void ValidateEffects(bool requireExplicitNames)
+    {
+        foreach (var effect in Effects.Values)
+        {
+            effect.Validate(TypeName);
+            if (requireExplicitNames && EffectNames.ExplicitManifest(effect.EffectType) is null)
+                throw new InvalidOperationException(EffectNames.MissingManifest(effect.EffectType));
+        }
+    }
+
+    internal void ValidateIssuedEffectRegistrations()
+    {
+        var issued = EntityWorkTypes.IssuedBy(Decide.Method);
+        if (OutcomeMethod is { } onOutcome)
+            issued = issued.Concat(EntityWorkTypes.IssuedBy(onOutcome));
+        foreach (var type in issued.Distinct())
+            EffectFor(type);
+    }
+
+    internal virtual Type? OutcomeType => null;
+    internal virtual MethodInfo? OutcomeMethod => null;
+
+    internal virtual Decision<TCommand, TEvent> DecideOutcome(
+        TState state, object outcome, DecisionContext<TState, TCommand, TEvent> context) =>
+        throw new InvalidOperationException($"Entity [{TypeName.Value}] has no OnOutcome function.");
 
     internal ImmutableDictionary<Type, Func<object, TCommand>> Accepted { get; init; } =
         ImmutableDictionary<Type, Func<object, TCommand>>.Empty;
@@ -99,6 +138,46 @@ public sealed record EntityDefinition<TState, TCommand, TEvent>(
         command = default;
         return false;
     }
+}
+
+/// <summary>An entity with a separate protocol and decision function for effect outcomes.</summary>
+/// <param name="TypeName">The entity type's stable name.</param>
+/// <param name="InitialState">The state of an entity that has no events yet.</param>
+/// <param name="Decide">Decides the events and effects for a command.</param>
+/// <param name="OnOutcome">Decides the events and effects for an effect answer or give-up.</param>
+/// <param name="Evolve">Returns the state after an event.</param>
+/// <param name="Options">Settings for this entity type.</param>
+public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome>(
+    EntityTypeName TypeName,
+    Func<EntityId, TState> InitialState,
+    Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
+    Func<TState, TOutcome, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> OnOutcome,
+    Func<TState, TEvent, TState> Evolve,
+    EntityOptions? Options = null)
+    : EntityDefinition<TState, TCommand, TEvent>(TypeName, InitialState, Decide, Evolve, Options)
+    where TOutcome : notnull
+{
+    internal override Type OutcomeType => typeof(TOutcome);
+    internal override MethodInfo OutcomeMethod => OnOutcome?.Method ??
+        throw new InvalidOperationException($"Entity [{TypeName.Value}] requires an OnOutcome function.");
+
+    internal override Decision<TCommand, TEvent> DecideOutcome(
+        TState state, object outcome, DecisionContext<TState, TCommand, TEvent> context)
+    {
+        var decision = OnOutcome(state, (TOutcome)outcome, context);
+        if (decision is NotHandled || decision.Value is null)
+        {
+            var type = (outcome is IUnion { Value: { } value } ? value : outcome).GetType();
+            throw new InvalidOperationException($"Entity [{TypeName.Value}] OnOutcome did not handle {type.Name}. " +
+                "Handle this outcome or return ctx.Ignore() to acknowledge it.");
+        }
+        return decision;
+    }
+
+    /// <inheritdoc cref="EntityDefinition{TState,TCommand,TEvent}.Accepts{TMessage}"/>
+    public new EntityDefinition<TState, TCommand, TEvent, TOutcome> Accepts<TMessage>(Func<TMessage, TCommand> wrap)
+        where TMessage : notnull =>
+        (EntityDefinition<TState, TCommand, TEvent, TOutcome>)base.Accepts(wrap);
 }
 
 public sealed record EntityOptions

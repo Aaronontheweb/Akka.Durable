@@ -20,16 +20,16 @@ public sealed class RetryWakeFailureSpecs(ITestOutputHelper output) : CounterHos
     protected override IReminderStorage CreateReminderStorage(ActorSystem system) => _store;
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton<IComputeService>(_service);
+        services.AddCounterServices().AddSingleton<IComputeService>(_service);
 
-    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => Counter.Definition with
+    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => (Counter.Definition with
     {
         Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(2) },
         Decide = (state, command, ctx) => command is IncrementViaService request
             ? ctx.Persist(new ServiceIncrementStarted(request))
-                .Then(Counter.Compute(request, Retry.Every(Delay, 3))).Reply(request, new Accepted())
+                .Then(Counter.Compute(request)).Reply(request, new Accepted())
             : Counter.Decide(state, command, ctx),
-    };
+    }).WithComputeRetry(Retry.Every(Delay, 3));
 
     [Fact]
     public async Task The_original_backstop_recovers_work_after_a_retry_wake_write_is_refused()

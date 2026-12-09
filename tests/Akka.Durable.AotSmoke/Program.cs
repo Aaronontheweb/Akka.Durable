@@ -1,7 +1,6 @@
 using Akka.Durable;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using CalculatorWork = Akka.Durable.Work<int, Command, Event>;
 
 var command = new Calculate(3);
 if (command.ToCommand() is not Calculate { Value: 3 })
@@ -14,11 +13,20 @@ Decision<Command, Event> reply = context.Persist(new Added(3)).Reply(command, ne
 if (reply is not Handled<Command, Event> { Events.Length: 1, Effects: [ReplyEffect { Response: Reply { Value: Answer { Value: 3 } } }] })
     throw new InvalidOperationException("Typed reply construction failed.");
 
-var work = CalculatorWork.Call((Calculator service) => service.CalculateAsync(command.Value, SmokeMode.Calculate, Durable.Token),
-    Retry.Once, with: command, then: Continuations.Calculated, gaveUp: Continuations.GaveUp);
-Decision<Command, Event> issued = context.Then(work);
-if (issued is not Handled<Command, Event> { Effects: [WorkEffect { Work: CalculatorWork }] })
-    throw new InvalidOperationException("Durable call construction failed.");
+var definition = new EntityDefinition<int, Command, Event, Outcome>(new EntityTypeName("aot"), _ => 0,
+    (_, cmd, ctx) => cmd switch
+    {
+        Calculate request => ctx.Then(Work.Issue(new Compute(request.Value, SmokeMode.Calculate))),
+    },
+    (_, outcome, ctx) => outcome switch
+    {
+        Calculated completed => ctx.Persist(new Added(completed.Value)),
+        CalculationFailed => ctx.Ignore(),
+    }, (_, evt) => evt is Added added ? added.Value : 0)
+    .Effect((Calculator service, Compute e) => service.CalculateAsync(e.Value, e.Mode, Durable.Token),
+        answer: (_, result) => new Calculated(result), gaveUp: (_, _) => new CalculationFailed(), retry: Retry.Once);
+var issued = definition.Decide(0, command, context);
+var work = issued.WorkItems().Single();
 
 var target = new EntityDefinition<int, Command, Event>(new EntityTypeName("target"), _ => 0,
     (_, _, ctx) => ctx.Ignore(), (state, _) => state);
@@ -31,20 +39,20 @@ using var provider = services.BuildServiceProvider();
 var health = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync();
 if (health.Entries["akka-durable-entity-recovery"].Status != HealthStatus.Healthy)
     throw new InvalidOperationException("The recovery health check failed with no entities in backoff.");
-var index = WorkMethodIndex.Build([typeof(Continuations)], [], new WorkServiceTypes(services));
-var stored = (StoredCall)WorkRuntime.Store(work, context.UtcNow, null, index);
-if (!stored.Method.IsPinned || stored.Method.DeclaringType is not null || stored.Method.Assembly is not null)
-    throw new InvalidOperationException("A pinned operation retained a declaring type.");
-if (stored.BusinessArguments is not [3, SmokeMode.Calculate]
-    || stored.Arguments.Length != 3)
-    throw new InvalidOperationException("The business view of the stored call lost a value.");
+var stored = (StoredEffect)work.Inspect();
+if (stored.Effect is not Compute { Value: 3, Mode: SmokeMode.Calculate })
+    throw new InvalidOperationException("The stored work lost the effect record.");
 if (WorkValues.Decode(WorkValues.Encode(SmokeMode.Calculate)) is not SmokeMode.Calculate)
     throw new InvalidOperationException("The framework enum codec lost a value.");
-var result = await WorkRuntime.Call(stored, index, provider, new WorkDelivery("smoke", 1), CancellationToken.None);
-var method = WorkRuntime.Continuation(stored.Options.Then, index)!;
-if (WorkRuntime.Continue(method, 0, command, context, hasAnswer: true, result) is not
+
+var delivery = new WorkDelivery("smoke", 1);
+var effectContext = new EffectContext(null!, delivery, CancellationToken.None, null);
+var effect = definition.EffectFor(stored.Effect.GetType());
+var result = await Durable.Invoke(effectContext, () => effect.Invoke(stored.Effect, provider, effectContext));
+var completed = effect.Answer!(stored.Effect, result);
+if (definition.DecideOutcome(0, completed, context with { Work = delivery }) is not
     Handled<Command, Event> { Events: [{ Value: Added { Value: 3 } }] })
-    throw new InvalidOperationException("Pinned dispatch or continuation lookup failed.");
+    throw new InvalidOperationException("Effect dispatch or answer mapping failed.");
 
 var workflow = SmokeWorkflow.Definition.Activate(provider);
 var workflowId = new WorkflowId("smoke");
@@ -55,7 +63,7 @@ if (workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflo
     throw new InvalidOperationException("The workflow did not suspend at its durable call.");
 if (pending.Key.Target is not null || pending.Key.Operation?.StartsWith("smoke.calculate ", StringComparison.Ordinal) != true)
     throw new InvalidOperationException("The workflow step key did not use its durable name.");
-var answer = await WorkRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, provider,
+var answer = await WorkflowCallRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, provider,
     new WorkDelivery("smoke/1", 1), CancellationToken.None);
 journal.Add(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.Value).WithAnswer(answer));
 var secondReplay = new WorkflowReplay(journal);
@@ -81,27 +89,22 @@ if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWork
     || stoppedOutcome != -1)
     throw new InvalidOperationException("The handle did not replay the stopped call.");
 
-Console.WriteLine("Native AOT smoke passed: typed work, enum arguments, pinned dispatch, continuation lookup, plain call and call handle replay, and recovery health.");
+Console.WriteLine("Native AOT smoke passed: effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, and recovery health.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>
 {
     public Command ToCommand() => new(this);
 }
 public readonly union Command(Calculate);
+public readonly union Outcome(Calculated, CalculationFailed);
+public sealed record Compute(int Value, SmokeMode Mode);
+public sealed record Calculated(int Value);
+public sealed record CalculationFailed;
 public sealed record Added(int Value);
 public readonly union Event(Added);
 public sealed record Answer(int Value);
 public sealed record Rejected(string Reason);
 public readonly union Reply(Answer, Rejected);
-public static class Continuations
-{
-    [Durable("smoke.calculated")]
-    public static Decision<Command, Event> Calculated(int state, int result, Calculate request,
-        DecisionContext<int, Command, Event> context) => context.Persist(new Added(result));
-    public static Decision<Command, Event> GaveUp(int state, Calculate request,
-        DecisionContext<int, Command, Event> context) => context.Ignore();
-}
-
 public enum SmokeMode { Calculate = -3 }
 
 public sealed class Calculator

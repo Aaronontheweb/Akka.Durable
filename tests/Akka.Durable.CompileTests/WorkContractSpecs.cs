@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace Akka.Durable.CompileTests;
@@ -20,12 +19,14 @@ public sealed class WorkContractSpecs
         using System.Threading;
         using System.Threading.Tasks;
         using Akka.Durable;
-        using IntentWork = Akka.Durable.Work<IntentState, IntentCommand, IntentEvent>;
         using IntentDecision = Akka.Durable.Decision<IntentCommand, IntentEvent>;
         using IntentContext = Akka.Durable.DecisionContext<IntentState, IntentCommand, IntentEvent>;
 
         public sealed record IntentState;
-        public sealed record IntentCommand;
+        public record IntentCommand;
+        public sealed record ChargeAnswered(Asked Request, bool Success);
+        public sealed record ChargeFailed(Asked Request, WorkGiveUpReason Reason);
+        public readonly union IntentOutcome(ChargeAnswered, ChargeFailed);
         public sealed record IntentEvent;
         public sealed record CardPayment;
         public sealed record Asked(string Payment, int Attempt, DateTimeOffset ChosenAt);
@@ -38,7 +39,7 @@ public sealed class WorkContractSpecs
         public readonly union PaymentSignal(VoidRequested);
         public readonly union CampaignSignal(ReminderRequested);
 
-        public interface IStripeCharges
+        public interface ICharges
         {
             Task<ConfirmAnswer> Confirm(string payment, CardPayment card, int attempt, CancellationToken token);
         }
@@ -48,23 +49,35 @@ public sealed class WorkContractSpecs
             private static readonly BoundedRetry ChargePolicy = Retry.Once;
             private static readonly TimeSpan ChargeKeyTrustedFor = TimeSpan.FromDays(1);
 
-            public static IntentWork Confirm(CardPayment p, Asked asked) =>
-                IntentWork.Call((IStripeCharges s) => s.Confirm(asked.Payment!, p, asked.Attempt, Durable.Token),
-                    ChargePolicy, with: asked,
-                    @while: StillCharging,
-                    notAfter: asked.ChosenAt + ChargeKeyTrustedFor,
-                    then: OnConfirmed, gaveUp: OnConfirmGaveUp);
+            public static WorkItem Confirm(CardPayment p, Asked asked) =>
+                Work.Issue(new ConfirmCharge(p, asked));
 
-            public static IntentDecision OnConfirmed(IntentState state, ConfirmAnswer answer, Asked asked, IntentContext ctx) =>
+            public sealed record ConfirmCharge(CardPayment Card, Asked Request);
+
+            public static readonly EntityDefinition<IntentState, IntentCommand, IntentEvent, IntentOutcome> Definition =
+                new EntityDefinition<IntentState, IntentCommand, IntentEvent, IntentOutcome>(
+                    new EntityTypeName("payment"), _ => new IntentState(), (_, _, ctx) => ctx.Ignore(),
+                    (_, outcome, ctx) => outcome switch
+                    {
+                        ChargeAnswered => ctx.Ignore(),
+                        ChargeFailed => ctx.Ignore(),
+                    }, (state, _) => state)
+                .Effect((ICharges service, ConfirmCharge effect) =>
+                        service.Confirm(effect.Request.Payment, effect.Card, effect.Request.Attempt, Durable.Token),
+                    answer: OnConfirmed, gaveUp: OnConfirmGaveUp,
+                    retry: ChargePolicy,
+                    @while: (_, e) => e.Request.Attempt > 0,
+                    notAfter: e => e.Request.ChosenAt + ChargeKeyTrustedFor);
+
+            public static IntentOutcome OnConfirmed(ConfirmCharge effect, ConfirmAnswer answer) =>
                 answer switch
                 {
-                    Confirmed => new IntentDecision(),
-                    Declined => new IntentDecision(),
+                    Confirmed => new ChargeAnswered(effect.Request, true),
+                    Declined => new ChargeAnswered(effect.Request, false),
                 };
 
-            public static IntentDecision OnConfirmGaveUp(IntentState state, Asked asked, IntentContext ctx) => new();
-
-            private static bool StillCharging(IntentState state, Asked asked) => asked.Attempt > 0;
+            public static IntentOutcome OnConfirmGaveUp(ConfirmCharge effect, WorkGaveUp failure) =>
+                new ChargeFailed(effect.Request, failure.Reason);
 
             public static void SendSignal(WorkflowType<CardPayment, PaymentSignal, IntentEvent> workflow) =>
                 workflow.Of(new WorkflowId("payment-1")).Signal(new VoidRequested());
@@ -74,18 +87,64 @@ public sealed class WorkContractSpecs
         }
         """;
 
-    [Fact]
-    public void Call_infers_service_result_and_context_from_typed_lambda_and_named_methods()
+    [Theory]
+    [InlineData("answer: OnConfirmed", "answer: (_, _) => new IntentCommand()")]
+    [InlineData("gaveUp: OnConfirmGaveUp", "gaveUp: (_, _) => new IntentCommand()")]
+    public void Effect_mappers_cannot_return_a_command(string before, string after)
     {
-        var (compilation, caller) = Compile(Caller);
-        Assert.Empty(Problems(compilation));
+        Assert.Empty(Problems(Compile(Caller).Compilation));
+        var invalid = Caller.Replace(before, after, StringComparison.Ordinal);
+        Assert.Contains(Problems(Compile(invalid).Compilation), diagnostic =>
+            diagnostic.Id == "CS0029" && diagnostic.GetMessage().Contains("IntentOutcome", StringComparison.Ordinal));
+    }
 
-        var cancellationToken = TestContext.Current.CancellationToken;
-        var call = caller.GetRoot(cancellationToken).DescendantNodes().OfType<InvocationExpressionSyntax>()
-            .Single(node => node.Expression.ToString() == "IntentWork.Call");
-        var factory = Assert.IsAssignableFrom<IMethodSymbol>(
-            compilation.GetSemanticModel(caller).GetSymbolInfo(call, cancellationToken).Symbol);
-        Assert.Equal(new[] { "IStripeCharges", "ConfirmAnswer", "Asked" }, factory.TypeArguments.Select(type => type.Name));
+    [Theory]
+    [InlineData("result with bounded retries", true, "retry: Retry.Once")]
+    [InlineData("result with a guard", true, "@while: (_, _) => true")]
+    [InlineData("result with a deadline", true, "notAfter: _ => DateTimeOffset.UnixEpoch")]
+    [InlineData("completion with bounded retries", false, "retry: Retry.Once")]
+    [InlineData("completion with a guard", false, "@while: (_, _) => true")]
+    [InlineData("completion with a deadline", false, "notAfter: _ => DateTimeOffset.UnixEpoch")]
+    public void Effects_that_can_give_up_require_a_mapper(string caseName, bool withResult, string stop)
+    {
+        var handler = withResult ? "Task.FromResult(1), answer: (_, result) => result" : "Task.CompletedTask";
+        string Source(string mapper) => $$"""
+            using System;
+            using System.Threading.Tasks;
+            using Akka.Durable;
+            sealed record Send;
+            static class Setup
+            {
+                static object Register(EntityDefinition<int, int, int, int> definition) =>
+                    definition.Effect((EffectContext ctx, Send effect) => {{handler}}, {{stop}}{{mapper}});
+            }
+            """;
+        var valid = Source(", gaveUp: (_, failure) => failure.Delivery.Attempt");
+        Assert.Empty(Problems(Compile(valid).Compilation));
+        var errors = Problems(Compile(Source("")).Compilation).ToArray();
+        Assert.True(errors.Length > 0, $"{caseName} compiles without a give-up mapper.");
+    }
+
+    [Theory]
+    [InlineData("retry: Retry.Once")]
+    [InlineData("@while: (_, _) => true")]
+    [InlineData("notAfter: _ => DateTimeOffset.UnixEpoch")]
+    public void Ack_only_entities_accept_only_unbounded_effects(string stop)
+    {
+        var source = $$"""
+            using System;
+            using System.Threading.Tasks;
+            using Akka.Durable;
+            sealed record Send;
+            static class Setup
+            {
+                static object Register(EntityDefinition<int, int, int> definition) =>
+                    definition.Effect((EffectContext ctx, Send effect) => Task.CompletedTask, {{stop}});
+            }
+            """;
+        Assert.Empty(Problems(Compile(source.Replace(stop,
+            "retry: Retry.UntilAcknowledged(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1))", StringComparison.Ordinal)).Compilation));
+        Assert.Contains(Problems(Compile(source).Compilation), error => error.Id is "CS1503" or "CS1739" or "CS0411");
     }
 
     [Theory]
@@ -116,23 +175,22 @@ public sealed class WorkContractSpecs
     }
 
     [Theory]
-    [InlineData("WorkGiveUpReason", true)]
+    [InlineData("WorkGaveUp", true)]
     [InlineData("string", false)]
     public void Give_up_can_take_a_typed_reason(string reasonType, bool valid)
     {
-        var source = Caller.Replace("OnConfirmGaveUp(IntentState state, Asked asked",
-            $"OnConfirmGaveUp(IntentState state, {reasonType} reason, Asked asked", StringComparison.Ordinal);
+        var source = Caller.Replace("OnConfirmGaveUp(ConfirmCharge effect, WorkGaveUp failure",
+            $"OnConfirmGaveUp(ConfirmCharge effect, {reasonType} failure", StringComparison.Ordinal);
         var (compilation, _) = Compile(source);
         if (valid)
             Assert.Empty(Problems(compilation));
         else
-            Assert.Contains(Problems(compilation), diagnostic => diagnostic.Id is "CS0123" or "CS1503");
+            Assert.Contains(Problems(compilation), diagnostic => diagnostic.Id is "CS0123" or "CS1503" or "CS0411");
     }
 
     [Theory]
-    [InlineData("Asked asked, IntentContext ctx) =>\n        answer switch", "string asked, IntentContext ctx) =>\n        answer switch", "CS1503|CS0123")]
+    [InlineData("ConfirmAnswer answer", "object answer", "CS0123|CS8509")]
     [InlineData("union ConfirmAnswer(Confirmed, Declined)", "union ConfirmAnswer(Confirmed, Declined, Pending)", "CS8509")]
-    [InlineData("then: OnConfirmed, gaveUp: OnConfirmGaveUp", "then: OnConfirmed", "CS1503|CS7036|CS1929")]
     [InlineData("Signal(new VoidRequested())", "Signal(new ReminderRequested())", "CS1503")]
     public void Incorrect_work_fails_at_the_call_site_or_continuation(string before, string after, string expected)
     {
@@ -145,8 +203,8 @@ public sealed class WorkContractSpecs
                 $"The replacement did not change Caller.cs. Check the text to replace:{Environment.NewLine}{before}");
 
             var (compilation, _) = Compile(modified);
-            var diagnostic = Assert.Single(Problems(compilation));
-            Assert.Contains(diagnostic.Id, expected.Split('|'));
+            var diagnostics = Problems(compilation).Select(problem => problem.Id).Distinct().Order().ToArray();
+            Assert.Equal(expected.Split('|').Order().ToArray(), diagnostics);
         }
     }
 

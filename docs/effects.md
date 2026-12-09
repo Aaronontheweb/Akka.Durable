@@ -2,18 +2,24 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Use `Work.Call` to run a service method after the entity's events commit. The call is stored in the same journal write as the events. Register the service with .NET dependency injection. Each attempt gets a new scope.
+An effect is a record with the data needed to do the work. Register one handler for each effect type on the entity definition.
 
 ```csharp
-ctx.Persist(new PaymentRecorded(payment))
-    .Then(InvoiceWork.Call((IBillingEvents events) =>
-        events.PublishAsync(payment, Durable.Delivery, Durable.Token)));
+public sealed record PublishPayment(string PaymentId);
+
+// On the entity definition
+.Effect((IBillingEvents events, PublishPayment effect) =>
+    events.PublishAsync(effect.PaymentId, Durable.Delivery.Id, Durable.Token))
+
+// In Decide
+ctx.Persist(new PaymentRecorded(payment.Id))
+    .Then(Work.Issue(new PublishPayment(payment.Id)));
 ```
 
-A call without a policy retries until it succeeds. The first wait is one second. It doubles on each failure up to one minute. Set a different wait with `Retry.UntilAcknowledged`. Use `Retry.Backoff` to limit attempts, or `Retry.Once` to make one attempt. Both bounded policies require a give-up continuation.
+The entity writes the effect and its events together. Each attempt resolves the service from a fresh dependency injection scope. Register the effect record with an Akka serializer and the service with .NET dependency injection.
 
-The service method can await several operations. Make each one safe to repeat. The entire method runs again on each attempt, including when a previous attempt succeeded but lost its answer. Use `Durable.Delivery.Id` as a stable idempotency key and pass `Durable.Token` to cancellable operations.
+A handler that returns `Task` acknowledges work when it completes. Use the three-type entity definition for work that only needs acknowledgement. The default policy retries until the handler succeeds. Its wait starts at one second and doubles up to one minute.
 
-The runtime stores the operation name and the argument values it takes from the call expression. Configure a serializer for application types passed as arguments. Pin an operation name with `[Durable("invoice.publish.v1")]` before renaming its method.
+The whole handler can run again if an attempt loses its answer. Use `Durable.Delivery.Id` as the idempotency key. It stays the same across attempts. Pass `Durable.Token` to operations that can be cancelled.
 
-See [Continuing from an outcome](effects-with-outcomes.md) to handle a result.
+See [Continuing from an outcome](effects-with-outcomes.md) to map the result and handle it in `OnOutcome`.

@@ -17,7 +17,7 @@ Subscribe to the `Akka.Durable` meter to collect these metrics. They are availab
 | `akka.durable.entity.work.give_ups` | Counter | `entity.type`, `work.operation` | Work items settled as `GaveUp` after their retry policy runs out. |
 | `akka.durable.entity.work.attempts_failed` | Counter | | Work attempts that fail or time out. |
 
-The operation tag is the stored work name. The give-up counter increases after the settlement is saved. Skipped and expired work have their own stages. A continuation that asks to retry a successful delivery with `RetryLater` leaves the failed-attempt counter unchanged.
+The operation tag is the effect type name or target address. The give-up counter increases after the settlement is saved. Skipped and expired work have their own stages. An answer decision that calls `RetryLater` leaves the failed-attempt counter unchanged.
 
 ## Check entity recovery after a deploy
 
@@ -54,7 +54,7 @@ public interface IDurableObserver
 | --- | --- | --- |
 | `Command` | A command sent to the entity. | `null` |
 | `Timer` | A timer that fired. | The timer's key. |
-| `WorkAnswer` | A work continuation. | The work ID. |
+| `WorkAnswer` | A work outcome. | The work ID. |
 
 The library's own records are not events. Work requests, attempts and settlements appear only through `WorkMoved`. A union event or command is shown as the case it holds.
 
@@ -158,7 +158,7 @@ public sealed class AuditActor : ReceiveActor
 
 Start it with `AddDurableEventStreamPublisher()` turned on, for example with `akka.WithActors((system, _, resolver) => system.ActorOf(resolver.Props<AuditActor>(), "audit"))`.
 
-This gives you what happened, to which entity, and when. It also gives you whether a command, a timer or a continuation started it.
+This gives you what happened, to which entity, and when. It also gives you whether a command, a timer or a work outcome started it.
 
 Use `WorkObserved` and `TimerObserved` to record work and timers.
 

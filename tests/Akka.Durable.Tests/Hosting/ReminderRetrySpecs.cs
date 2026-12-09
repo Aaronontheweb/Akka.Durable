@@ -8,6 +8,9 @@ using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
+[AkkaSerializable(Manifest = "counter-wake-mail-sent-v1")]
+public sealed record WakeMailSent([property: AkkaField(0)] TimeSpan Delay) : ICounterProtocol;
+
 public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostingSpec(output)
 {
     private int _initializations;
@@ -21,7 +24,7 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
     }
 
     // The reminder's command issues work. Its continuation receives the time to wait and rearms the same key.
-    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => Counter.Definition with
+    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => (Counter.Definition with
     {
         InitialState = id =>
         {
@@ -31,11 +34,14 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
         Decide = (state, command, ctx) => command switch
         {
             RemindLater c => ctx.None().Schedule("reminder", c.Delay, new Noop()),
-            Noop => ctx.None().Then(Work<CounterState, CounterCommand, CounterEvent>.Call(
-                (UnavailableMailer mailer) => mailer.Send(Durable.Token), then: Rearm)),
+            Noop => ctx.Then(Work.Issue(new Noop())),
             _ => Counter.Decide(state, command, ctx)
-        }
-    };
+        },
+        OnOutcome = (state, outcome, ctx) => outcome is WakeMailSent sent
+            ? ctx.Schedule("reminder", sent.Delay, new Noop())
+            : Counter.OnOutcome(state, outcome, ctx),
+    }).Effect((UnavailableMailer mailer, Noop _) => mailer.Send(Durable.Token),
+        answer: (_, delay) => new WakeMailSent(delay));
 
     [Fact]
     public async Task Re_arming_the_same_key_survives_the_old_delivery_ack_without_restarting_the_entity()
@@ -63,10 +69,6 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
         Assert.Equal(1, Volatile.Read(ref _initializations));
         Assert.Equal(["mail", "disposed"], Recorder.Entries);
     }
-
-    private static Decision<CounterCommand, CounterEvent> Rearm(CounterState state, TimeSpan delay,
-        DecisionContext<CounterState, CounterCommand, CounterEvent> ctx) =>
-        ctx.None().Schedule("reminder", delay, new Noop());
 
     private sealed class UnavailableMailer(ScopedRecorder recorder)
     {

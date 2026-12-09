@@ -8,6 +8,8 @@
   </Folder>
   <Project Path="samples/AuditTrail.Tests/Akka.Durable.Samples.AuditTrail.Tests.csproj" />
   <Project Path="samples/AuditTrail/Akka.Durable.Samples.AuditTrail.csproj" />
+  <Project Path="samples/FirstEntity/FirstEntity.csproj" />
+  <Project Path="samples/FirstEntity.Tests/FirstEntity.Tests.csproj" />
   <Project Path="src/Akka.Durable/Akka.Durable.csproj" />
   <Project Path="src/Akka.Durable.FSharp/Akka.Durable.FSharp.fsproj" />
   <Project Path="src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />

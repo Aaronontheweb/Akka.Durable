@@ -8,8 +8,8 @@ namespace Akka.Durable;
 
 /// <summary>
 /// Delivers Akka.Reminders to durable entities hosted locally (by their <see cref="LocalEntityHost"/>)
-/// or in a shard region. Shard regions alone work with Akka.Reminders' default resolver; this one is
-/// needed once any entity type runs in local mode.
+/// or in a shard region. <see cref="DurableEntityHostingExtensions.WithDurableEntityReminders"/>
+/// installs this resolver when configuring a local reminder scheduler.
 /// </summary>
 /// <example>
 /// builder.WithLocalReminders(r => r.WithResolver(sys => new DurableEntityReminderResolver(sys)));

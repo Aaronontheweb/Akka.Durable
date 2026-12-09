@@ -4,14 +4,19 @@ using Akka.Hosting;
 using Akka.Hosting.TestKit;
 using Akka.Persistence.TestKit;
 using Akka.Reminders;
+using Akka.Serialization.V2;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
 using CounterContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 using CounterDecision = Akka.Durable.Decision<Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
-using CounterWork = Akka.Durable.Work<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 
 namespace Akka.Durable.Tests;
+
+[AkkaSerializable(Manifest = "counter-fails-before-v1")]
+public sealed record FailBefore(
+    [property: AkkaField(0)] bool Guard,
+    [property: AkkaField(1)] DateTimeOffset Deadline) : ICounterProtocol;
 
 public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestKit(output: output)
 {
@@ -36,14 +41,14 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
         int deadlineTicks, bool guard, WorkGiveUpReason reason, int deliveries)
     {
         var clock = new FrozenClock(Sys.Scheduler);
-        var definition = Counter.Definition with
+        var definition = (Counter.Definition with
         {
             Decide = (state, command, ctx) => command.Value is IncrementViaService request
-                ? ctx.Then(CounterWork.Call((Calculator service) => service.Fail(),
-                    Retry.Once, with: guard, then: Answered, gaveUp: GaveUp,
-                    @while: MayTry, notAfter: ctx.UtcNow.AddTicks(deadlineTicks))).Reply(request, new Accepted())
+                ? ctx.Then(Work.Issue(new FailBefore(guard, ctx.UtcNow.AddTicks(deadlineTicks)))).Reply(request, new Accepted())
                 : Counter.Decide(state, command, ctx),
-        };
+        }).Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
+            gaveUp: (_, reason) => new EffectGaveUpNoted(reason.Reason.ToString()), retry: Retry.Once,
+            @while: (_, e) => e.Guard, notAfter: e => e.Deadline);
         var services = Host.Services;
         const string id = "deadline";
         var actor = _resolver.Spawn(Sys, id, Props.Create(() =>
@@ -58,14 +63,6 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
         }, cancellationToken: ct);
         Assert.Equal(deliveries, services.GetRequiredService<Calculator>().Deliveries);
     }
-
-    private static bool MayTry(CounterState state, bool guard) => guard;
-
-    private static CounterDecision Answered(CounterState state, int answer, bool guard, CounterContext ctx) =>
-        throw new InvalidOperationException("This work always fails.");
-
-    private static CounterDecision GaveUp(CounterState state, WorkGiveUpReason reason, bool guard, CounterContext ctx) =>
-        ctx.Persist(new GaveUpNoted(reason.ToString(), EndsServiceIncrement: false));
 
     private sealed class FrozenClock(ITimeProvider scheduler) : ITimeProvider
     {

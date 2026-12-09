@@ -1,3 +1,4 @@
+using Akka.Serialization.V2;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Hosting;
 using Akka.Persistence.Sql.Hosting;
@@ -7,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
 using CounterContext = Akka.Durable.DecisionContext<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
-using CounterWork = Akka.Durable.Work<Akka.Durable.Tests.Fixtures.CounterState, Akka.Durable.Tests.Fixtures.CounterCommand, Akka.Durable.Tests.Fixtures.CounterEvent>;
 
 namespace Akka.Durable.Tests.Hosting;
 
@@ -15,6 +15,14 @@ namespace Akka.Durable.Tests.Hosting;
 /// Events and snapshots written to a real journal (Akka.Persistence.Sql on SQLite) and recovered by a new
 /// ActorSystem: every value is serialized to bytes by its registered serializer and read back.
 /// </summary>
+[AkkaSerializable(Manifest = "counter-read-enum-v1")]
+public sealed record ReadEnum(
+    [property: AkkaField(0)] SqlJournalRoundTripSpecs.EnumMode Mode,
+    [property: AkkaField(1)] SqlJournalRoundTripSpecs.EnumMode Context) : ICounterProtocol;
+
+[AkkaSerializable(Manifest = "counter-enum-read-v1")]
+public sealed record EnumRead([property: AkkaField(0)] int Value) : ICounterProtocol;
+
 public sealed class SqlJournalRoundTripSpecs : IDisposable
 {
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"akka-durable-{Guid.NewGuid():N}.db");
@@ -34,7 +42,7 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
         var host = new HostBuilder()
             .ConfigureServices(services =>
             {
-                services.AddDurableEntities();
+                services.AddDurableEntities().AddCounterServices();
                 if (service is not null) services.AddSingleton(service);
                 services.AddAkka("sql-round-trip", builder => builder
                     .WithSqlPersistence(
@@ -101,15 +109,21 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
     [Fact]
     public async Task Standalone_enum_argument_and_context_survive_a_sqlite_restart()
     {
-        var definition = Counter.Definition with
+        var definition = (Counter.Definition with
         {
             Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(3) },
-            Decide = (state, command, ctx) => command.Value is IncrementViaService request
-                ? ctx.Then(CounterWork.Call((EnumService service) => service.Read(EnumMode.Debit, Durable.Token),
-                    Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250)),
-                    with: EnumMode.Credit, then: EnumAnswer)).Reply(request, new Accepted())
-                : Counter.Decide(state, command, ctx),
-        };
+            Decide = (state, command, ctx) => command switch
+            {
+                IncrementViaService request => ctx.Then(Work.Issue(new ReadEnum(EnumMode.Debit, EnumMode.Credit)))
+                    .Reply(request, new Accepted()),
+                _ => Counter.Decide(state, command, ctx),
+            },
+            OnOutcome = (state, outcome, ctx) => outcome is EnumRead answer
+                ? ctx.Persist(new Incremented(answer.Value))
+                : Counter.OnOutcome(state, outcome, ctx),
+        }).Effect((EnumService service, ReadEnum e) => service.Read(e.Mode, Durable.Token),
+            answer: (e, value) => new EnumRead(value + (int)e.Context),
+            retry: Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250)));
         var first = new EnumService(block: true);
         using (var writer = await StartHost(definition, first))
         {
@@ -127,9 +141,6 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
         Assert.Empty(await counter.GetPendingWorkAsync(AskTimeout()));
         await reader.StopAsync(Ct);
     }
-
-    private static Decision<CounterCommand, CounterEvent> EnumAnswer(CounterState state, int answer, EnumMode mode,
-        CounterContext ctx) => ctx.Persist(new Incremented(answer + (int)mode));
 
     public enum EnumMode : sbyte { Debit = -4, Credit = 10 }
 

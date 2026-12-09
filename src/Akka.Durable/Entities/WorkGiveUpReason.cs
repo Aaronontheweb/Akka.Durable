@@ -11,4 +11,10 @@ public enum WorkGiveUpReason
 
     /// <summary>The last permitted try failed or asked to retry.</summary>
     RetriesExhausted,
+
+    /// <summary>
+    /// The last permitted try started, and its result never arrived: it timed out, or the process stopped before
+    /// the result was applied. The service may have done the work. Check with the service before you treat it as failed.
+    /// </summary>
+    OutcomeUnknown,
 }

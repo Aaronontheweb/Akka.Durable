@@ -56,4 +56,4 @@ The example uses the application's `PaymentIntent`, `BeginAttempt` and `IInvoice
 
 ## Connect it to the invoice
 
-The invoice can start collection when it decides the invoice is ready. Its outcome continuation is a separate decision over the current invoice state. See [Starting a workflow from an entity](starting-a-workflow-from-an-entity.md).
+The invoice can start collection when it decides the invoice is ready. The workflow outcome returns to the entity as an effect outcome command. See [Starting a workflow from an entity](starting-a-workflow-from-an-entity.md).

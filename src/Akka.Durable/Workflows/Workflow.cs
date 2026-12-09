@@ -52,7 +52,7 @@ public sealed class WorkflowType<TInput, TSignal, TOutcome>
     internal Type ImplementationType { get; }
     internal bool HasExplicitName { get; }
 
-    public WorkflowTarget<TSignal> Of(WorkflowId id) => new(Name, id);
+    public WorkflowTarget<TSignal> Of(WorkflowId id) => new(Name, id, HasExplicitName);
 
     public WorkflowRunRef<TInput, TSignal, TOutcome> Ref(ActorSystem system, WorkflowId id)
     {
@@ -64,11 +64,14 @@ public sealed class WorkflowType<TInput, TSignal, TOutcome>
 
     public WorkItem Start(WorkflowId id, TInput input) => new TargetWork(Request(id, input), Retry.Default);
 
+    /// <summary>Builds a start request for an entity effect that needs the workflow outcome.</summary>
+    public WorkflowEffectStart<TOutcome> StartWithOutcome(WorkflowId id, TInput input) => new(Request(id, input));
+
     internal StartRequest Request(WorkflowId id, TInput input)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id.Value);
         ArgumentNullException.ThrowIfNull(input);
-        return new(Name, id, input, typeof(TInput));
+        return new(Name, id, input, typeof(TInput), HasExplicitName);
     }
 }
 
@@ -174,9 +177,9 @@ public sealed class WorkflowCall<TResult>
 
     internal (WorkflowStepKey Key, WorkflowCallRequest Request, string? Description) Operation()
     {
-        var stored = WorkRuntime.DescribeCall(_call, _policy, _hasAnswer, _description);
+        var stored = WorkflowCallRuntime.DescribeCall(_call, _policy, _hasAnswer, _description);
         var key = new WorkflowStepKey("Call", stored.Method.IsPinned ? null : WorkflowIdentity.TypeName(_call.ServiceType),
-            $"{stored.Operation} {WorkRuntime.Signature(_call.Method, pinned: true)}", _expression);
+            $"{stored.Operation} {WorkflowCallRuntime.Signature(_call.Method, pinned: true)}", _expression);
         return (key, new WorkflowCallRequest(_call, stored, _hasAnswer ? typeof(TResult) : null), _description);
     }
 

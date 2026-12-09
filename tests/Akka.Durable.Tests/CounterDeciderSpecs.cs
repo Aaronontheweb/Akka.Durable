@@ -39,7 +39,7 @@ public class CounterDeciderSpecs
             .Given(new CounterLocked())
             .When(new UnlockCounter())
             .ThenPersisted(new CounterUnlocked())
-            .ThenEffects(typeof(UnstashAllEffect), typeof(ReplyEffect));
+            .ThenEffects(typeof(UnstashAllEffect));
     }
 
     [Fact]
@@ -76,7 +76,7 @@ public class CounterDeciderSpecs
         Scenario()
             .When(request)
             .ThenPersisted(new ServiceIncrementStarted(request))
-            .Call<IComputeService>(service => service.Compute(request, Durable.Delivery, Durable.Token))
+            .Issue(new Compute(request))
             .ThenState(s => Assert.Equal(request, s.Pending));
     }
 

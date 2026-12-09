@@ -91,13 +91,13 @@ public sealed class TallyWorkflowSpecs(ITestOutputHelper output) : DurableEntity
         DeciderScenario.For(Tally.Definition)
             .When(request)
             .ThenPersisted(new TallyStarted(request))
-            .Ask(Counter.Definition.At(new EntityId("c9")), new Increment(2));
+            .Issue(new IncrementCounter("c9", 2));
 
         DeciderScenario.For(Tally.Definition)
             .Given(new TallyStarted(request))
             .WhenAnswered(Tally.ReadCount(request), new CountIs(7))
             .ThenPersisted(new TallyFinished(7))
             .ThenReplied(request, new TallyDone(7))
-            .ThenEffects(typeof(ReplyEffect), typeof(StopEffect));
+            .ThenEffects(typeof(StopEffect));
     }
 }

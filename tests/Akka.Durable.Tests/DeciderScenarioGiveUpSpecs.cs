@@ -10,12 +10,12 @@ public sealed class DeciderScenarioGiveUpSpecs
     private static readonly IncrementViaService Request = new(3, Wait: false);
 
     [Fact]
-    public void The_give_up_continuation_receives_the_context_of_the_failed_work()
+    public void The_give_up_command_includes_the_request_from_the_failed_effect()
     {
         var scenario = DeciderScenario.For(Counter.Definition);
         var outcome = scenario.When(Request)
             .ThenPersisted(new ServiceIncrementStarted(Request))
-            .Call<IComputeService>(service => service.Compute(Request, Durable.Delivery, Durable.Token));
+            .Issue(new Compute(Request));
 
         scenario.Given(new ServiceIncrementStarted(Request))
             .WhenWorkGaveUp(Assert.Single(outcome.Work))
@@ -30,7 +30,7 @@ public sealed class DeciderScenarioGiveUpSpecs
         var announce = Assert.Single(scenario.When(new Announce("notice")).Work);
 
         var failure = Assert.Throws<XunitException>(() => scenario.WhenWorkGaveUp(announce));
-        Assert.Contains("give-up continuation", failure.Message);
+        Assert.Contains("give-up mapping", failure.Message);
     }
 
     [Fact]

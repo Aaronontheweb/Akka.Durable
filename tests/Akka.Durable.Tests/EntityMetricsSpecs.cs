@@ -52,7 +52,7 @@ public sealed class EntityMetricsSpecs(ITestOutputHelper output) : PersistenceTe
         Assert.IsType<Counter<long>>(gaveUp.Instrument);
         Assert.Equal(1, gaveUp.Value);
         Assert.Equal(Counter.TypeName.Value, gaveUp.Tags["entity.type"]);
-        Assert.Equal($"{typeof(ComputeService).FullName}.{nameof(ComputeService.Fail)}", gaveUp.Tags["work.operation"]);
+        Assert.Equal(nameof(IncrementThenFail), gaveUp.Tags["work.operation"]);
         Assert.Equal(2, gaveUp.Tags.Count);
     }
 

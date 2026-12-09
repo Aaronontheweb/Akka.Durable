@@ -30,7 +30,7 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
 
     protected sealed override void ConfigureServices(HostBuilderContext context, IServiceCollection services)
     {
-        World.ProbePolicy = _ => Retry.Every(TimeSpan.FromMilliseconds(100), 3);
+        World.ProbePolicy = Retry.Every(TimeSpan.FromMilliseconds(100), 3);
         services.AddSingleton<Observations>().AddProbe(World);
         AddObservers(services);
     }
@@ -169,7 +169,7 @@ public sealed class DurableObserverSpecs(ITestOutputHelper output) : ObserverSpe
         Assert.Equal([WorkStage.Issued, WorkStage.AttemptStarted, WorkStage.Acknowledged],
             Seen.Work.Select(e => e.Stage));
         Assert.Equal([0, 1, 1], Seen.Work.Select(e => e.Attempt));
-        Assert.Equal(new Probe("a"), Assert.IsType<StoredCall>(Seen.Work[0].Work).Arguments[0].Value);
+        Assert.Equal(new Probe("a"), Assert.IsType<StoredEffect>(Seen.Work[0].Work).Effect);
 
         // The handler's answer is a command, and the event it decided says which effect it came from.
         var answered = Seen.Events[1];

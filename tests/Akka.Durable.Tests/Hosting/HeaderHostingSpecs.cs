@@ -25,7 +25,7 @@ public sealed class RequestSightings
 public sealed class ReserveThroughShipmentHandler(IEntityRefs<ShipmentCommand> shipments, RequestSightings sightings)
     : IStockService
 {
-    public async Task<OrderCommand> Send(
+    public async Task<StockReserved> Send(
         StockReservation effect, CancellationToken cancellationToken)
     {
         sightings.Seen.Enqueue(RequestIdPropagator.Current);
@@ -42,9 +42,13 @@ public sealed class HeaderHostingSpecs(ITestOutputHelper output) : DurableEntity
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) => services
         .AddSingleton<Observations>()
         .AddSingleton<RequestSightings>()
+        .AddSingleton<HandlerCalls>()
         .AddDurableObserver<RecordingObserver>()
         .AddDurableHeaderPropagator<RequestIdPropagator>()
-        .AddScoped<IStockService, ReserveThroughShipmentHandler>();
+        .AddScoped<IStockService, ReserveThroughShipmentHandler>()
+        .AddScoped<BuyerNoticeService>()
+        .AddScoped<CarrierBookingService>()
+        .AddScoped<DispatchNoticeService>();
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) => builder
         .WithCustomSerializer(OrderSerializer.CreateSerializerDetails)

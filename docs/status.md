@@ -2,23 +2,19 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-## 0.2.0-alpha.7
+## 0.2.0-alpha.8
 
-Entities and workflows hold commands while reminder operations finish. The SQL journal test issues work from 24 entities together and checks that the circuit breaker stays closed.
+Entities record effects with their events. A registration binds each effect type to a handler and can map success and give-up to a separate outcome type. The work runtime checks the delivery before it sends an outcome to `OnOutcome`. Retry settings come from the current registration.
 
-Use `[Durable("name")]` to keep a service operation or continuation name stable. Workflow calls compare their stored identity and signature on replay. The expression text stays in the journal for diagnostics.
-
-TestKit can check an approved list of stored names and signatures. It can also record and replay workflow paths. See [Check for stored work breaks](version-break-checks.md).
+TestKit checks effect and outcome types and can replay workflow paths. See [Check for stored work breaks](version-break-checks.md).
 
 ## Entity work
 
-An entity uses synchronous `Decide` and `Evolve` functions. It can record a service call, an entity ask, or a workflow signal or start with its events. Named continuations decide answers. Pending work survives a restart. Its delays use the reminder store. The framework stores standalone enum arguments and continuation context. `StoredCall.BusinessArguments` shows the business values from work inspection.
-
-Use `GetPendingWorkAsync()` to see outstanding work by operation and continuation. An observer can see work attempts, outcomes, and stuck alerts. The runtime restores headers before each attempt.
+An entity can ask another entity, start a workflow or send it a signal. Pending work survives a restart. Its delays use the reminder store. Use `GetPendingWorkAsync()` to group work by effect or destination. Observers report attempts, outcomes and stuck alerts. The runtime restores headers before each attempt.
 
 Entities run locally or with Cluster Sharding. A caller can read, wait for, or watch state. The core package includes bounded Akka.Streams stages over entity and workflow references in the `Akka.Durable.Streams` namespace.
 
-The Native AOT smoke checks command conversion, typed replies, construction of calls and asks, enum arguments, and replay of plain calls, handle signals and stops.
+The Native AOT smoke checks command conversion, typed replies, effect dispatch, answer mapping, enum arguments and workflow replay.
 
 ```sh
 dotnet publish tests/Akka.Durable.AotSmoke -c Release -r linux-x64 -p:PublishAot=true -o ./artifacts/aot-smoke
@@ -27,7 +23,7 @@ dotnet publish tests/Akka.Durable.AotSmoke -c Release -r linux-x64 -p:PublishAot
 
 ## Durable await
 
-A `Workflow<TInput, TSignal, TOutcome>` run replays its async method. A run can call services, ask entities, wait for signals and deadlines, and start and join children. A service call handle can wait again after a signal or deadline. A workflow can stop the call explicitly. An entity can receive a run's outcome in a named continuation. A run status shows its pending step, next wake and committed answers.
+A `Workflow<TInput, TSignal, TOutcome>` run replays its async method. A run can call services, ask entities, wait for signals and deadlines, and start and join children. A service call handle can wait again after a signal or deadline. A workflow can stop the call explicitly. An entity can map a run's result with `WorkflowEffect`. Workflow call pins still use `[Durable("name")]`. A run status shows its pending step, next wake and committed answers.
 
 F# workflows use `durable { }` and native F# records and discriminated unions. The SQLite checkout tests host and recover an F# workflow. See [Write a workflow in F#](workflows-in-fsharp.md).
 

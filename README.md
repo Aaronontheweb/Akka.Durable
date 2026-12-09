@@ -3,7 +3,7 @@
 > [!NOTE]
 > Akka.Durable is a proof of concept, not an official Akka.NET project. It is published as `Aaron.Akka.Durable` because the `Akka.*` NuGet prefix is reserved for official Akka.NET packages. Expect breaking changes between releases.
 
-Akka.Durable gives you event-sourced entities on Akka.NET. Define their behavior with pure `Decide` and `Evolve` functions, describe outside work as typed calls, then send commands through typed references. The runtime handles persistence, recovery, and routing in local or clustered deployments. Callers can wait for an entity's state, or watch it, without polling.
+Akka.Durable gives you event-sourced entities on Akka.NET. Define their behavior with pure `Decide` and `Evolve` functions, describe outside work as effect records, then send commands through typed references. The runtime handles persistence, recovery, and routing in local or clustered deployments. Callers can wait for an entity's state, or watch it, without polling.
 
 ## Inject it. Send a message.
 
@@ -24,19 +24,24 @@ That's the caller API: choose an ID, send a command, get its declared reply type
 
 ## Define its behavior
 
-An invoice can check a recipient with a service before it issues the invoice. The decision records the request and the call together. A static continuation receives the result.
+An invoice can check a recipient before it is issued. The decision records the request and the effect together. The effect registration maps the result to an outcome that goes to `OnOutcome`.
 
 ```csharp
-using InvoiceWork = Akka.Durable.Work<InvoiceState, InvoiceCommand, InvoiceEvent>;
+public sealed record VerifyRecipient(IssueInvoice Request);
 
-static InvoiceDecision Verify(IssueInvoice issue, InvoiceContext ctx) =>
-    ctx.Persist(new VerificationStarted(issue))
-        .Then(InvoiceWork.Call((IRecipientDirectory directory) =>
-                directory.LookupAsync(issue.Recipient, Durable.Token),
-            Retry.Once, with: issue, then: OnLookup, gaveUp: OnLookupFailed));
+// On the entity definition
+.Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
+        directory.LookupAsync(effect.Request.Recipient, Durable.Token),
+    answer: (effect, result) => new RecipientChecked(effect.Request, result),
+    gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
+    retry: Retry.Once)
+
+// In Decide
+ctx.Persist(new VerificationStarted(issue))
+    .Then(Work.Issue(new VerifyRecipient(issue)));
 ```
 
-The runtime resolves `IRecipientDirectory` from dependency injection. `OnLookup` matches the invoice state and the directory's reply. It can record that the invoice was issued or explain why the request failed. See the [invoice tutorial](docs/invoice-tutorial.md) for the next decision.
+Declare the outcome type on the entity definition. Register the service with DI and bind a serializer for the effect. See the [invoice tutorial](docs/invoice-tutorial.md) for the next decision.
 
 The calling surface is small: `IEntityRef` sends commands, and `IDurableEntityRef` adds state reads:
 
@@ -88,11 +93,10 @@ You get the current state first, then a snapshot after each write that holds eve
 
 ```csharp
 ctx.Persist(new InvoicePaid(payment))
-    .Then(InvoiceWork.Call((IBillingEvents events) =>
-        events.PublishAsync(payment, Durable.Delivery, Durable.Token)));
+    .Then(Work.Issue(new PublishPayment(payment.Id)));
 ```
 
-The call and the event commit together. The library retries the call until it succeeds. Give the receiver the stable work ID in `Durable.Delivery.Id` so it can recognize retries. See [Work and continuations](docs/work-and-continuations.md).
+The effect and the event commit together. The default policy retries until the handler succeeds. Give the receiver the stable ID in `Durable.Delivery.Id` so it can recognize retries. See [Work and outcomes](docs/work-and-continuations.md).
 
 ## Run a durable workflow
 
@@ -144,7 +148,7 @@ Upgrading an application from 0.1.0-alpha.11? See [Migrate to 0.2](docs/migratin
 | Package | Contents |
 |---|---|
 | `Aaron.Akka.Durable` | Durable entities, workflows, Akka.Hosting integration, and flows and sources in the `Akka.Durable.Streams` namespace. |
-| `Aaron.Akka.Durable.FSharp` | F# workflow authoring and payload serialization. |
+| `Aaron.Akka.Durable.FSharp` | F# entity and workflow helpers and workflow payload serialization. |
 | `Aaron.Akka.Durable.TestKit` | Test helpers built on Akka.Hosting.TestKit, in the `Akka.Durable.TestKit` namespace |
 
 ## Guide
@@ -153,9 +157,10 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 
 | Page | What it covers |
 |---|---|
+| [Build your first C# entity](docs/first-entity.md) | Write, host and test a shipment entity with two effects. |
 | [State, commands, events, and replies](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/state-commands-events-and-replies.md) | How to declare an entity's state, commands, events and replies, and what a decision can do. |
 | [Invoice tutorial](docs/invoice-tutorial.md) | Issue an invoice and record a payment. |
-| [Work and continuations](docs/work-and-continuations.md) | Typed work, retry policies, continuations and pending work. |
+| [Work and outcomes](docs/work-and-continuations.md) | Effect records, retry policies, outcomes and pending work. |
 | [Calling services](docs/effects.md) | Record a service call with an entity's events. |
 | [Continuing from an outcome](docs/effects-with-outcomes.md) | Decide on the answer or give-up of a call. |
 | [Talking to other entities](docs/talking-to-other-entities.md) | Send a durable typed ask from a decision. |
@@ -168,11 +173,13 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 | [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it) | `WaitForStateAsync` and `WatchStateAsync`, and what a state subscription guarantees. |
 | [Workflows](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflows.md) | Start, signal and inspect a durable run. |
 | [Workflow tutorial](docs/workflow-tutorial.md) | Collect a card payment through a workflow. |
+| [Write an entity in F#](docs/entities-in-fsharp.md) | Define an entity and handle effect outcomes with F# unions. |
+| [Write a workflow in F#](docs/workflows-in-fsharp.md) | Write durable workflows with native F# signals and outcomes. |
 | [Workflow versioning](docs/workflow-versioning.md) | Keep old runs replayable as the workflow changes. |
 | [Workflow rules](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflow-rules.md) | Rules for writing a workflow that stays correct across restarts. |
 | [Streams](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/streams.md) | Akka.Streams stages for entities and workflows: `Start`, `Ask`, `Notify`, `Until` and `Watch`. Bounded, and a missed deadline is an answer. |
 | [Testing](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/testing.md) | Decisions as plain functions, and the hosted TestKit. |
-| [Check for stored work breaks](docs/version-break-checks.md) | Approve stored names and replay workflow paths in tests. |
+| [Check for stored work breaks](docs/version-break-checks.md) | Approve effect records and replay workflow paths in tests. |
 | [Observing what entities do](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/observing-what-entities-do.md) | A read-only observer for telemetry and an audit trail, and the event stream publisher. |
 | [Headers beside a command](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/headers-beside-a-command.md) | Request and trace IDs that travel with commands and recorded work. |
 | [Audit trail sample](https://github.com/Aaronontheweb/Akka.Durable/tree/dev/samples/AuditTrail) | A small web application that records who did each thing across two entities and a timer, with no audit code in the entities. |

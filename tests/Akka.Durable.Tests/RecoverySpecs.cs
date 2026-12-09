@@ -138,19 +138,13 @@ public class RecoverySpecs(ITestOutputHelper output) : PersistenceTestKit(output
         await ExpectMsgAsync<CountIs>(c => c.Count == 5, cancellationToken: Ct);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task An_entity_with_unresolved_stored_work_fails_recovery_by_name(bool pinned)
+    [Fact]
+    public async Task An_entity_with_an_unregistered_stored_effect_fails_recovery_by_record_type()
     {
-        var name = pinned ? "counter.removed.v1" : $"{typeof(EffectRecorder).FullName}.Removed";
-        var method = new StoredMethod(name, pinned ? null : typeof(EffectRecorder).FullName,
-            pinned ? null : typeof(EffectRecorder).Assembly.GetName().Name, "System.Threading.Tasks.Task()");
-        var call = new StoredCall(method, [], new StoredWorkOptions(DateTimeOffset.UnixEpoch,
-            TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 0));
-        await Plant("removed-method", call);
+        var work = new StoredEffect(new Unregistered("stored"), new StoredWorkOptions(DateTimeOffset.UnixEpoch));
+        await Plant("removed-effect", work);
 
-        await AssertRecoveryFails<InvalidOperationException>("removed-method", name);
+        await AssertRecoveryFails<InvalidOperationException>("removed-effect", nameof(Unregistered));
     }
 
     private sealed class Planter : ReceivePersistentActor

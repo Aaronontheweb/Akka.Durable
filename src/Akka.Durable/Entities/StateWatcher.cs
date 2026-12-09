@@ -106,9 +106,8 @@ internal static class StateSubscription
 {
     /// <summary>
     /// Waits for the first snapshot whose state satisfies <paramref name="until"/>. The predicate runs on the watcher,
-    /// once for each snapshot that reaches it.
+    /// once for each snapshot that reaches it. If <paramref name="read"/> throws, the wait fails.
     /// </summary>
-    /// <param name="read">Turns the entity's snapshot into the caller's. May throw: the wait then fails.</param>
     public static async Task<StateSnapshot<T>> WaitAsync<T>(
         ActorSystem system, IActorRef region, EntityId id, Func<EntityStateReply, StateSnapshot<T>> read,
         Func<T, bool> until, CancellationToken cancellationToken, bool observeSameSequence = false)
@@ -131,9 +130,8 @@ internal static class StateSubscription
 
     /// <summary>
     /// The current snapshot, then each later one. A slow reader gets the newest one it has not read. The stream ends
-    /// after a snapshot that satisfies <paramref name="last"/>.
+    /// after a snapshot that satisfies <paramref name="last"/>. If <paramref name="read"/> throws, the stream fails.
     /// </summary>
-    /// <param name="read">Turns the entity's snapshot into the caller's. May throw: the stream then fails.</param>
     public static async IAsyncEnumerable<StateSnapshot<T>> WatchAsync<T>(
         ActorSystem system, IActorRef region, EntityId id, Func<EntityStateReply, StateSnapshot<T>> read,
         Func<T, bool>? last, [EnumeratorCancellation] CancellationToken cancellationToken, bool observeSameSequence = false)

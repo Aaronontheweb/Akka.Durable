@@ -1,6 +1,7 @@
 using Akka.Actor;
 using Akka.Durable.Tests.Fixtures;
 using Xunit;
+using Akka.Serialization.V2;
 
 namespace Akka.Durable.Tests.Hosting;
 
@@ -158,24 +159,27 @@ public sealed class ShardedStateSubscriptionLifecycleSpecs(ITestOutputHelper out
     protected override bool Sharded => true;
 }
 
+[AkkaSerializable(Manifest = "counter-gate-finished-v1")]
+public sealed record GateFinished([property: AkkaField(0)] Increment Request) : ICounterProtocol;
+
 /// <summary>A decision with a Run effect that waits on a gate.</summary>
 public abstract class StateSubscriptionGatedRunSpecs(ITestOutputHelper output) : StateSubscriptionKit(output)
 {
     private const int Slow = 99;
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
-        Counter.Definition with
+        (Counter.Definition with
         {
-            Decide = (state, command, ctx) => command.Value is Increment { By: Slow } slow
-                ? ctx.Persist(new Incremented(slow.By))
-                    .Then(Work<CounterState, CounterCommand, CounterEvent>.Call((Gate gate) => gate.WaitAsync(Durable.Token),
-                        Retry.Default, with: slow, then: OnOpen))
-                : Counter.Decide(state, command, ctx),
-        };
-
-    private static Decision<CounterCommand, CounterEvent> OnOpen(CounterState state, Increment request,
-        DecisionContext<CounterState, CounterCommand, CounterEvent> ctx) =>
-        ctx.None().Reply(request, new Accepted());
+            Decide = (state, command, ctx) => command switch
+            {
+                Increment { By: Slow } slow => ctx.Persist(new Incremented(slow.By)).Then(Work.Issue(slow)),
+                _ => Counter.Decide(state, command, ctx),
+            },
+            OnOutcome = (state, outcome, ctx) => outcome is GateFinished done
+                ? ctx.Reply(done.Request, new Accepted())
+                : Counter.OnOutcome(state, outcome, ctx),
+        }).Effect((Gate gate, Increment _) => gate.WaitAsync(Durable.Token),
+            answer: e => new GateFinished(e));
 
     [Fact]
     public async Task A_committed_snapshot_is_visible_while_work_is_pending_and_its_reply_waits()

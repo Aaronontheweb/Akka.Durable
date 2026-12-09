@@ -299,7 +299,7 @@ public sealed class RecordedExecuteSqlMixedSpecs : IDisposable
 
         // The second system reads the batch back: "a" is answered, "b" is interrupted and decided. That decision is a
         // write with a give-up record and an event.
-        var second = new ProbeWorld { Id = first.Id };
+        var second = new ProbeWorld();
         using (var reader = await StartHost(second, options))
         {
             Assert.Equal(new CounterState(1, false, LastGaveUp: "b:gave up"), await StateOf(reader));
@@ -308,7 +308,7 @@ public sealed class RecordedExecuteSqlMixedSpecs : IDisposable
         }
 
         // The third system reads the give-up back: nothing is pending and nothing is decided again.
-        var third = new ProbeWorld { Id = first.Id };
+        var third = new ProbeWorld();
         using var last = await StartHost(third, options);
         Assert.Equal(new CounterState(1, false, LastGaveUp: "b:gave up"), await StateOf(last));
         Assert.Empty(third.Decided);

@@ -22,9 +22,7 @@ public class LocalIdlePassivationSpecs(ITestOutputHelper output) : DurableEntity
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
-        services.AddSingleton<EffectRecorder>();
-        services.AddSingleton<Gate>();
-        services.AddScoped<ScopedRecorder>();
+        services.AddCounterServices();
     }
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
@@ -122,9 +120,7 @@ public class LocalIdlePassivationDisabledSpecs(ITestOutputHelper output) : Durab
 {
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
     {
-        services.AddSingleton<EffectRecorder>();
-        services.AddSingleton<Gate>();
-        services.AddScoped<ScopedRecorder>();
+        services.AddCounterServices();
     }
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>

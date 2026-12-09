@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Akka.Durable.Tests.Fixtures;
 
 using CounterContext = DecisionContext<CounterState, CounterCommand, CounterEvent>;
-using CounterWork = Work<CounterState, CounterCommand, CounterEvent>;
 using CounterDecision = Decision<CounterCommand, CounterEvent>;
 
 // A counter whose Decide is scripted by the text of a NoHandler command. It lets one spec issue several effects,
@@ -16,9 +15,12 @@ using CounterDecision = Decision<CounterCommand, CounterEvent>;
 
 public interface IProbeProtocol;
 
-/// <summary>An effect whose handler answers with a command.</summary>
+/// <summary>An effect whose handler returns an answer.</summary>
 [AkkaSerializable(Manifest = "probe-effect-v1")]
 public sealed record Probe([property: AkkaField(0)] string Name) : IProbeProtocol;
+
+[AkkaSerializable(Manifest = "probe-once-v1")]
+public sealed record ShortProbe([property: AkkaField(0)] Probe Request) : IProbeProtocol;
 
 /// <summary>An effect whose handler has no answer.</summary>
 [AkkaSerializable(Manifest = "probe-note-v1")]
@@ -34,26 +36,19 @@ public sealed partial class ProbeSerializer : AkkaSerializer
     public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
 }
 
-[AkkaSerializable(Manifest = "probe-continuation-v1")]
-public sealed record ProbeContext(
-    [property: AkkaField(0)] string World,
-    [property: AkkaField(1)] string Name) : IProbeProtocol;
+[AkkaSerializable(Manifest = "probe-answered-v1")]
+public sealed record ProbeAnswered([property: AkkaField(0)] CounterCommand Command) : ICounterProtocol;
+
+[AkkaSerializable(Manifest = "probe-failed-v1")]
+public sealed record ProbeFailed([property: AkkaField(0)] string Name) : ICounterProtocol;
 
 /// <summary>What the handlers saw and how they behave. One for each test host.</summary>
 public sealed class ProbeWorld
 {
-    private static readonly ConcurrentDictionary<string, WeakReference<ProbeWorld>> Worlds = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _holds = new();
 
-    public string Id { get; init; } = Guid.NewGuid().ToString("N");
-    public Func<Probe, RetryPolicy> ProbePolicy { get; set; } = _ => Retry.Once;
+    public RetryPolicy ProbePolicy { get; set; } = Retry.Once;
     public RetryPolicy NotePolicy { get; set; } = Retry.Once;
-
-    public void Register() => Worlds[Id] = new WeakReference<ProbeWorld>(this);
-
-    public static ProbeWorld Find(string id) => Worlds.TryGetValue(id, out var reference) && reference.TryGetTarget(out var world)
-        ? world : throw new InvalidOperationException($"No probe world for {id}.");
-
 
     /// <summary>Every command Decide received, as text, in order.</summary>
     public ConcurrentQueue<string> Decided { get; } = new();
@@ -109,62 +104,46 @@ public static class ProbeEntity
 {
     public static IServiceCollection AddProbe(this IServiceCollection services, ProbeWorld world)
     {
-        world.Register();
-        return services.AddSingleton(world).AddScoped<ProbeService>().AddScoped<NoteService>();
+        return services.AddCounterServices().AddSingleton(world).AddScoped<ProbeService>().AddScoped<NoteService>();
     }
 
     public static EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition(
-        ProbeWorld world, EntityOptions? options = null) =>
-        Counter.Definition with
+        ProbeWorld world, EntityOptions? options = null, RetryPolicy? computePolicy = null)
+    {
+        var definition = (Counter.Definition with
         {
             Decide = (state, command, ctx) => Decide(world, state, command, ctx),
+            OnOutcome = (state, outcome, ctx) => OnOutcome(world, state, outcome, ctx),
             Options = options ?? EntityOptions.Default,
-        };
-
-    public static CounterWork CallProbe(ProbeWorld world, string name, RetryPolicy? policy = null)
-    {
-        var probe = new Probe(name);
-        var context = new ProbeContext(world.Id, name);
-        return (policy ?? world.ProbePolicy(probe)) switch
-        {
-            BoundedRetry bounded => CounterWork.Call((ProbeService service) => service.Call(probe, Durable.Delivery, Durable.Token),
-                bounded, with: context, then: OnAnswer, gaveUp: OnGiveUp),
-            UnboundedRetry unbounded => CounterWork.Call((ProbeService service) => service.Call(probe, Durable.Delivery, Durable.Token),
-                unbounded, with: context, then: OnAnswer),
-            _ => throw new InvalidOperationException("Use a bounded or unbounded work policy."),
-        };
+        })
+        .Effect((ProbeService service, Probe e) => service.Call(e, Durable.Delivery, Durable.Token),
+            answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.ProbePolicy)
+        .Effect((ProbeService service, ShortProbe e) => service.Call(e.Request, Durable.Delivery, Durable.Token),
+            answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Request.Name), retry: Retry.Once)
+        .Effect((NoteService service, Note e) => service.Call(e, Durable.Delivery, Durable.Token),
+            gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.NotePolicy);
+        return definition.WithComputeRetry(computePolicy ?? Retry.Once);
     }
 
-    public static CounterWork CallNote(ProbeWorld world, string name)
-    {
-        var note = new Note(name);
-        return world.NotePolicy switch
-        {
-            BoundedRetry bounded => CounterWork.Call((NoteService service) => service.Call(note, Durable.Delivery, Durable.Token),
-                bounded, with: new ProbeContext(world.Id, name), gaveUp: OnGiveUp),
-            UnboundedRetry unbounded => CounterWork.Call((NoteService service) => service.Call(note, Durable.Delivery, Durable.Token),
-                unbounded),
-            _ => throw new InvalidOperationException("Use a bounded or unbounded work policy."),
-        };
-    }
+    public static WorkItem CallProbe(string name) => name == "short"
+        ? Work.Issue(new ShortProbe(new Probe(name)))
+        : Work.Issue(new Probe(name));
 
-    private static CounterDecision OnAnswer(CounterState state, CounterCommand answer, ProbeContext context, CounterContext ctx)
+    private static CounterDecision OnAnswer(ProbeWorld world, CounterState state, CounterCommand answer, CounterContext ctx)
     {
-        var world = ProbeWorld.Find(context.World);
         world.Decided.Enqueue(Describe(answer));
         if (answer is NoHandler { Note: ['a', 'n', 's', 'w', 'e', 'r', ':', ..] })
             return state.Locked ? ctx.Stash() : ctx.Persist(new Incremented(1));
         if (answer is NoHandler { Note: "explode" })
-            throw new InvalidOperationException("The continuation rejected this result.");
+            throw new InvalidOperationException("Decide rejected this result.");
         if (answer is NoHandler { Note: ['i', 's', 's', 'u', 'e', ':', .. var name] })
-            return ctx.Persist(new Incremented(100)).Then(CallProbe(world, name));
+            return ctx.Persist(new Incremented(100)).Then(CallProbe(name));
         return answer is Unsupported ? ctx.Unhandled() : ctx.Ignore();
     }
 
-    private static CounterDecision OnGiveUp(CounterState state, ProbeContext context, CounterContext ctx)
+    private static CounterDecision OnGiveUp(ProbeWorld world, string name, CounterContext ctx)
     {
-        var world = ProbeWorld.Find(context.World);
-        var what = $"{context.Name}:gave up";
+        var what = $"{name}:gave up";
         world.Decided.Enqueue($"gaveup:{what}");
         return world.OnGaveUp?.Invoke(what, ctx) ?? ctx.Persist(new GaveUpNoted(what, EndsServiceIncrement: false));
     }
@@ -172,7 +151,6 @@ public static class ProbeEntity
     private static string Describe(CounterCommand command) => command.Value switch
     {
         NoHandler n => n.Note,
-        EffectGaveUpNoted g => $"gaveup:{g.What}",
         Increment i => $"increment:{i.By}",
         var other => other?.GetType().Name ?? "empty",
     };
@@ -185,20 +163,20 @@ public static class ProbeEntity
         {
             // "issue:a": one event and one effect. "issue2:a,b": two effects and no event.
             case NoHandler { Note: ['i', 's', 's', 'u', 'e', ':', .. var name] }:
-                return ctx.Persist(new Incremented(100)).Then(CallProbe(world, name));
+                return ctx.Persist(new Incremented(100)).Then(CallProbe(name));
             case NoHandler { Note: ['i', 's', 's', 'u', 'e', '2', ':', .. var names] }:
                 var pair = names.Split(',');
-                return ctx.None().Then(CallProbe(world, pair[0]), CallProbe(world, pair[1]));
+                return ctx.None().Then(CallProbe(pair[0]), CallProbe(pair[1]));
             case NoHandler { Note: ['n', 'o', 't', 'e', ':', .. var name] }:
-                return ctx.None().Then(CallNote(world, name));
+                return ctx.None().Then(Work.Issue(new Note(name)));
             case NoHandler { Note: ['m', 'a', 'n', 'y', ':', .. var count] }:
                 var many = ctx.None();
-                for (var i = 0; i < int.Parse(count); i++) many = many.Then(CallProbe(world, $"e{i}"));
+                for (var i = 0; i < int.Parse(count); i++) many = many.Then(CallProbe($"e{i}"));
                 return many;
             case NoHandler { Note: ['l', 'a', 't', 'e', 'r', ':', .. var name] }:
                 return ctx.None().Schedule("later", TimeSpan.FromMilliseconds(100), new NoHandler($"issue:{name}"));
             case NoHandler { Note: "unrouted" }:
-                return ctx.Persist(new Incremented(100)).Then(CounterWork.Call((IUnregisteredService service) => service.Send("unrouted")));
+                return ctx.Persist(new Incremented(100)).Then(Work.Issue<object>(new Unrouted()));
 
             // An answer: one event of its own. A locked counter stashes it, like any increment.
             case NoHandler { Note: ['a', 'n', 's', 'w', 'e', 'r', ':', ..] } when state.Locked:
@@ -210,10 +188,24 @@ public static class ProbeEntity
             case NoHandler { Note: "ping" }:
                 return ctx.Ignore();
 
-            case EffectGaveUpNoted g when world.OnGaveUp?.Invoke(g.What, ctx) is { } scripted:
-                return scripted;
         }
 
         return Counter.Decide(state, command, ctx);
+    }
+
+    private static CounterDecision OnOutcome(ProbeWorld world, CounterState state, CounterOutcome outcome, CounterContext ctx) =>
+        outcome switch
+        {
+            ProbeAnswered answered => OnAnswer(world, state, answered.Command, ctx),
+            ProbeFailed failed => OnGiveUp(world, failed.Name, ctx),
+            EffectGaveUpNoted gaveUp => OnCounterGiveUp(world, state, outcome, gaveUp, ctx),
+            _ => Counter.OnOutcome(state, outcome, ctx),
+        };
+
+    private static CounterDecision OnCounterGiveUp(ProbeWorld world, CounterState state, CounterOutcome outcome,
+        EffectGaveUpNoted gaveUp, CounterContext ctx)
+    {
+        world.Decided.Enqueue($"gaveup:{gaveUp.What}");
+        return world.OnGaveUp?.Invoke(gaveUp.What, ctx) ?? Counter.OnOutcome(state, outcome, ctx);
     }
 }

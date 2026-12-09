@@ -18,7 +18,7 @@ public sealed class RailwayDeciderSpecs
         DeciderScenario.For(Railway.Definition)
             .When(command)
             .ThenNothingPersisted()
-            .Call<ScopedCalculator>(service => service.TryCalculateAsync(command.By, Durable.Token));
+            .Issue(new Calculate(command, command.By));
     }
 
     [Fact]
@@ -61,7 +61,7 @@ public sealed class RailwayDeciderSpecs
         DeciderScenario.For(Railway.Definition)
             .When(new BeginAdjust(10, 3))
             .ThenPersisted(new Added(10))
-            .Call<ScopedCalculator>(service => service.TryCalculateAsync(3, Durable.Token));
+            .Issue(new Calculate(new Adjust(3), 3));
 
         DeciderScenario.For(Railway.Definition)
             .Given(new Added(10))
@@ -76,8 +76,14 @@ public sealed class RailwayDeciderSpecs
     {
         var finished = DateTimeOffset.UnixEpoch.AddHours(1);
         var command = new Adjust(3);
-        var issued = DeciderScenario.For(Railway.Definition).At(DateTimeOffset.UnixEpoch);
-        var pending = Railway.Calculate(command, OnClockRead);
+        var definition = Railway.Definition with
+        {
+            OnOutcome = (state, outcome, ctx) => outcome is CalculationAnswered answer
+                ? OnClockRead(state, Railway.ToCalculation(answer), answer.Request, ctx)
+                : Railway.OnOutcome(state, outcome, ctx),
+        };
+        var issued = DeciderScenario.For(definition).At(DateTimeOffset.UnixEpoch);
+        var pending = Railway.Calculate(command);
 
         issued.At(finished)
             .WhenAnswered(pending, (Calculation)new Calculated(3))
