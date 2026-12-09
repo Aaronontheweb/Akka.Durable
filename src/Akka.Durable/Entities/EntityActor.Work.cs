@@ -233,7 +233,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             if (failure is not null)
                 _log.Warning(failure, "Work {0} ({1}) gave up after {2} attempts.", work.Operation,
                     WorkIdText(pending.Sequence), pending.Attempt);
-            FinishWork(pending, WorkStage.GaveUp, answer: null, origin);
+            // A timed-out attempt may still have done its work.
+            FinishWork(pending, failure is TimeoutException ? WorkStage.OutcomeUnknown : WorkStage.GaveUp, answer: null, origin);
             return;
         }
 
@@ -277,6 +278,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         WorkStage.Skipped => WorkGiveUpReason.GuardRejected,
         WorkStage.Expired => WorkGiveUpReason.DeadlineExpired,
         WorkStage.GaveUp => WorkGiveUpReason.RetriesExhausted,
+        WorkStage.OutcomeUnknown => WorkGiveUpReason.OutcomeUnknown,
         _ => throw new InvalidOperationException($"Work stage {stage} does not give up."),
     };
 

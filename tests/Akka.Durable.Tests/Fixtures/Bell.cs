@@ -71,7 +71,7 @@ public static class Bell
             (state, e) => e switch { Heard heard => new BellState(state.Log.Add(heard.Line)) })
         .Effect((BellService service, Ring e) => service.Ring(e.Name, e.Volume, Durable.Delivery, Durable.Token),
             answer: (e, _) => new BellCompleted($"sounded:{e.Name}"),
-            gaveUp: (e, _) => new BellCompleted($"ring-failed:{e.Name}"), retry: Retry.Once)
+            gaveUp: (e, g) => new BellCompleted($"ring-failed:{e.Name}:{g.Reason}"), retry: Retry.Once)
         .Effect((BellService service, Flash e) => service.Flash(e.Name, Durable.Delivery, Durable.Token),
             answer: (e, _) => new BellCompleted($"sounded:{e.Name}"),
             gaveUp: (e, _) => new BellCompleted($"flash-failed:{e.Name}"),

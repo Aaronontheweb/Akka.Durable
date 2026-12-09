@@ -8,6 +8,7 @@
 * **Entity method names leave the journal.** Effect types replace method pins and continuations in entity work. `DurableSurface` lists entity effects and their outcome protocols and keeps its workflow rows. Durable-await workflows keep their existing replay keys and pins.
 
 * **Decision failures reach callers.** A waiting `Ask` fails when `Decide`, an outcome mapper or `OnOutcome` throws. The actor keeps a completed effect's result in memory and retries the decision with backoff. It writes nothing for a failed decision and uses no service attempts for these retries.
+* **`OutcomeUnknown` give-up reason.** When the last allowed attempt times out, or a restart cuts it off, `gaveUp` receives `WorkGiveUpReason.OutcomeUnknown` and not `RetriesExhausted`. The service may have done the work, so check with it before you treat the effect as failed.
 * **Effect registration checks.** The host checks effect services at startup. Hosting and TestKit share a scan for missing handlers. An effect needs an explicit manifest by default. Pass `requireExplicitNames: false` to allow CLR-derived names.
 * **Local reminders.** `WithDurableEntityReminders` configures Akka.Reminders with the resolver for local durable entities.
 * **F# entities.** `Aaron.Akka.Durable.FSharp` adds the `handled`, `ignored`, `stash` and `unhandled` decision helpers. Use discriminated unions and plain lambdas for entity protocols and effects. Configure an Akka serializer for your entity payloads.

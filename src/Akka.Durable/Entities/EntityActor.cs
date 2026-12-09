@@ -258,8 +258,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
             return;
         }
 
+        // The last permitted attempt started in an earlier incarnation and its result was never applied.
         var pending = exhausted[index];
-        FinishWork(pending, WorkStage.GaveUp, answer: null, Context.System.DeadLetters,
+        FinishWork(pending, WorkStage.OutcomeUnknown, answer: null, Context.System.DeadLetters,
             then: () => GiveUpAfterRecovery(exhausted, index + 1));
     }
 
@@ -595,7 +596,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                         Forget(settled.Id);
                         _workAlerts.Remove(settled.Id);
                         var stage = (WorkStage)settled.Stage;
-                        if (stage == WorkStage.GaveUp)
+                        if (stage is WorkStage.GaveUp or WorkStage.OutcomeUnknown)
                             EntityMetrics.WorkGaveUp(EntityType, finished.Work.Operation);
                         ObserveWork(settled.Id, finished.Work, stage, finished.Attempt);
                     }
