@@ -6,22 +6,24 @@ An invoice starts in `Draft`. An `IssueInvoice` command starts a recipient check
 
 ## Record the check with the request
 
-Add the effect and its outcomes as records. Use the outcome cases in the command protocol.
+Add the effect and its outcomes as records. Put the outcome cases in their own union.
 
 ```csharp
 public sealed record VerifyRecipient(IssueInvoice Request);
 public sealed record RecipientChecked(IssueInvoice Request, LookupReply Result);
 public sealed record RecipientCheckFailed(IssueInvoice Request, WorkGiveUpReason Reason);
 
-// On the entity definition
+public readonly union InvoiceOutcome(RecipientChecked, RecipientCheckFailed);
+
+// On EntityDefinition<InvoiceState, InvoiceCommand, InvoiceEvent, InvoiceOutcome>
 .Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
         directory.LookupAsync(effect.Request.Recipient, Durable.Token),
-    answer: (effect, result, _) => new RecipientChecked(effect.Request, result),
+    answer: (effect, result) => new RecipientChecked(effect.Request, result),
     gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
     retry: Retry.Once)
 ```
 
-Register the service with DI and bind serializers for the effect and outcome records. Host the invoice with `WithDurableEntity` and configure Akka.Reminders.
+Register the service with DI and bind a serializer for the effect. Host the invoice with `WithDurableEntity` and configure Akka.Reminders.
 
 ## Decide what the result means
 
@@ -29,6 +31,12 @@ Register the service with DI and bind serializers for the effect and outcome rec
 // Arms of the (state, command) switch in Decide
 (Draft, IssueInvoice request) => ctx.Persist(new VerificationStarted(request))
     .Then(Work.Issue(new VerifyRecipient(request))),
+```
+
+Pass `OnOutcome` to the definition. It decides what to do with the result in the current state.
+
+```csharp
+// Arms of the (state, outcome) switch in OnOutcome
 (Verifying, RecipientChecked { Request: var request, Result: Known }) =>
     ctx.Persist(new InvoiceIssued(request.Total, request.Recipient, ctx.UtcNow))
         .Reply(request, new InvoiceAccepted(ctx.EntityId)),

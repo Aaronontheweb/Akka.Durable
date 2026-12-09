@@ -78,9 +78,9 @@ public sealed class RailwayDeciderSpecs
         var command = new Adjust(3);
         var definition = Railway.Definition with
         {
-            Decide = (state, cmd, ctx) => cmd is CalculationAnswered answer
+            OnOutcome = (state, outcome, ctx) => outcome is CalculationAnswered answer
                 ? OnClockRead(state, Railway.ToCalculation(answer), answer.Request, ctx)
-                : Railway.Decide(state, cmd, ctx),
+                : Railway.OnOutcome(state, outcome, ctx),
         };
         var issued = DeciderScenario.For(definition).At(DateTimeOffset.UnixEpoch);
         var pending = Railway.Calculate(command);

@@ -76,9 +76,8 @@ public abstract class DurableEntityTestKit(
         if (VerifyMessageSerialization)
             builder.AddHocon("akka.actor.serialize-messages = on", HoconAddMode.Prepend);
 
-        builder.WithLocalReminders(reminders => reminders
+        builder.WithDurableEntityReminders(reminders => reminders
             .WithStorage(CreateReminderStorage)
-            .WithResolver(system => new DurableEntityReminderResolver(system))
             .WithSettings(ReminderSettings));
 
         ConfigureEntities(builder, provider);

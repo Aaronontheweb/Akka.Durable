@@ -20,7 +20,7 @@ public record RetryPolicy
     /// <summary>The longest wait between two attempts.</summary>
     public TimeSpan Max { get; }
 
-    /// <summary>How many attempts in all, the first included. Null: until one is acknowledged.</summary>
+    /// <summary>The total number of attempts, including the first call. Null means retry until acknowledged.</summary>
     public int? Attempts { get; }
 
     /// <summary>True when attempt <paramref name="next"/> may run.</summary>
@@ -62,7 +62,7 @@ public static class Retry
 
     /// <summary>Waits <paramref name="every"/> before each new attempt, for <paramref name="attempts"/> attempts in all.</summary>
     /// <param name="every">The wait between two attempts. Positive.</param>
-    /// <param name="attempts">How many attempts in all, the first included. At least 2.</param>
+    /// <param name="attempts">The total number of calls, including the first call. At least 2.</param>
     public static BoundedRetry Every(TimeSpan every, int attempts)
     {
         Positive(every, nameof(every));
@@ -75,7 +75,7 @@ public static class Retry
     /// </summary>
     /// <param name="first">The wait before attempt 2. Positive, and not greater than <paramref name="max"/>.</param>
     /// <param name="max">The longest wait. Positive.</param>
-    /// <param name="attempts">How many attempts in all, the first included. At least 2.</param>
+    /// <param name="attempts">The total number of calls, including the first call. At least 2.</param>
     public static BoundedRetry Backoff(TimeSpan first, TimeSpan max, int attempts)
     {
         FirstAndMax(first, max);

@@ -28,6 +28,7 @@ internal sealed class EntityRef<TCommand>(EntityId id, IActorRef region, HeaderP
 /// <param name="id">The entity.</param>
 /// <param name="region">The entity type's shard region or local host.</param>
 /// <param name="system">The actor system this ref is used in. State subscriptions run a watcher actor in it.</param>
+/// <param name="headers">Carries request headers with sent commands.</param>
 internal sealed class EntityRef<TCommand, TState, TEvent>(
     EntityId id, IActorRef region, ActorSystem system, HeaderPropagation headers)
     : IDurableEntityRef<TCommand, TState, TEvent>

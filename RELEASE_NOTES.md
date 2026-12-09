@@ -2,10 +2,16 @@
 
 **Breaking changes from 0.2.0-alpha.7**
 
-* **Entity effects are records.** Issue a record with `Work.Issue` and register its handler once with `Effect` on the entity definition. Register the effect and outcome serializers. The new entity work format uses `-v3` manifests. Use clean entity storage when upgrading.
-* **Decide outcomes as commands.** Map success and give-up to concrete command cases. The runtime checks the delivery before handing the command to `Decide`. It refuses plain sends of these cases. The mapper and the decision receive the arrival time.
-* **Retry settings live on the registration.** A deploy can change the retry policy, guard and deadline for pending effects. A bounded policy requires a give-up mapper at host start.
-* **Entity method names leave the journal.** Effect types replace method pins and continuations in entity work. `DurableSurface` lists entity effect and outcome records and keeps its workflow rows. Durable-await workflows keep their existing replay keys and pins.
+* **Entity effects are records.** Issue a record with `Work.Issue` and register its handler once with `Effect` on the entity definition. Register a serializer for each effect record. The new entity work format uses `-v3` manifests. Use clean entity storage when upgrading.
+* **Give effects their own outcomes.** Pass the name, initial state, `Decide`, `OnOutcome` and `Evolve` in that order. Both mappers return the entity's outcome type. An `answer:` mapper for a `Task` handler takes only the effect.
+* **Retry settings live on the registration.** A deploy can change the retry policy, guard and deadline for pending effects. A bounded policy, guard or deadline requires a give-up mapper at compile time. The three-type entity definition supports unbounded acknowledgement-only effects.
+* **Entity method names leave the journal.** Effect types replace method pins and continuations in entity work. `DurableSurface` lists entity effects and their outcome protocols and keeps its workflow rows. Durable-await workflows keep their existing replay keys and pins.
+
+* **Decision failures reach callers.** A waiting `Ask` fails when `Decide`, an outcome mapper or `OnOutcome` throws. The actor keeps a completed effect's result in memory and retries the decision with backoff. It writes nothing for a failed decision and uses no service attempts for these retries.
+* **Effect registration checks.** The host checks effect services at startup. Hosting and TestKit share a scan for missing handlers. An effect needs an explicit manifest by default. Pass `requireExplicitNames: false` to allow CLR-derived names.
+* **Local reminders.** `WithDurableEntityReminders` configures Akka.Reminders with the resolver for local durable entities.
+* **F# entities.** `Aaron.Akka.Durable.FSharp` adds the `handled`, `ignored`, `stash` and `unhandled` decision helpers. Use discriminated unions and plain lambdas for entity protocols and effects. Configure an Akka serializer for your entity payloads.
+* **Testing and docs.** TestKit works with xUnit v3 projects. `Given` creates a new scenario. `ThenNoWork` checks that a decision issues no work. `ThenEffects` excludes replies. Assertion messages show expected and actual values, including F# records and unions. All three packages ship XML documentation. The guide starts with a compiled shipment entity and its tests.
 
 #### 0.2.0-alpha.7 December 7th 2026 ####
 

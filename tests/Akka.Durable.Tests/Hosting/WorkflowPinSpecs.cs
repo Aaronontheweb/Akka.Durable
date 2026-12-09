@@ -12,7 +12,8 @@ public sealed class WorkflowPinSpecs
     [Fact]
     public async Task Entity_hosting_ignores_service_pins()
     {
-        var failure = await StartupProbe.Start(services => services.AddSingleton<WorkflowHistorySpecs.OriginalPrice>()
+        var failure = await StartupProbe.Start(services => services.AddCounterServices()
+                .AddSingleton<WorkflowHistorySpecs.OriginalPrice>()
                 .AddSingleton<WorkflowHistorySpecs.MovedPrice>(),
             builder => StartupProbe.HostCounter(builder, Counter.Definition));
         StartupProbe.AssertStarted(failure);

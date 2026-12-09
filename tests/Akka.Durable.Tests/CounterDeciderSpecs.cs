@@ -39,7 +39,7 @@ public class CounterDeciderSpecs
             .Given(new CounterLocked())
             .When(new UnlockCounter())
             .ThenPersisted(new CounterUnlocked())
-            .ThenEffects(typeof(UnstashAllEffect), typeof(ReplyEffect));
+            .ThenEffects(typeof(UnstashAllEffect));
     }
 
     [Fact]

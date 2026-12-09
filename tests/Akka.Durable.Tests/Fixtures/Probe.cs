@@ -15,7 +15,7 @@ using CounterDecision = Decision<CounterCommand, CounterEvent>;
 
 public interface IProbeProtocol;
 
-/// <summary>An effect whose handler answers with a command.</summary>
+/// <summary>An effect whose handler returns an answer.</summary>
 [AkkaSerializable(Manifest = "probe-effect-v1")]
 public sealed record Probe([property: AkkaField(0)] string Name) : IProbeProtocol;
 
@@ -104,7 +104,7 @@ public static class ProbeEntity
 {
     public static IServiceCollection AddProbe(this IServiceCollection services, ProbeWorld world)
     {
-        return services.AddSingleton(world).AddScoped<ProbeService>().AddScoped<NoteService>();
+        return services.AddCounterServices().AddSingleton(world).AddScoped<ProbeService>().AddScoped<NoteService>();
     }
 
     public static EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition(
@@ -113,12 +113,13 @@ public static class ProbeEntity
         var definition = (Counter.Definition with
         {
             Decide = (state, command, ctx) => Decide(world, state, command, ctx),
+            OnOutcome = (state, outcome, ctx) => OnOutcome(world, state, outcome, ctx),
             Options = options ?? EntityOptions.Default,
         })
         .Effect((ProbeService service, Probe e) => service.Call(e, Durable.Delivery, Durable.Token),
-            answer: (_, answer, _) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.ProbePolicy)
+            answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.ProbePolicy)
         .Effect((ProbeService service, ShortProbe e) => service.Call(e.Request, Durable.Delivery, Durable.Token),
-            answer: (_, answer, _) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Request.Name), retry: Retry.Once)
+            answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Request.Name), retry: Retry.Once)
         .Effect((NoteService service, Note e) => service.Call(e, Durable.Delivery, Durable.Token),
             gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.NotePolicy);
         return definition.WithComputeRetry(computePolicy ?? Retry.Once);
@@ -150,7 +151,6 @@ public static class ProbeEntity
     private static string Describe(CounterCommand command) => command.Value switch
     {
         NoHandler n => n.Note,
-        EffectGaveUpNoted g => $"gaveup:{g.What}",
         Increment i => $"increment:{i.By}",
         var other => other?.GetType().Name ?? "empty",
     };
@@ -158,11 +158,6 @@ public static class ProbeEntity
     private static Decision<CounterCommand, CounterEvent> Decide(
         ProbeWorld world, CounterState state, CounterCommand command, CounterContext ctx)
     {
-        if (command is ProbeAnswered answered)
-            return OnAnswer(world, state, answered.Command, ctx);
-        if (command is ProbeFailed failed)
-            return OnGiveUp(world, failed.Name, ctx);
-
         world.Decided.Enqueue(Describe(command));
         switch (command)
         {
@@ -193,10 +188,24 @@ public static class ProbeEntity
             case NoHandler { Note: "ping" }:
                 return ctx.Ignore();
 
-            case EffectGaveUpNoted g when world.OnGaveUp?.Invoke(g.What, ctx) is { } scripted:
-                return scripted;
         }
 
         return Counter.Decide(state, command, ctx);
+    }
+
+    private static CounterDecision OnOutcome(ProbeWorld world, CounterState state, CounterOutcome outcome, CounterContext ctx) =>
+        outcome switch
+        {
+            ProbeAnswered answered => OnAnswer(world, state, answered.Command, ctx),
+            ProbeFailed failed => OnGiveUp(world, failed.Name, ctx),
+            EffectGaveUpNoted gaveUp => OnCounterGiveUp(world, state, outcome, gaveUp, ctx),
+            _ => Counter.OnOutcome(state, outcome, ctx),
+        };
+
+    private static CounterDecision OnCounterGiveUp(ProbeWorld world, CounterState state, CounterOutcome outcome,
+        EffectGaveUpNoted gaveUp, CounterContext ctx)
+    {
+        world.Decided.Enqueue($"gaveup:{gaveUp.What}");
+        return world.OnGaveUp?.Invoke(gaveUp.What, ctx) ?? Counter.OnOutcome(state, outcome, ctx);
     }
 }

@@ -45,7 +45,8 @@ public sealed record CounterUnavailable : ITallyProtocol;
 [AkkaSerializable(Manifest = "tally-counter-read-v1")]
 public sealed record CounterRead([property: AkkaField(0)] int Count) : ITallyProtocol;
 [AkkaSerializable(Manifest = "tally-command-v1")]
-public readonly union TallyCommand(StartTally, CounterAccepted, CounterCounted, CounterIncremented, CounterUnavailable, CounterRead) : ITallyProtocol;
+public readonly union TallyCommand(StartTally, CounterAccepted, CounterCounted) : ITallyProtocol;
+public readonly union TallyOutcome(CounterIncremented, CounterUnavailable, CounterRead);
 
 [AkkaSerializable(Manifest = "tally-started-v1")]
 public sealed record TallyStarted([property: AkkaField(0)] StartTally Request) : ITallyProtocol;
@@ -69,15 +70,15 @@ public static class Tally
 {
     public static readonly EntityTypeName TypeName = new("tally");
 
-    public static readonly EntityDefinition<TallyState, TallyCommand, TallyEvent> Definition =
-        new EntityDefinition<TallyState, TallyCommand, TallyEvent>(TypeName, _ => new TallyState(null, null), Decide, Evolve)
+    public static readonly EntityDefinition<TallyState, TallyCommand, TallyEvent, TallyOutcome> Definition =
+        new EntityDefinition<TallyState, TallyCommand, TallyEvent, TallyOutcome>(TypeName, _ => new TallyState(null, null), Decide, OnOutcome, Evolve)
         .Accepts<Accepted>(_ => new CounterAccepted())
         .Accepts<CountIs>(count => new CounterCounted(count.Count))
         .Effect((EffectContext target, IncrementCounter e) =>
                 target.Ask(Counter.Definition.At(new EntityId(e.Counter)), new Increment(e.By)),
-            answer: (_, _, _) => new CounterIncremented(), gaveUp: (_, _) => new CounterUnavailable(), retry: Retry.Once)
+            answer: (_, _) => new CounterIncremented(), gaveUp: (_, _) => new CounterUnavailable(), retry: Retry.Once)
         .Effect((EffectContext target, ReadCounter e) => target.Ask(Counter.Definition.At(new EntityId(e.Counter)), new GetCount()),
-            answer: (_, count, _) => new CounterRead(count.Count));
+            answer: (_, count) => new CounterRead(count.Count));
 
     public static Decision<TallyCommand, TallyEvent> Decide(TallyState state, TallyCommand command, TallyContext ctx) =>
         (state, command) switch
@@ -87,10 +88,15 @@ public static class Tally
 
             ({ Result: { } r }, StartTally s) => ctx.None().Reply(s, new TallyDone(r)), // asker retried
             (_, StartTally) => ctx.Stash(),
-            (_, CounterIncremented) => OnIncremented(state, ctx),
-            (_, CounterUnavailable) => OnUnavailable(state, ctx),
-            (_, CounterRead answer) => OnCounted(state, new CountIs(answer.Count), ctx),
             (_, CounterAccepted or CounterCounted) => ctx.Ignore(),
+        };
+
+    private static Decision<TallyCommand, TallyEvent> OnOutcome(TallyState state, TallyOutcome outcome, TallyContext ctx) =>
+        outcome switch
+        {
+            CounterIncremented => OnIncremented(state, ctx),
+            CounterUnavailable => OnUnavailable(state, ctx),
+            CounterRead answer => OnCounted(state, new CountIs(answer.Count), ctx),
         };
 
     public static WorkItem ReadCount(StartTally request) =>

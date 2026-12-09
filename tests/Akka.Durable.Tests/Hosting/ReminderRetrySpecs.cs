@@ -35,11 +35,13 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
         {
             RemindLater c => ctx.None().Schedule("reminder", c.Delay, new Noop()),
             Noop => ctx.Then(Work.Issue(new Noop())),
-            WakeMailSent sent => ctx.Schedule("reminder", sent.Delay, new Noop()),
             _ => Counter.Decide(state, command, ctx)
-        }
+        },
+        OnOutcome = (state, outcome, ctx) => outcome is WakeMailSent sent
+            ? ctx.Schedule("reminder", sent.Delay, new Noop())
+            : Counter.OnOutcome(state, outcome, ctx),
     }).Effect((UnavailableMailer mailer, Noop _) => mailer.Send(Durable.Token),
-        answer: (_, delay, _) => new WakeMailSent(delay));
+        answer: (_, delay) => new WakeMailSent(delay));
 
     [Fact]
     public async Task Re_arming_the_same_key_survives_the_old_delivery_ack_without_restarting_the_entity()

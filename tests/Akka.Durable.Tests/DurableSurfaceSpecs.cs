@@ -10,17 +10,32 @@ namespace Akka.Durable.Tests;
 public sealed class DurableSurfaceSpecs
 {
     [Fact]
-    public void Discovery_lists_entity_effects_and_commands_and_keeps_workflow_rows()
+    public void Discovery_lists_entity_effects_and_outcomes_and_keeps_workflow_rows()
     {
         var application = Builder().WithDurableEntity(Counter.Definition)
             .WithDurableWorkflow(WorkflowHistorySpecs.Original.Definition);
         var text = DurableSurface.Generate(application);
         Assert.Contains("entity \"counter\" effect	\"counter-compute-v1\"	explicit", text);
-        Assert.Contains($"answer={typeof(Computed).FullName}; gaveUp={typeof(ComputeGaveUp).FullName}", text);
+        Assert.Contains($"answer={typeof(CounterOutcome).FullName}; gaveUp={typeof(CounterOutcome).FullName}", text);
         Assert.Contains("workflow	\"history-test\"	explicit", text);
         Assert.Contains("workflow \"history-test\" operation	\"history.read\"	explicit", text);
         Assert.DoesNotContain("continuation	", text);
         Assert.DoesNotContain("unresolved: " + typeof(WorkflowHistorySpecs.Original).FullName, text);
+    }
+
+    [Fact]
+    public void An_effect_still_issued_by_the_entity_needs_its_registration_even_with_an_approved_baseline()
+    {
+        using var directory = new Scratch();
+        var approval = Path.Combine(directory.Path, "durable.approved.txt");
+        File.WriteAllText(approval, DurableSurface.Generate(Builder().WithDurableEntity(Counter.Definition)));
+        var incomplete = Counter.Definition with { Effects = Counter.Definition.Effects.Remove(typeof(Compute)) };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            DurableSurface.Verify(Builder().WithDurableEntity(incomplete), approval));
+
+        Assert.Contains("Add .Effect((YourService service, Compute effect)", error.Message);
+        Assert.DoesNotContain("retired:", error.Message);
     }
 
     [Fact]
@@ -35,17 +50,17 @@ public sealed class DurableSurfaceSpecs
             line.StartsWith("entity \"counter\" effect	\"counter-compute-v1\"	", StringComparison.Ordinal));
 
         File.WriteAllLines(approval, [original]);
-        DurableSurface.Verify(application, approval);
+        DurableSurface.Verify(application, approval, requireExplicitNames: false);
         Assert.Equal(text, File.ReadAllText(approval + ".received"));
 
         var strict = Assert.Throws<InvalidOperationException>(() =>
-            DurableSurface.Verify(application, approval, requireExplicitNames: true));
+            DurableSurface.Verify(application, approval));
         Assert.Contains($"Pass a stable name to Define for workflow {typeof(FinishingCardCharge).FullName}", strict.Message);
 
-        var changed = original.Replace(typeof(Computed).FullName!, "OldAnswer", StringComparison.Ordinal);
+        var changed = original.Replace(typeof(CounterOutcome).FullName!, "OldAnswer", StringComparison.Ordinal);
         var removed = original.Replace("counter-compute-v1", "counter-removed-v1", StringComparison.Ordinal);
         File.WriteAllLines(approval, [changed, removed]);
-        var error = Assert.Throws<InvalidOperationException>(() => DurableSurface.Verify(application, approval));
+        var error = Assert.Throws<InvalidOperationException>(() => DurableSurface.Verify(application, approval, requireExplicitNames: false));
         Assert.Contains("- " + changed, error.Message);
         Assert.Contains("- " + removed, error.Message);
         Assert.Contains("+ " + original, error.Message);

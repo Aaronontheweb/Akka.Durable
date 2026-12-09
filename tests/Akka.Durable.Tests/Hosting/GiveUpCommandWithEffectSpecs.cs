@@ -20,7 +20,7 @@ public sealed record GiveUpMailFailed([property: AkkaField(0)] string? Recipient
 public sealed class GiveUpCommandWithEffectSpecs(ITestOutputHelper output) : CounterHostingSpec(output)
 {
     private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> WithMail =
-        (Counter.Definition with { Decide = Decide })
+        (Counter.Definition with { Decide = Decide, OnOutcome = OnOutcome })
         .Effect((Mail mail, PublishMail _) => mail.Publish(),
             gaveUp: (_, _) => new GiveUpMailFailed(null), retry: Retry.Once)
         .Effect((Mail mail, NoHandler e) => mail.Send(e.Note),
@@ -40,10 +40,16 @@ public sealed class GiveUpCommandWithEffectSpecs(ITestOutputHelper output) : Cou
         {
             NoHandler { Note: "publish" } => ctx.Then(Work.Issue(new PublishMail())),
             NoHandler request => ctx.Then(Work.Issue(request)),
+            _ => Counter.Decide(state, command, ctx),
+        };
+
+    private static CounterDecision OnOutcome(CounterState state, CounterOutcome outcome, CounterContext ctx) =>
+        outcome switch
+        {
             GiveUpMailFailed { Recipient: { } recipient } =>
                 ctx.Persist(new GaveUpNoted($"postponed:{recipient}", EndsServiceIncrement: false)),
             GiveUpMailFailed => ctx.Ignore(),
-            _ => Counter.Decide(state, command, ctx),
+            _ => Counter.OnOutcome(state, outcome, ctx),
         };
 
     public sealed class Mail

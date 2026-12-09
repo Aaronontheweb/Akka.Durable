@@ -789,7 +789,8 @@ public sealed record AwaitEntityState(
     [property: AkkaField(4)] WorkflowSignalStatus? SignalStatus) : IAwaitInvoiceProtocol;
 
 [AkkaSerializable(Manifest = "await-entity-command-v1")]
-public readonly union AwaitEntityCommand(AwaitIssue, AwaitRead, AwaitStop, AwaitStopIntent, AwaitFinished, AwaitStopDelivered) : IAwaitInvoiceProtocol;
+public readonly union AwaitEntityCommand(AwaitIssue, AwaitRead, AwaitStop, AwaitStopIntent) : IAwaitInvoiceProtocol;
+public readonly union AwaitEntityOutcome(AwaitFinished, AwaitStopDelivered);
 
 [AkkaSerializable(Manifest = "await-entity-issue-v1")]
 public sealed record AwaitIssue([property: AkkaField(0)] bool UsesPrice) : IAwaitInvoiceProtocol, IReplies<AwaitEntityCommand, AwaitEntityReply>
@@ -847,15 +848,15 @@ public sealed record DeliverAwaitStop(
 
 internal static class AwaitEntity
 {
-    public static readonly EntityDefinition<AwaitEntityState, AwaitEntityCommand, AwaitEntityEvent> Definition =
-        new EntityDefinition<AwaitEntityState, AwaitEntityCommand, AwaitEntityEvent>(
-            new EntityTypeName("await-entity"), _ => new(false, null, [], 0, null), Decide, Evolve)
-        .Effect((StartAwaitWorkflow e) => (e.UsesPrice ? AwaitPriceV1.Definition : AwaitEntityFlow.Definition)
+    public static readonly EntityDefinition<AwaitEntityState, AwaitEntityCommand, AwaitEntityEvent, AwaitEntityOutcome> Definition =
+        new EntityDefinition<AwaitEntityState, AwaitEntityCommand, AwaitEntityEvent, AwaitEntityOutcome>(
+            new EntityTypeName("await-entity"), _ => new(false, null, [], 0, null), Decide, OnOutcome, Evolve)
+        .WorkflowEffect((StartAwaitWorkflow e) => (e.UsesPrice ? AwaitPriceV1.Definition : AwaitEntityFlow.Definition)
                 .StartWithOutcome(new WorkflowId(e.Id), new AwaitInvoice(e.Id)),
-            answer: (_, outcome, _) => new AwaitFinished(outcome))
+            answer: (_, outcome) => new AwaitFinished(outcome))
         .Effect((EffectContext target, DeliverAwaitStop e) => target.Signal(AwaitDeadline.Definition.Of(new WorkflowId(e.Id)),
                 (AwaitInvoiceSignal)e.Signal, SignalWhenNotStarted.Acknowledge),
-            answer: (_, status, _) => new AwaitStopDelivered(status));
+            answer: (_, status) => new AwaitStopDelivered(status));
 
     private static AwaitDecision Decide(AwaitEntityState state, AwaitEntityCommand command, AwaitDecisionContext ctx) => command switch
     {
@@ -867,11 +868,15 @@ internal static class AwaitEntity
         AwaitRead read => ctx.Reply(read, new AwaitEntityReply("invalid delivery identity")),
         AwaitStop stop => ctx.Then(Work.Issue(new DeliverAwaitStop(ctx.EntityId.Value, new AwaitVoid(stop.Reason, stop.By))))
             .Reply(stop, new AwaitEntityReply("accepted")),
-        AwaitFinished finished => ctx.Persist(finished),
-        AwaitStopDelivered delivered => ctx.Persist(delivered).Then(Definition.At(ctx.EntityId).Ask(new AwaitStopIntent())),
         AwaitStopIntent stop when state.SignalStatus is not null => ctx.Persist(new AwaitIntentStopped())
             .Reply(stop, new AwaitEntityReply("stopped")),
         AwaitStopIntent stop => ctx.Reply(stop, new AwaitEntityReply("out of order")),
+    };
+
+    private static AwaitDecision OnOutcome(AwaitEntityState state, AwaitEntityOutcome outcome, AwaitDecisionContext ctx) => outcome switch
+    {
+        AwaitFinished finished => ctx.Persist(finished),
+        AwaitStopDelivered delivered => ctx.Persist(delivered).Then(Definition.At(ctx.EntityId).Ask(new AwaitStopIntent())),
     };
 
     private static AwaitEntityState Evolve(AwaitEntityState state, AwaitEntityEvent evt) => evt switch

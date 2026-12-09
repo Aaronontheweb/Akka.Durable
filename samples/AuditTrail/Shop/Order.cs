@@ -31,13 +31,12 @@ public sealed record PayOrder : IShopProtocol, IReplies<OrderCommand, OrderReply
 public sealed record Expire : IShopProtocol;
 
 [AkkaSerializable(Manifest = "shop-order-command-v1")]
-public readonly union OrderCommand(PlaceOrder, PayOrder, Expire, ReservationAnswered) : IShopProtocol;
+public readonly union OrderCommand(PlaceOrder, PayOrder, Expire) : IShopProtocol;
 
 [AkkaSerializable(Manifest = "shop-reserve-stock-v1")]
 public sealed record ReserveStock([property: AkkaField(0)] string Item, [property: AkkaField(1)] string OrderId) : IShopProtocol;
 
-[AkkaSerializable(Manifest = "shop-reservation-answered-v1")]
-public sealed record ReservationAnswered([property: AkkaField(0)] bool Reserved) : IShopProtocol;
+public sealed record ReservationAnswered(bool Reserved);
 
 // Events
 [AkkaSerializable(Manifest = "shop-order-placed-v1")]
@@ -60,14 +59,15 @@ public sealed record OrderReply([property: AkkaField(0)] string Status) : IShopP
 
 public static class Order
 {
-    public static EntityDefinition<OrderState, OrderCommand, OrderEvent> Definition(TimeSpan expireAfter) => new EntityDefinition<OrderState, OrderCommand, OrderEvent>(
+    public static EntityDefinition<OrderState, OrderCommand, OrderEvent, ReservationAnswered> Definition(TimeSpan expireAfter) => new EntityDefinition<OrderState, OrderCommand, OrderEvent, ReservationAnswered>(
         new EntityTypeName("order"),
         _ => new OrderState("new"),
         (state, command, ctx) => Decide(state, command, ctx, expireAfter),
+        (_, answer, ctx) => ctx.Persist(new StockConfirmed(answer.Reserved)),
         Evolve)
         .Effect((EffectContext target, ReserveStock effect) =>
                 target.Ask(Stock.Definition.At(new EntityId(effect.Item)), new Reserve(effect.OrderId)),
-            answer: (_, _, _) => new ReservationAnswered(true),
+            answer: (_, _) => new ReservationAnswered(true),
             gaveUp: (_, _) => new ReservationAnswered(false), retry: Retry.Once);
 
     private static Decision<OrderCommand, OrderEvent> Decide(
@@ -86,8 +86,6 @@ public static class Order
             // The timer fired. Only an unpaid order expires.
             Expire when state.Status == "placed" => ctx.Persist(new OrderExpired()),
             Expire => ctx.Ignore(),
-            ReservationAnswered answer => ctx.Persist(new StockConfirmed(answer.Reserved)),
-
         };
 
     private static OrderState Evolve(OrderState state, OrderEvent @event) =>

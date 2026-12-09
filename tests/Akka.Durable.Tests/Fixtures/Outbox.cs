@@ -24,7 +24,7 @@ public sealed partial class MailEffectsSerializer : AkkaSerializer
     public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
 }
 
-public readonly union OutboxCommand(SendMail, MailCompleted);
+public readonly union OutboxCommand(SendMail);
 public sealed record Logged(string Line);
 public readonly union OutboxEvent(Logged);
 
@@ -48,18 +48,21 @@ public static class Outbox
 {
     private static readonly BoundedRetry Policy = Retry.Every(TimeSpan.FromMilliseconds(100), attempts: 3);
 
-    public static readonly EntityDefinition<OutboxState, OutboxCommand, OutboxEvent> Definition =
-        new EntityDefinition<OutboxState, OutboxCommand, OutboxEvent>(
-            new EntityTypeName("outbox"), _ => new OutboxState([]), Decide, Evolve)
+    public static readonly EntityDefinition<OutboxState, OutboxCommand, OutboxEvent, MailCompleted> Definition =
+        new EntityDefinition<OutboxState, OutboxCommand, OutboxEvent, MailCompleted>(
+            new EntityTypeName("outbox"), _ => new OutboxState([]), Decide, OnOutcome, Evolve)
         .Effect((MailService service, SendMail e) => service.Deliver(e.Name, Durable.Delivery, Durable.Token),
-            answer: (e, attempt, _) => new MailCompleted($"delivered:{e.Name}:{attempt}"),
+            answer: (e, attempt) => new MailCompleted($"delivered:{e.Name}:{attempt}"),
             gaveUp: (e, _) => new MailCompleted($"gaveup:{e.Name}"), retry: Policy);
+
+    private static OutboxDecision OnOutcome(
+        OutboxState state, MailCompleted done, OutboxContext ctx) =>
+        ctx.Persist(new Logged(done.Line));
 
     private static OutboxDecision Decide(OutboxState state, OutboxCommand command, OutboxContext ctx) =>
         command switch
         {
             SendMail request => ctx.Then(Work.Issue(request)),
-            MailCompleted done => ctx.Persist(new Logged(done.Line)),
         };
 
     private static OutboxState Evolve(OutboxState state, OutboxEvent @event) =>

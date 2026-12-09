@@ -44,7 +44,7 @@ public static class DurableEntityHostingExtensions
 {
     /// <summary>
     /// Registers <see cref="IEntityRefs{TCommand}"/> and <see cref="IDurableEntityRefs{TCommand,TState,TEvent}"/>
-    /// for injection. Call once alongside <see cref="WithDurableEntity{TState,TCommand,TEvent}"/>.
+    /// for injection. Call once alongside <c>WithDurableEntity</c>.
     /// </summary>
     public static IServiceCollection AddDurableEntities(this IServiceCollection services)
     {
@@ -71,25 +71,40 @@ public static class DurableEntityHostingExtensions
     public static AkkaConfigurationBuilder WithDurableEntity<TState, TCommand, TEvent>(
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
+        ShardedHosting? sharding = null) =>
+        builder.WithDurableEntity(definition, requireExplicitNames: true, sharding);
+
+    /// <summary>Hosts a durable entity type with an optional check for explicit effect manifests.</summary>
+    /// <param name="builder">The application actor system configuration.</param>
+    /// <param name="definition">The entity to host.</param>
+    /// <param name="requireExplicitNames">Requires a manifest on each effect record at startup. Defaults to true.</param>
+    /// <param name="sharding">The sharded hosting settings, if any.</param>
+    public static AkkaConfigurationBuilder WithDurableEntity<TState, TCommand, TEvent>(
+        this AkkaConfigurationBuilder builder,
+        EntityDefinition<TState, TCommand, TEvent> definition,
+        bool requireExplicitNames,
         ShardedHosting? sharding = null)
     {
         EnsureOwnCommandType(builder, definition.TypeName, typeof(TCommand));
-        SurfaceSourcesFor(builder).Entities.Add(definition.TypeName.Value, definition.Effects.Values
-            .Select(effect => new EffectSurface(effect.EffectType, effect.Answer?.CommandType, effect.GaveUp?.CommandType)).ToArray());
+        SurfaceSourcesFor(builder).Entities.Add(definition.TypeName.Value, new(definition.ValidateIssuedEffectRegistrations,
+            definition.Effects.Values
+            .Select(effect => new EffectSurface(effect.EffectType, effect.Answer is null ? null : definition.OutcomeType,
+                effect.GaveUp is null ? null : definition.OutcomeType)).ToArray()));
 
         return builder.HostEntity<TState, TCommand, TEvent, EntityRegion<TCommand>>(definition, sharding,
             (system, registry, region) =>
             {
                 registry.Register<EntityRegion<TCommand, TState, TEvent>>(region);
                 WorkTargetRoute.Register(system, workflow: false, definition.TypeName.Value, new(region, typeof(TCommand)));
-            });
+            }, requireExplicitNames);
     }
 
     internal sealed record EffectSurface(Type Effect, Type? Answer, Type? GaveUp);
+    internal sealed record EntitySurface(Action ValidateIssuedEffects, EffectSurface[] Effects);
 
     internal sealed class SurfaceSources
     {
-        public Dictionary<string, EffectSurface[]> Entities { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, EntitySurface> Entities { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (Type Implementation, bool HasExplicitName)> Workflows { get; } = new(StringComparer.Ordinal);
         public HashSet<Type> Containers { get; } = [];
     }
@@ -102,15 +117,28 @@ public static class DurableEntityHostingExtensions
     internal static SurfaceSources SurfaceSourcesFor(AkkaConfigurationBuilder builder) => Sources.GetOrCreateValue(builder);
 
     /// <summary>
+    /// Runs Akka.Reminders in this process with a resolver that can deliver to durable entities in either hosting mode.
+    /// Configure storage and reminder settings in <paramref name="configure"/>.
+    /// </summary>
+    public static AkkaConfigurationBuilder WithDurableEntityReminders(this AkkaConfigurationBuilder builder,
+        Action<LocalReminderConfigurationBuilder>? configure = null) =>
+        builder.WithLocalReminders(reminders =>
+        {
+            reminders.WithResolver(system => new DurableEntityReminderResolver(system));
+            configure?.Invoke(reminders);
+        });
+
+    /// <summary>
     /// Hosts an entity type and registers its shard region or local host in the <see cref="ActorRegistry"/>
     /// under <typeparamref name="TRegion"/>. Refs find the entity type by that key.
+    /// Use <paramref name="alsoRegister"/> to register the same actor under more keys.
     /// </summary>
-    /// <param name="alsoRegister">Registers the same actor under more keys.</param>
     internal static AkkaConfigurationBuilder HostEntity<TState, TCommand, TEvent, TRegion>(
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         ShardedHosting? sharding,
-        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null)
+        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null,
+        bool requireExplicitNames = true)
     {
         Func<string, Props> EntityProps(ActorSystem system, IDependencyResolver resolver)
         {
@@ -144,16 +172,16 @@ public static class DurableEntityHostingExtensions
 
         // Fail at startup, before any entity runs, if an entity type would fall back to the
         // System.Object serializer: events, snapshots, reminders and remote commands all serialize.
-        builder.WithActors((system, _) =>
+        builder.WithActors((system, _, resolver) =>
         {
+            definition.ValidateEffects(requireExplicitNames);
+            definition.ValidateIssuedEffectRegistrations();
             EnsureSerializable(system, "Durable entity", definition.TypeName, typeof(TState), typeof(TCommand), typeof(TEvent));
-            foreach (var type in EntityWorkTypes.IssuedBy(definition.Decide.Method).Distinct())
-                definition.EffectFor(type);
+            var services = resolver.GetService<IServiceProvider>();
             foreach (var effect in definition.Effects.Values)
             {
-                effect.Validate(definition.TypeName, typeof(TCommand));
-                var types = new[] { effect.EffectType, effect.Answer?.CommandType, effect.GaveUp?.CommandType }.OfType<Type>().Distinct().ToArray();
-                EnsureSerializable(system, "Durable entity effect", definition.TypeName, types);
+                effect.ValidateService(services);
+                EnsureSerializable(system, "Durable entity effect", definition.TypeName, effect.EffectType);
             }
             EntityMetrics.Initialize();
         });

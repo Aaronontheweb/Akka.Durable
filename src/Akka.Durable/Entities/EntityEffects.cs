@@ -1,98 +1,121 @@
-using System.Diagnostics.CodeAnalysis;
+using System.Collections.Immutable;
+using System.Reflection;
 using System.Runtime.CompilerServices;
+using Akka.Serialization.V2;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Akka.Durable;
 
-/// <summary>The time and delivery of a successful effect attempt.</summary>
-public readonly record struct WorkAnswer(DateTimeOffset UtcNow, WorkDelivery Delivery);
-
 /// <summary>The reason, time and delivery when an effect ends without an answer.</summary>
 public readonly record struct WorkGaveUp(WorkGiveUpReason Reason, DateTimeOffset UtcNow, WorkDelivery Delivery);
 
-/// <summary>Registers an effect handler and maps its result to commands of the entity.</summary>
 public static class EntityEffects
 {
-    public static EntityDefinition<TState, TCommand, TEvent> Effect<
-        TState, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEvent,
-        TService, TEffect, TResult, TAnswer>(
-        this EntityDefinition<TState, TCommand, TEvent> definition,
-        Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, WorkAnswer, TAnswer> answer,
-        RetryPolicy? retry = null, Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
-        where TService : notnull where TEffect : notnull where TAnswer : notnull =>
-        Add<TState, TCommand, TEvent, TService, TEffect>(definition, Box(handle), Bind<TCommand, TEffect, TResult, TAnswer>(answer),
-            null, retry, @while, notAfter);
-
-    public static EntityDefinition<TState, TCommand, TEvent> Effect<
-        TState, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEvent,
-        TService, TEffect, TResult, TAnswer, TFailure>(
-        this EntityDefinition<TState, TCommand, TEvent> definition,
-        Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, WorkAnswer, TAnswer> answer,
-        Func<TEffect, WorkGaveUp, TFailure> gaveUp, RetryPolicy? retry = null,
-        Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
-        where TService : notnull where TEffect : notnull where TAnswer : notnull where TFailure : notnull =>
-        Add<TState, TCommand, TEvent, TService, TEffect>(definition, Box(handle), Bind<TCommand, TEffect, TResult, TAnswer>(answer),
-            BindFailure<TCommand, TEffect, TFailure>(gaveUp), retry, @while, notAfter);
-
+    /// <summary>Registers work that acknowledges success when its handler completes.</summary>
     public static EntityDefinition<TState, TCommand, TEvent> Effect<TState, TCommand, TEvent, TService, TEffect>(
         this EntityDefinition<TState, TCommand, TEvent> definition,
-        Func<TService, TEffect, Task> handle, RetryPolicy? retry = null,
-        Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
+        Func<TService, TEffect, Task> handle, UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
-        Add<TState, TCommand, TEvent, TService, TEffect>(definition, Box(handle), null, null, retry, @while, notAfter);
+        definition with { Effects = definition.Effects.Add(definition.TypeName,
+            EffectRegistration<TState>.Create(EffectHandlers.Box(handle), null, null, retry, null, null)) };
+}
 
-    public static EntityDefinition<TState, TCommand, TEvent> Effect<
-        TState, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEvent,
-        TService, TEffect, TAnswer>(
-        this EntityDefinition<TState, TCommand, TEvent> definition,
-        Func<TService, TEffect, Task> handle, Func<TEffect, WorkAnswer, TAnswer> answer,
-        RetryPolicy? retry = null, Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
-        where TService : notnull where TEffect : notnull where TAnswer : notnull =>
-        Add<TState, TCommand, TEvent, TService, TEffect>(definition, Box(handle), BindAnswer<TCommand, TEffect, TAnswer>(answer),
-            null, retry, @while, notAfter);
+public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome>
+{
+    /// <summary>Registers a handler that returns a result and maps it to an outcome.</summary>
+    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect, TResult>(
+        Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer, UnboundedRetry? retry = null)
+        where TService : notnull where TEffect : notnull =>
+        Register(EffectHandlers.Box(handle), Bind(answer), null, retry, null, null, typeof(TResult));
 
-    public static EntityDefinition<TState, TCommand, TEvent> Effect<
-        TState, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEvent,
-        TService, TEffect, TFailure>(
-        this EntityDefinition<TState, TCommand, TEvent> definition,
-        Func<TService, TEffect, Task> handle, Func<TEffect, WorkGaveUp, TFailure> gaveUp,
-        RetryPolicy? retry = null, Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
-        where TService : notnull where TEffect : notnull where TFailure : notnull =>
-        Add<TState, TCommand, TEvent, TService, TEffect>(definition, Box(handle), null,
-            BindFailure<TCommand, TEffect, TFailure>(gaveUp), retry, @while, notAfter);
-
-    public static EntityDefinition<TState, TCommand, TEvent> Effect<
-        TState, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEvent,
-        TService, TEffect, TAnswer, TFailure>(
-        this EntityDefinition<TState, TCommand, TEvent> definition,
-        Func<TService, TEffect, Task> handle, Func<TEffect, WorkAnswer, TAnswer> answer,
-        Func<TEffect, WorkGaveUp, TFailure> gaveUp, RetryPolicy? retry = null,
+    // One overload per handler shape for all stop conditions lets F# infer the give-up lambda's parameter types.
+    /// <summary>Registers a result handler that can give up on retry exhaustion, guard rejection or expiry.</summary>
+    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect, TResult>(
+        Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer,
+        Func<TEffect, WorkGaveUp, TOutcome> gaveUp, RetryPolicy? retry = null,
         Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
-        where TService : notnull where TEffect : notnull where TAnswer : notnull where TFailure : notnull =>
-        Add<TState, TCommand, TEvent, TService, TEffect>(definition, Box(handle), BindAnswer<TCommand, TEffect, TAnswer>(answer),
-            BindFailure<TCommand, TEffect, TFailure>(gaveUp), retry, @while, notAfter);
+        where TService : notnull where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(gaveUp);
+        return Register(EffectHandlers.Box(handle), Bind(answer), gaveUp, retry, @while, notAfter, typeof(TResult));
+    }
 
-    /// <summary>Starts a workflow from an effect record and maps its eventual outcome to a command.</summary>
-    public static EntityDefinition<TState, TCommand, TEvent> Effect<
-        TState, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEvent,
-        TEffect, TResult, TAnswer>(
-        this EntityDefinition<TState, TCommand, TEvent> definition,
-        Func<TEffect, WorkflowEffectStart<TResult>> start, Func<TEffect, TResult, WorkAnswer, TAnswer> answer)
-        where TEffect : notnull where TResult : notnull where TAnswer : notnull
+    /// <summary>Registers a handler that completes without a result. The optional answer maps the effect to an outcome.</summary>
+    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect>(
+        Func<TService, TEffect, Task> handle, Func<TEffect, TOutcome>? answer = null,
+        UnboundedRetry? retry = null)
+        where TService : notnull where TEffect : notnull =>
+        Register(EffectHandlers.Box(handle), BindCompletion(answer), null, retry, null, null);
+
+    /// <summary>Registers a handler without a result that can give up on retry exhaustion, guard rejection or expiry.</summary>
+    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect>(
+        Func<TService, TEffect, Task> handle, Func<TEffect, WorkGaveUp, TOutcome> gaveUp,
+        Func<TEffect, TOutcome>? answer = null, RetryPolicy? retry = null,
+        Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
+        where TService : notnull where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(gaveUp);
+        return Register(EffectHandlers.Box(handle), BindCompletion(answer), gaveUp, retry, @while, notAfter);
+    }
+
+    /// <summary>Starts a workflow from an effect record and maps its eventual result to an outcome.</summary>
+    public EntityDefinition<TState, TCommand, TEvent, TOutcome> WorkflowEffect<TEffect, TResult>(
+        Func<TEffect, WorkflowEffectStart<TResult>> start, Func<TEffect, TResult, TOutcome> answer)
+        where TEffect : notnull where TResult : notnull
     {
         ArgumentNullException.ThrowIfNull(start);
-        var handler = Add<TState, TCommand, TEvent, EffectContext, TEffect>(definition,
-            async (context, effect) => await context.Start(start(effect)).ConfigureAwait(false),
-            Bind<TCommand, TEffect, TResult, TAnswer>(answer), null, null, null, null);
-        var effectType = typeof(TEffect);
-        return handler with
+        ArgumentNullException.ThrowIfNull(answer);
+        return Add(EffectRegistration<TState>.Create<EffectContext, TEffect>(
+            EffectHandlers.Box((EffectContext context, TEffect effect) => context.Start(start(effect))),
+            Bind(answer), null, null, null, null) with
         {
-            Effects = handler.Effects.SetItem(effectType,
-                handler.Effects[effectType] with { Start = effect => start((TEffect)effect).Request }),
+            Start = effect => start((TEffect)effect).Request,
+            ResultType = typeof(TResult),
+        });
+    }
+
+    private static Func<object, object?, object> Bind<TEffect, TResult>(Func<TEffect, TResult, TOutcome> answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        return (effect, result) =>
+        {
+            if (result is not TResult && (result is not null || default(TResult) is not null))
+                throw new ArgumentException($"Effect {typeof(TEffect).FullName} expects an answer of type {typeof(TResult)}. " +
+                    $"Received {result?.GetType().ToString() ?? "null"}.", nameof(answer));
+            return RequireOutcome(answer((TEffect)effect, (TResult)result!));
         };
     }
 
-    private static Func<TService, TEffect, Task<object?>> Box<TService, TEffect>(Func<TService, TEffect, Task> handle)
+    private static Func<object, object?, object>? BindCompletion<TEffect>(Func<TEffect, TOutcome>? answer) =>
+        answer is null ? null : (effect, result) =>
+        {
+            if (result is not null)
+                throw new ArgumentException($"Effect {typeof(TEffect).FullName} has no answer value. " +
+                    "Call WhenAnswered with just the work item.", nameof(answer));
+            return RequireOutcome(answer((TEffect)effect));
+        };
+
+    private static object RequireOutcome(TOutcome outcome) =>
+        outcome is null or IUnion { Value: null }
+            ? throw new InvalidOperationException($"The effect mapping returned an uninitialized {typeof(TOutcome)}.")
+            : outcome;
+
+    private EntityDefinition<TState, TCommand, TEvent, TOutcome> Register<TService, TEffect>(
+        Func<TService, TEffect, Task<object?>> handle, Func<object, object?, object>? answer,
+        Func<TEffect, WorkGaveUp, TOutcome>? gaveUp, RetryPolicy? retry,
+        Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter, Type? resultType = null)
+        where TService : notnull where TEffect : notnull =>
+        Add(EffectRegistration<TState>.Create(handle, answer,
+            gaveUp is null ? null : (effect, failure) => RequireOutcome(gaveUp((TEffect)effect, failure)),
+            retry, guard, notAfter) with { ResultType = resultType });
+
+    private EntityDefinition<TState, TCommand, TEvent, TOutcome> Add(EffectRegistration<TState> registration) =>
+        this with { Effects = Effects.Add(TypeName, registration) };
+}
+
+internal static class EffectHandlers
+{
+    internal static Func<TService, TEffect, Task<object?>> Box<TService, TEffect>(Func<TService, TEffect, Task> handle)
     {
         ArgumentNullException.ThrowIfNull(handle);
         return async (service, effect) =>
@@ -102,7 +125,8 @@ public static class EntityEffects
         };
     }
 
-    private static Func<TService, TEffect, Task<object?>> Box<TService, TEffect, TResult>(Func<TService, TEffect, Task<TResult>> handle)
+    internal static Func<TService, TEffect, Task<object?>> Box<TService, TEffect, TResult>(
+        Func<TService, TEffect, Task<TResult>> handle)
     {
         ArgumentNullException.ThrowIfNull(handle);
         return async (service, effect) =>
@@ -114,105 +138,78 @@ public static class EntityEffects
         };
     }
 
-    private static EffectMapping<TCommand, (object? Value, WorkAnswer At)> Bind<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEffect, TResult, TAnswer>(
-        Func<TEffect, TResult, WorkAnswer, TAnswer> map)
+    internal static ImmutableDictionary<Type, EffectRegistration<TState>> Add<TState>(
+        this ImmutableDictionary<Type, EffectRegistration<TState>> effects,
+        EntityTypeName entity, EffectRegistration<TState> registration)
     {
-        ArgumentNullException.ThrowIfNull(map);
-        return Mapping<TCommand, TAnswer, (object? Value, WorkAnswer At)>((effect, reply) =>
-        {
-            if (reply.Value is not TResult && (reply.Value is not null || default(TResult) is not null))
-                throw new ArgumentException($"The answer must be a {typeof(TResult)}.", "answer");
-            return map((TEffect)effect, (TResult)reply.Value!, reply.At);
-        });
-    }
-
-    private static EffectMapping<TCommand, (object? Value, WorkAnswer At)> BindAnswer<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEffect, TAnswer>(
-        Func<TEffect, WorkAnswer, TAnswer> map)
-    {
-        ArgumentNullException.ThrowIfNull(map);
-        return Mapping<TCommand, TAnswer, (object? Value, WorkAnswer At)>((effect, reply) =>
-        {
-            if (reply.Value is not null)
-                throw new ArgumentException("This effect has no result value.", "answer");
-            return map((TEffect)effect, reply.At);
-        });
-    }
-
-    private static EffectMapping<TCommand, WorkGaveUp> BindFailure<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TEffect, TFailure>(
-        Func<TEffect, WorkGaveUp, TFailure> map)
-    {
-        ArgumentNullException.ThrowIfNull(map);
-        return Mapping<TCommand, TFailure, WorkGaveUp>((effect, failure) => map((TEffect)effect, failure));
-    }
-
-    private static EffectMapping<TCommand, TArrival> Mapping<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand, TOutcome, TArrival>(
-        Func<object, TArrival, TOutcome> map)
-    {
-        var outcome = typeof(TOutcome);
-        var command = typeof(TCommand);
-        var union = typeof(IUnion).IsAssignableFrom(command);
-        var constructor = union && outcome != command ? command.GetConstructor([outcome]) : null;
-        var canMap = union ? constructor is not null : command.IsAssignableFrom(outcome);
-        return new(outcome, canMap, (effect, arrival) =>
-        {
-            var value = map(effect, arrival);
-            if (value is null)
-                throw new InvalidOperationException($"The effect mapping returned a null {outcome.Name}.");
-            return constructor is null ? (TCommand)(object)value : (TCommand)constructor.Invoke([value]);
-        });
-    }
-
-    private static EntityDefinition<TState, TCommand, TEvent> Add<TState, TCommand, TEvent, TService, TEffect>(
-        EntityDefinition<TState, TCommand, TEvent> definition, Func<TService, TEffect, Task<object?>> handle,
-        EffectMapping<TCommand, (object? Value, WorkAnswer At)>? answer, EffectMapping<TCommand, WorkGaveUp>? gaveUp,
-        RetryPolicy? retry, Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter)
-        where TService : notnull where TEffect : notnull
-    {
-        var type = typeof(TEffect);
-        if (definition.Effects.ContainsKey(type))
-            throw new InvalidOperationException($"Entity [{definition.TypeName.Value}] registers Effect<{type.Name}> twice.");
-
-        var registration = new EffectRegistration<TState, TCommand>(
-            type, typeof(TService) == typeof(EffectContext) ? null : typeof(TService),
-            (effect, services, context) => handle(
-                typeof(TService) == typeof(EffectContext) ? (TService)(object)context : services.GetRequiredService<TService>(), (TEffect)effect),
-            answer, gaveUp, retry ?? Retry.Default,
-            guard is null ? null : (state, effect) => guard(state, (TEffect)effect),
-            notAfter is null ? null : effect => notAfter((TEffect)effect));
-        return definition with { Effects = definition.Effects.Add(type, registration) };
+        var type = registration.EffectType;
+        if (type == typeof(object))
+            throw new InvalidOperationException($"Entity [{entity.Value}] registers an effect handler for object. " +
+                "Type the effect parameter in the handler lambda, for example (YourService service, YourEffect effect) => ...");
+        if (effects.ContainsKey(type))
+            throw new InvalidOperationException($"Entity [{entity.Value}] registers Effect<{type.Name}> twice.");
+        return effects.Add(type, registration);
     }
 }
 
-internal sealed record EffectMapping<TCommand, TArrival>(
-    Type CommandType, bool IsCommand, Func<object, TArrival, TCommand> Map);
+internal static class EffectNames
+{
+    internal static string? ExplicitManifest(Type effectType)
+    {
+        var manifest = effectType.GetCustomAttribute<AkkaSerializableAttribute>()?.Manifest;
+        return string.IsNullOrWhiteSpace(manifest) ? null : manifest;
+    }
 
-internal sealed record EffectRegistration<TState, TCommand>(
+    internal static string MissingManifest(Type effectType) =>
+        $"Effect {effectType} needs an explicit manifest. Add [AkkaSerializable(Manifest = \"name\")] to the effect type.";
+}
+
+internal sealed record EffectRegistration<TState>(
     Type EffectType, Type? ServiceType,
     Func<object, IServiceProvider, EffectContext, Task<object?>> Invoke,
-    EffectMapping<TCommand, (object? Value, WorkAnswer At)>? Answer,
-    EffectMapping<TCommand, WorkGaveUp>? GaveUp,
+    Func<object, object?, object>? Answer,
+    Func<object, WorkGaveUp, object>? GaveUp,
     RetryPolicy Retry, Func<TState, object, bool>? Guard, Func<object, DateTimeOffset?>? Deadline)
 {
     internal Func<object, StartRequest>? Start { get; init; }
+    internal Type? ResultType { get; init; }
 
-    public void Validate(EntityTypeName entity, Type command)
+    internal static EffectRegistration<TState> Create<TService, TEffect>(
+        Func<TService, TEffect, Task<object?>> handle, Func<object, object?, object>? answer,
+        Func<object, WorkGaveUp, object>? gaveUp, RetryPolicy? retry,
+        Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter)
+        where TService : notnull where TEffect : notnull =>
+        new(typeof(TEffect), typeof(TService) == typeof(EffectContext) ? null : typeof(TService),
+            (effect, services, context) => handle(
+                typeof(TService) == typeof(EffectContext) ? (TService)(object)context : services.GetRequiredService<TService>(),
+                (TEffect)effect),
+            answer, gaveUp, retry ?? Akka.Durable.Retry.Default,
+            guard is null ? null : (state, effect) => guard(state, (TEffect)effect),
+            notAfter is null ? null : effect => notAfter((TEffect)effect));
+
+    public void Validate(EntityTypeName entity)
     {
-        if (Retry.Attempts is not null && GaveUp is null)
-            throw new InvalidOperationException($"Entity [{entity.Value}] Effect<{EffectType.Name}> has a bounded policy. " +
+        if (GaveUp is not null) return;
+        var reason = Retry.Attempts is not null ? "a bounded policy" : Guard is not null ? "a guard" : Deadline is not null ? "a deadline" : null;
+        if (reason is not null)
+            throw new InvalidOperationException($"Entity [{entity.Value}] Effect<{EffectType.Name}> has {reason}. " +
                 "Add gaveUp: to the Effect registration.");
+    }
 
-        ValidateMapping(Answer?.CommandType, Answer?.IsCommand, "answer");
-        ValidateMapping(GaveUp?.CommandType, GaveUp?.IsCommand, "gaveUp");
+    internal void ValidateService(IServiceProvider services)
+    {
+        if (ServiceType is not { } serviceType) return;
 
-        void ValidateMapping(Type? type, bool? valid, string parameter)
-        {
-            if (valid is false)
-                throw new InvalidOperationException($"Entity [{entity.Value}] Effect<{EffectType.Name}> maps {parameter}: to {type}. " +
-                    $"Return a concrete command of {command} and handle it in Decide.");
-        }
+        var registered = services.GetService<IServiceProviderIsService>()?.IsService(serviceType)
+            ?? IsServiceInScope(services, serviceType);
+        if (!registered)
+            throw new InvalidOperationException($"Work '{EffectType.Name}' requires service {serviceType.FullName}. " +
+                $"Register it in the host, for example with services.AddScoped<{serviceType.Name}, YourImplementation>().");
+    }
+
+    private static bool IsServiceInScope(IServiceProvider services, Type serviceType)
+    {
+        using var scope = services.CreateScope();
+        return scope.ServiceProvider.GetService(serviceType) is not null;
     }
 }

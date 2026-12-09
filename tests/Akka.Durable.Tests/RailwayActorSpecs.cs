@@ -223,9 +223,9 @@ public sealed class RailwayActorSpecs(ITestOutputHelper output) : PersistenceTes
     {
         var definition = Railway.Definition with
         {
-            Decide = (state, command, ctx) => command is CalculationAnswered answer
+            OnOutcome = (state, outcome, ctx) => outcome is CalculationAnswered answer
                 ? OnCalculatedAndStop(state, Railway.ToCalculation(answer), answer.Request, ctx)
-                : Railway.Decide(state, command, ctx),
+                : Railway.OnOutcome(state, outcome, ctx),
         };
         var probe = CreateTestProbe();
         var props = Props.Create(() => new EntityActor<RailwayState, RailwayCommand, RailwayEvent>(

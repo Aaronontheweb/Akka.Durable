@@ -59,7 +59,7 @@ public abstract class RestartWhileStopDeferredSpec(ITestOutputHelper output) : D
         var entity = await StopDeferredWithHandlerInFlight(counter);
 
         // A command with no case in Decide: the decision throws and the entity restarts.
-        entity.Tell(default(CounterCommand));
+        entity.Tell(default(CounterCommand), Sys.DeadLetters);
 
         // The restarted entity recovers the effect that is still pending. It is not run again: it gives up as
         // interrupted, and nothing is in flight any more, so the stop the host asked for before the restart happens.
@@ -99,7 +99,7 @@ public abstract class FaultingHandlerStopDeferredSpec(ITestOutputHelper output) 
 {
     // The counter's services, with this handler for Compute instead of the counter's own.
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
+        services.AddCounterServices()
             .AddScoped<IComputeService, ComputeHandlerThatFaultsOnDisposal>();
 
     [Fact]

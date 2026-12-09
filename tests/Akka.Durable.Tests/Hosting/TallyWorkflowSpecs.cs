@@ -98,6 +98,6 @@ public sealed class TallyWorkflowSpecs(ITestOutputHelper output) : DurableEntity
             .WhenAnswered(Tally.ReadCount(request), new CountIs(7))
             .ThenPersisted(new TallyFinished(7))
             .ThenReplied(request, new TallyDone(7))
-            .ThenEffects(typeof(ReplyEffect), typeof(StopEffect));
+            .ThenEffects(typeof(StopEffect));
     }
 }

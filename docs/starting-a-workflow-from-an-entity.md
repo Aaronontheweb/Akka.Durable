@@ -7,12 +7,12 @@ An entity can record a start with its own events. Give the workflow an explicit 
 Use `CollectInvoice.Definition.Start(runId, input)` when the start acknowledgement is enough. To use the workflow's outcome, issue an effect and register its start on the entity definition.
 
 ```csharp
-.Effect((StartCollection effect) =>
+.WorkflowEffect((StartCollection effect) =>
         CollectInvoice.Definition.StartWithOutcome(new WorkflowId(effect.RunId), effect.Input),
-    answer: (effect, outcome, _) => new CollectionEnded(effect.RunId, outcome))
+    answer: (effect, outcome) => new CollectionEnded(effect.RunId, outcome))
 ```
 
-The effect stays pending until the workflow has an outcome. Handle `CollectionEnded` in `Decide`.
+The effect stays pending until the workflow has an outcome. Handle `CollectionEnded` in `OnOutcome`.
 
 ## Send a signal
 
@@ -27,13 +27,13 @@ The default, `Retry`, keeps the signal pending when the target has yet to start.
 
 ## Order two requests
 
-To send a stop signal and then ask an entity to stop, map the delivery status to a command.
+To send a stop signal and then ask an entity to stop, map the delivery status to an outcome.
 
 ```csharp
 .Effect((EffectContext target, StopCollection effect) =>
         target.Signal(CollectInvoice.Definition.Of(new WorkflowId(effect.RunId)),
             effect.Signal, SignalWhenNotStarted.Acknowledge),
-    answer: (_, status, _) => new StopDelivered(status))
+    answer: (_, status) => new StopDelivered(status))
 ```
 
-An accepted or parked status confirms the signal is in the inbox. Issue the next ask when `Decide` handles `StopDelivered`.
+An accepted or parked status confirms the signal is in the inbox. Issue the next ask when `OnOutcome` handles `StopDelivered`.

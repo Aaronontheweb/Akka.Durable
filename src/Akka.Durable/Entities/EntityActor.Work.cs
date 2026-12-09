@@ -17,7 +17,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         return stored;
     }
 
-    private EffectRegistration<TState, TCommand>? Registration(IStoredWork work) =>
+    private EffectRegistration<TState>? Registration(IStoredWork work) =>
         work is StoredEffect effect ? _definition.EffectFor(effect.Effect.GetType()) : null;
 
     private static object EffectOf(IStoredWork work) => ((StoredEffect)work).Effect;
@@ -35,8 +35,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         {
             case StoredEffect effect:
                 var registration = Registration(work)!;
-                registration.Validate(EntityType, typeof(TCommand));
-                if (registration.ServiceType is { } service) EnsureWorkService(work.Operation, service);
+                registration.Validate(EntityType);
+                registration.ValidateService(_services);
                 if (!recovering) EnsureWorkSerializer(work, effect.Effect);
                 if (registration.Start?.Invoke(effect.Effect) is { } workflowStart)
                     ValidateStart(work, workflowStart.Type.Value, workflowStart.Input, recovering);
@@ -90,21 +90,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 "and register it with WithCustomSerializer before issuing the work.");
     }
 
-    private void EnsureWorkService(string operation, Type serviceType)
-    {
-        var registered = _services.GetService<IServiceProviderIsService>()?.IsService(serviceType)
-            ?? IsServiceInScope(serviceType);
-        if (!registered)
-            throw new InvalidOperationException($"Work '{operation}' requires service {serviceType.FullName}. " +
-                $"Register it in the host, for example with services.AddScoped<{serviceType.Name}, YourImplementation>().");
-    }
-
-    private bool IsServiceInScope(Type serviceType)
-    {
-        using var scope = _services.CreateScope();
-        return scope.ServiceProvider.GetService(serviceType) is not null;
-    }
-
     private void Track(IStoredWork work, long sequence) =>
         _pending[sequence] = new PendingWork(sequence, work, 1, work.Options.IssuedAt);
 
@@ -119,13 +104,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         var registration = Registration(work);
         if (registration?.Guard is { } guard && !guard(State, EffectOf(work)))
         {
-            FinishWork(pending, work, WorkStage.Skipped, answer: null, origin);
+            FinishWork(pending, WorkStage.Skipped, answer: null, origin);
             return;
         }
 
         if (registration?.Deadline?.Invoke(EffectOf(work)) is { } deadline && _timeProvider.Now > deadline)
         {
-            FinishWork(pending, work, WorkStage.Expired, answer: null, origin);
+            FinishWork(pending, WorkStage.Expired, answer: null, origin);
             return;
         }
 
@@ -138,7 +123,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     }
 
     private static async Task<object?> DeliverWork(ActorSystem system, IStoredWork work,
-        EffectRegistration<TState, TCommand>? registration, IServiceProvider services,
+        EffectRegistration<TState>? registration, IServiceProvider services,
         WorkDelivery delivery, CancellationToken cancellationToken)
     {
         var headers = work.Options.Headers;
@@ -167,42 +152,74 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
     }
 
-    private void FinishWork(PendingWork pending, IStoredWork work, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
+    private void FinishWork(PendingWork pending, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
     {
-        var registration = Registration(work);
-        var now = _timeProvider.Now;
-        var delivery = new WorkDelivery(WorkIdText(pending.Sequence), pending.Attempt);
-        WorkCommand? command = null;
-        if (stage == WorkStage.Acknowledged && registration?.Answer is { } mapped)
-            command = new(mapped.Map(EffectOf(work), (answer, new WorkAnswer(now, delivery))), now, delivery);
-        if (stage != WorkStage.Acknowledged && registration?.GaveUp is { } failure)
-            command = new(failure.Map(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), now, delivery)), now, delivery);
-        DecideWork(pending, work, stage, command, origin, then);
+        ContinueOutcome(pending, origin,
+            new ContinueWork(_lifetime.Token, pending.Sequence, pending.Attempt, stage, answer, _timeProvider.Now), then);
     }
 
-    private void DecideWork(PendingWork pending, IStoredWork work, WorkStage stage, WorkCommand? command,
-        IActorRef origin, Action? then = null)
+    private void ContinueOutcome(PendingWork pending, IActorRef origin, ContinueWork continuation, Action? then = null)
     {
-        Decision<TCommand, TEvent> decision = command is null ? Decisions.Ignore() :
-            _definition.Decide(State, command.Command, NewContext() with { UtcNow = command.At, Work = command.Delivery });
-        if (decision is Handled<TCommand, TEvent> { RetryRequested: true } retry)
+        var work = pending.Work;
+        var stage = continuation.Stage;
+        var delivery = new WorkDelivery(WorkIdText(pending.Sequence), pending.Attempt);
+        Decision<TCommand, TEvent> decision = Decisions.Ignore();
+        var function = stage == WorkStage.Acknowledged ? "answer mapper" : "gaveUp mapper";
+        var outcome = continuation.Mapped;
+        try
         {
-            if (stage != WorkStage.Acknowledged || !retry.Events.IsDefaultOrEmpty || !retry.Effects.IsDefaultOrEmpty)
-                throw new InvalidOperationException("Return ctx.RetryLater() by itself when deciding a work answer.");
+            var registration = Registration(work);
+            if (outcome is null && stage == WorkStage.Acknowledged && registration?.Answer is { } answer)
+                outcome = answer(EffectOf(work), continuation.Answer);
+            if (outcome is null && stage != WorkStage.Acknowledged && registration?.GaveUp is { } gaveUp)
+                outcome = gaveUp(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), continuation.At, delivery));
+
+            if (outcome is not null)
+            {
+                function = "OnOutcome";
+                decision = _definition.DecideOutcome(State, outcome,
+                    NewContext() with { UtcNow = continuation.At, Work = delivery });
+                if (decision is Handled<TCommand, TEvent> { RetryRequested: true } retry &&
+                    (stage != WorkStage.Acknowledged || !retry.Events.IsDefaultOrEmpty || !retry.Effects.IsDefaultOrEmpty))
+                    throw new InvalidOperationException("Return ctx.RetryLater() by itself when deciding a work answer.");
+            }
+        }
+        catch (Exception error)
+        {
+            var failure = FailDecision(function, origin, error);
+            _log.Error(failure, "Entity [{0}] could not decide the outcome of effect {1} ({2}).",
+                PersistenceId, work.Operation, delivery.Id);
+            _origins.Remove(pending.Sequence);
+
+            // The attempt already completed. Keep its result for the next decision in this incarnation.
+            var delay = continuation.NextDelay ?? TimeSpan.FromSeconds(1);
+            var next = continuation with
+            {
+                Mapped = null,
+                NextDelay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 60)),
+            };
+            Timers.StartSingleTimer(pending.Sequence, next, delay);
+            StopIfRequested();
+            then?.Invoke();
+            return;
+        }
+        if (decision is Handled<TCommand, TEvent> { RetryRequested: true })
+        {
             RetryWork(pending, work, origin, failure: null);
             return;
         }
         if (decision is Stashed)
         {
-            Stash.Prepend([new Envelope(new ContinueWork(pending.Sequence, pending.Attempt, stage, command), Self)]);
+            Stash.Prepend([new Envelope(continuation with { Mapped = outcome }, Self)]);
+            StopIfRequested();
             then?.Invoke();
             return;
         }
         Handled<TCommand, TEvent> handled = decision switch
         {
             Handled<TCommand, TEvent> result => result,
-            Ignored or NotHandled => Decisions.None<TCommand, TEvent>(),
-            _ => throw new InvalidOperationException($"{EntityType.Value}.Decide returned an uninitialized decision for work '{work.Operation}'."),
+            Ignored => Decisions.None<TCommand, TEvent>(),
+            _ => throw new InvalidOperationException($"{EntityType.Value}.OnOutcome returned an uninitialized decision for work '{work.Operation}'."),
         };
         Commit(handled, origin, reminder: null, Trigger.FromWork(pending.Sequence, pending.Headers),
             [new WorkSettled(pending.Sequence, (int)stage)], then);
@@ -216,7 +233,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             if (failure is not null)
                 _log.Warning(failure, "Work {0} ({1}) gave up after {2} attempts.", work.Operation,
                     WorkIdText(pending.Sequence), pending.Attempt);
-            FinishWork(pending, work, WorkStage.GaveUp, answer: null, origin);
+            FinishWork(pending, WorkStage.GaveUp, answer: null, origin);
             return;
         }
 
@@ -286,8 +303,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
     }
 
-    private sealed record WorkCommand(TCommand Command, DateTimeOffset At, WorkDelivery Delivery);
-
-    private sealed record ContinueWork(long Sequence, int Attempt, WorkStage Stage, WorkCommand? Command)
+    private sealed record ContinueWork(CancellationToken Incarnation, long Sequence, int Attempt, WorkStage Stage,
+        object? Answer, DateTimeOffset At,
+        object? Mapped = null, TimeSpan? NextDelay = null)
         : INoSerializationVerificationNeeded;
 }

@@ -17,8 +17,10 @@ namespace Akka.Durable;
 /// <remarks>
 /// Runs under an entity activation in both local and sharded hosting.
 /// </remarks>
-internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePersistentActor
+internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePersistentActor, IWithTimers
 {
+    public ITimerScheduler Timers { get; set; } = null!;
+
     /// <summary>
     /// Delay before rearming an overdue wake for work that is still in flight.
     /// </summary>
@@ -257,7 +259,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         }
 
         var pending = exhausted[index];
-        FinishWork(pending, pending.Work, WorkStage.GaveUp, answer: null, Context.System.DeadLetters,
+        FinishWork(pending, WorkStage.GaveUp, answer: null, Context.System.DeadLetters,
             then: () => GiveUpAfterRecovery(exhausted, index + 1));
     }
 
@@ -293,9 +295,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         Command<RetryDue>(HandleRetryDue);
         Command<ContinueWork>(continuation =>
         {
-            if (_pending.TryGetValue(continuation.Sequence, out var pending) &&
+            if (continuation.Incarnation == _lifetime.Token && _pending.TryGetValue(continuation.Sequence, out var pending) &&
                 pending.Attempt == continuation.Attempt)
-                DecideWork(pending, pending.Work, continuation.Stage, continuation.Command, OriginOf(pending.Sequence));
+                ContinueOutcome(pending, OriginOf(pending.Sequence), continuation);
         });
         Command<StopEntity>(_ => RequestStop());
 
@@ -318,10 +320,19 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
     private void HandleCommand(TCommand command, IActorRef origin, ReminderEnvelope? reminder,
         ImmutableDictionary<string, string>? headers, string? deliveryId = null)
     {
-        if (RefuseWorkCommand(command, origin, reminder))
-            return;
-
-        var decision = _definition.Decide(State, command, NewContext() with { DeliveryId = deliveryId });
+        Decision<TCommand, TEvent> decision;
+        try
+        {
+            decision = _definition.Decide(State, command, NewContext() with { DeliveryId = deliveryId });
+            if (decision.Value is null)
+                throw new InvalidOperationException($"Returned an uninitialized decision for command {command}.");
+        }
+        catch (Exception error)
+        {
+            var failure = FailDecision(nameof(_definition.Decide), origin, error);
+            if (reminder is not null) NackReminder(reminder, failure.Message);
+            throw failure;
+        }
 
         // A stashed timer comes back through HandleReminder when the stash is released, so it fires once: when decided.
         if (reminder is not null && decision is not Stashed) headers = FireTimer(reminder.Key.Name);
@@ -363,10 +374,16 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                 StopIfRequested();
                 break;
 
-            default:
-                throw new InvalidOperationException(
-                    $"{EntityType.Value}.Decide returned an uninitialized Decision for command {command}.");
         }
+    }
+
+    private InvalidOperationException FailDecision(string function, IActorRef origin, Exception error)
+    {
+        var failure = new InvalidOperationException(
+            $"Entity [{EntityType.Value}/{_entityId.Value}] {function} failed. {error.Message}", error);
+        if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
+            origin.Tell(new Status.Failure(failure), Self);
+        return failure;
     }
 
     private void HandleReminder(ReminderEnvelope envelope)
@@ -391,8 +408,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
         Unhandled(envelope);
     }
 
-    /// <summary>Unwraps a carried command or adapts a message accepted by this definition.</summary>
-    /// <param name="headers">The headers of the carried command, otherwise null.</param>
+    /// <summary>Unwraps a carried command and its headers, or adapts a message accepted by this definition.</summary>
     private void HandleForeign(object message, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {
         if (message is RunEntityAsk asked)
@@ -405,9 +421,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
             HandleCommand(command, origin, reminder: null, headers);
             return;
         }
-
-        if (RefuseWorkCommand(message, origin, reminder: null))
-            return;
 
         if (_definition.TryAccept(message, out var accepted))
         {
@@ -423,20 +436,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
             "Declare the type with Accepts<{2}>, or send one of its commands.",
             EntityType.Value, _entityId.Value, type);
         Unhandled(message);
-    }
-
-    private bool RefuseWorkCommand(object? command, IActorRef origin, ReminderEnvelope? reminder)
-    {
-        if (!_definition.IsWorkCommand(command))
-            return false;
-
-        var message = $"Entity [{EntityType.Value}] accepts {Unwrap(command)?.GetType().Name} only from its work runtime.";
-        if (reminder is not null)
-            NackReminder(reminder, message);
-        else
-            origin.Tell(new Status.Failure(new InvalidOperationException(message)), Self);
-        StopIfRequested();
-        return true;
     }
 
     private void HandleWorkflowAsk(RunEntityAsk asked, IActorRef origin, ImmutableDictionary<string, string>? headers)
@@ -471,7 +470,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
             RetryWork(pending, pending.Work, origin, failure);
         }
         else
-            FinishWork(pending, pending.Work, WorkStage.Acknowledged, completed.Outcome, origin);
+            FinishWork(pending, WorkStage.Acknowledged, completed.Outcome, origin);
     }
 
     /// <summary>
@@ -938,6 +937,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
     /// work's own failure or timeout; those come back in the outcome. Disposes the scope once the work has
     /// really finished, which can be after a timeout.
     /// </summary>
+    /// <param name="scope">The service scope that owns the work's dependencies.</param>
+    /// <param name="invoke">Runs the work in that scope.</param>
     /// <param name="headers">The headers the propagators restore inside the task that runs the work, or null.</param>
     private async Task<EffectOutcome> InvokeAsync(
         AsyncServiceScope scope,

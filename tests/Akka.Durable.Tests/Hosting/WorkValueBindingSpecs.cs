@@ -7,24 +7,16 @@ namespace Akka.Durable.Tests.Hosting;
 
 public sealed class WorkValueBindingSpecs
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task An_unbound_effect_or_non_command_answer_refuses_host_start(bool answer)
+    [Fact]
+    public async Task An_unbound_effect_refuses_host_start()
     {
-        var definition = answer
-            ? Counter.Definition.Effect((Calculator service, Noop _) => service.Add(2),
-                answer: (_, value, _) => new UnboundAnswer(value))
-            : Counter.Definition.Effect((Calculator service, UnboundEffect e) => service.Add(e.Amount));
+        var definition = Counter.Definition.Effect((Calculator service, UnboundEffect e) => service.Add(e.Amount));
+        var failure = await StartupProbe.Start(services => services.AddCounterServices().AddSingleton<Calculator>(),
+            builder => builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithDurableEntity(definition, requireExplicitNames: false));
 
-        var failure = await StartupProbe.Start(services => services.AddSingleton<Calculator>(),
-            builder => builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithDurableEntity(definition));
-
-        Assert.Contains(StartupProbe.Messages(failure), message => message.Contains(answer ? "Return a concrete command" : "WithCustomSerializer") &&
-            message.Contains(answer ? nameof(UnboundAnswer) : nameof(UnboundEffect)));
+        Assert.Contains(StartupProbe.Messages(failure), message =>
+            message.Contains("WithCustomSerializer") && message.Contains(nameof(UnboundEffect)));
     }
-
-    public sealed record UnboundAnswer(int Amount);
 
     public sealed record UnboundEffect(int Amount);
 

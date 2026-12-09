@@ -11,7 +11,7 @@ using BellDecision = Decision<BellCommand, BellEvent>;
 
 public sealed record BellState(ImmutableArray<string> Log);
 public sealed record Sound(string Kind, string Name);
-public readonly union BellCommand(Sound, BellCompleted);
+public readonly union BellCommand(Sound);
 public sealed record Heard(string Line);
 public readonly union BellEvent(Heard);
 
@@ -66,14 +66,14 @@ public sealed class BellService(BellWorld world)
 
 public static class Bell
 {
-    public static readonly EntityDefinition<BellState, BellCommand, BellEvent> Definition =
-        new EntityDefinition<BellState, BellCommand, BellEvent>(new EntityTypeName("bell"), _ => new BellState([]), Decide,
+    public static readonly EntityDefinition<BellState, BellCommand, BellEvent, BellCompleted> Definition =
+        new EntityDefinition<BellState, BellCommand, BellEvent, BellCompleted>(new EntityTypeName("bell"), _ => new BellState([]), Decide, OnOutcome,
             (state, e) => e switch { Heard heard => new BellState(state.Log.Add(heard.Line)) })
         .Effect((BellService service, Ring e) => service.Ring(e.Name, e.Volume, Durable.Delivery, Durable.Token),
-            answer: (e, _, _) => new BellCompleted($"sounded:{e.Name}"),
+            answer: (e, _) => new BellCompleted($"sounded:{e.Name}"),
             gaveUp: (e, _) => new BellCompleted($"ring-failed:{e.Name}"), retry: Retry.Once)
         .Effect((BellService service, Flash e) => service.Flash(e.Name, Durable.Delivery, Durable.Token),
-            answer: (e, _, _) => new BellCompleted($"sounded:{e.Name}"),
+            answer: (e, _) => new BellCompleted($"sounded:{e.Name}"),
             gaveUp: (e, _) => new BellCompleted($"flash-failed:{e.Name}"),
             retry: Retry.Every(TimeSpan.FromMilliseconds(100), 3))
         .Effect((BellService service, Whisper e) => service.Whisper(e.Name, Durable.Delivery, Durable.Token),
@@ -84,9 +84,12 @@ public static class Bell
         {
             Sound { Kind: "ring" } request => context.Persist(new Heard($"asked:{request.Name}")).Then(Ring(request.Name, 3)),
             Sound { Kind: "flash" } request => context.Persist(new Heard($"asked:{request.Name}")).Then(Flash(request.Name)),
-            BellCompleted done => context.Persist(new Heard(done.Line)),
             Sound request => context.Persist(new Heard($"asked:{request.Name}")).Then(Whisper(request.Name)),
         };
+
+    private static BellDecision OnOutcome(
+        BellState state, BellCompleted done, BellContext context) =>
+        context.Persist(new Heard(done.Line));
 
     public static WorkItem Ring(string name, int volume) => Work.Issue(new Ring(name, volume));
 

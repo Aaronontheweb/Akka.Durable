@@ -3,7 +3,6 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Akka.Hosting;
-using Akka.Serialization.V2;
 
 namespace Akka.Durable.TestKit;
 
@@ -23,7 +22,7 @@ public static class DurableSurface
     /// Checks that approved names and signatures still exist. Writes the current surface to
     /// <c>&lt;approvedPath&gt;.received</c> when the text differs, including when it only adds entries.
     /// </summary>
-    public static void Verify(AkkaConfigurationBuilder application, string approvedPath, bool requireExplicitNames = false,
+    public static void Verify(AkkaConfigurationBuilder application, string approvedPath, bool requireExplicitNames = true,
         params Assembly[] additionalAssemblies) =>
         Verify(application, approvedPath, [], requireExplicitNames, additionalAssemblies);
 
@@ -32,7 +31,7 @@ public static class DurableSurface
     /// Pass the path to the approved file from the target branch or the last release.
     /// </summary>
     public static void Verify(AkkaConfigurationBuilder application, string approvedPath, string previousApprovedPath,
-        bool requireExplicitNames = false, params Assembly[] additionalAssemblies) =>
+        bool requireExplicitNames = true, params Assembly[] additionalAssemblies) =>
         Verify(application, approvedPath, File.ReadAllLines(previousApprovedPath), requireExplicitNames, additionalAssemblies);
 
     private static void Verify(AkkaConfigurationBuilder application, string approvedPath, string[] previousLines,
@@ -48,7 +47,13 @@ public static class DurableSurface
         var missing = MissingEntries(approved ?? [], lines).ToArray();
         var dropped = MissingEntries(previousLines, approved ?? []).ToArray();
         foreach (var line in missing)
+        {
             problems.Add("- " + line);
+            if (line.Split('\t') is [var kind, var name, _, var type, _] &&
+                kind.StartsWith("entity ", StringComparison.Ordinal) && kind.EndsWith(" effect", StringComparison.Ordinal) &&
+                !lines.Any(currentLine => currentLine.StartsWith($"{kind}\t{name}\t", StringComparison.Ordinal)))
+                problems.Add($"If {type} is still used, restore its .Effect registration on the entity definition.");
+        }
         foreach (var line in dropped)
             problems.Add($"The approved file dropped a previous entry: {line}");
         foreach (var (identity, line) in previousRetirements)
@@ -84,7 +89,9 @@ public static class DurableSurface
             (approved is null ? "The approved file is missing." + Environment.NewLine : "") +
             string.Join(Environment.NewLine, problems.Concat(added.Select(line => "+ " + line))) + Environment.NewLine +
             (differs ? $"Review '{received}'. " : "") +
-            "To approve a deliberate break, replace the old entry with 'retired: <name> <signature> # <reason>'.");
+            (missing.Length > 0
+                ? "For a deliberate removal or signature change, replace the old entry with 'retired: <name> <signature> # <reason>'."
+                : ""));
 
         IEnumerable<string> MissingEntries(string[] before, string[] after)
         {
@@ -175,13 +182,17 @@ public static class DurableSurface
             scanner.Scan([run]);
         }
 
-        foreach (var (entity, effects) in sources.Entities)
-        foreach (var effect in effects)
+        foreach (var (entity, surface) in sources.Entities)
         {
-            var manifest = effect.Effect.GetCustomAttribute<AkkaSerializableAttribute>()?.Manifest;
-            rows.Add(Row($"entity {JsonSerializer.Serialize(entity, Names)} effect", manifest ?? effect.Effect.FullName!,
-                manifest is null ? "CLR" : "explicit", effect.Effect.FullName!,
-                $"answer={effect.Answer?.FullName ?? "-"}; gaveUp={effect.GaveUp?.FullName ?? "-"}"));
+            surface.ValidateIssuedEffects();
+            foreach (var effect in surface.Effects)
+            {
+                var manifest = EffectNames.ExplicitManifest(effect.Effect);
+                if (manifest is null) namingProblems.Add(EffectNames.MissingManifest(effect.Effect));
+                rows.Add(Row($"entity {JsonSerializer.Serialize(entity, Names)} effect", manifest ?? effect.Effect.FullName!,
+                    manifest is null ? "CLR" : "explicit", effect.Effect.FullName!,
+                    $"answer={effect.Answer?.FullName ?? "-"}; gaveUp={effect.GaveUp?.FullName ?? "-"}"));
+            }
         }
 
         foreach (var (name, (implementation, hasExplicitName)) in sources.Workflows)

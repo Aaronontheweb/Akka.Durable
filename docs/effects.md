@@ -18,8 +18,8 @@ ctx.Persist(new PaymentRecorded(payment.Id))
 
 The entity writes the effect and its events together. Each attempt resolves the service from a fresh dependency injection scope. Register the effect record with an Akka serializer and the service with .NET dependency injection.
 
-A handler that returns `Task` can acknowledge work by completing. It can also map success to a command. The default policy retries until the handler succeeds. Its wait starts at one second and doubles up to one minute.
+A handler that returns `Task` acknowledges work when it completes. Use the three-type entity definition for work that only needs acknowledgement. The default policy retries until the handler succeeds. Its wait starts at one second and doubles up to one minute.
 
 The whole handler can run again if an attempt loses its answer. Use `Durable.Delivery.Id` as the idempotency key. It stays the same across attempts. Pass `Durable.Token` to operations that can be cancelled.
 
-See [Continuing from an outcome](effects-with-outcomes.md) to use the result in `Decide`.
+See [Continuing from an outcome](effects-with-outcomes.md) to map the result and handle it in `OnOutcome`.

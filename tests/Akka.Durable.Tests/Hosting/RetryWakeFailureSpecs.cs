@@ -20,7 +20,7 @@ public sealed class RetryWakeFailureSpecs(ITestOutputHelper output) : CounterHos
     protected override IReminderStorage CreateReminderStorage(ActorSystem system) => _store;
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton<IComputeService>(_service);
+        services.AddCounterServices().AddSingleton<IComputeService>(_service);
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => (Counter.Definition with
     {

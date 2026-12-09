@@ -199,6 +199,8 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
 
         // A command with no case in Decide: the decision throws, and the parent restarts the entity.
         parent.Tell(default(CounterCommand), TestActor);
+        var failure = await ExpectMsgAsync<Status.Failure>(cancellationToken: Ct);
+        Assert.Contains("Entity [counter/c7] Decide failed", failure.Cause.Message);
 
         var recovered = await subscriber.ExpectMsgAsync<EntityStateReply>(MustHappen, cancellationToken: Ct);
         Assert.Equal(new CounterState(1, false), recovered.State);

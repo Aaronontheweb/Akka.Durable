@@ -90,3 +90,84 @@ let send (run: WorkflowRunRef<string, PaymentSignal, string>) = run.Signal(Ship 
     Assert.Contains("PaymentSignal", output)
     Assert.Contains("ShippingSignal", output)
 }
+
+[<Theory>]
+[<InlineData("answer", "Computed result", "Add result")>]
+[<InlineData("gaveUp", "Failed failure.Reason", "Clear")>]
+let ``effect mappers cannot return a command`` mapper valid invalid = task {
+    let source = """
+open System.Threading.Tasks
+open Akka.Durable
+type Command = Add of int | Clear
+type Outcome = Computed of int | Failed of WorkGiveUpReason
+type Event = Added of int
+type Compute = { Amount: int }
+type Calculator = abstract Compute: int -> Task<int>
+let definition =
+    EntityDefinition<int, Command, Event, Outcome>(
+        EntityTypeName("calc"),
+        (fun _ -> 0),
+        (fun _ _ ctx -> ctx.None() |> handled),
+        (fun _ outcome ctx ->
+            match outcome with
+            | Computed value -> ctx.Persist(Added value) |> handled
+            | Failed _ -> ctx.None() |> handled),
+        (fun state (Added value) -> state + value))
+        .Effect(
+            (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Amount)),
+            answer = (fun _ result -> Computed result),
+            gaveUp = (fun _ (failure: WorkGaveUp) -> Failed failure.Reason),
+            retry = Retry.Once)
+"""
+    let! baseline, diagnostics = compile source
+    Assert.True((baseline = 0), diagnostics)
+    let! code, output = compile (source.Replace(valid, invalid, StringComparison.Ordinal))
+    Assert.NotEqual(0, code)
+    Assert.True(output.Contains("FS0041", StringComparison.Ordinal), output)
+    Assert.Contains($"Argument '{mapper}' doesn't match", output)
+    Assert.Contains("Outcome", output)
+    Assert.Contains("Command", output)
+}
+
+[<Theory>]
+[<InlineData("result with bounded retries", true, "retry = Retry.Once")>]
+[<InlineData("result with a guard", true, "``while`` = (fun _ _ -> true)")>]
+[<InlineData("result with a deadline", true, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))")>]
+[<InlineData("completion with bounded retries", false, "retry = Retry.Once")>]
+[<InlineData("completion with a guard", false, "``while`` = (fun _ _ -> true)")>]
+[<InlineData("completion with a deadline", false, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))")>]
+let ``FSharp effects that can give up require a mapper`` (_caseName: string) withResult stop = task {
+    let handler =
+        if withResult then "Task.FromResult(1)), answer = (fun _ result -> result)"
+        else "Task.CompletedTask)"
+    let source = $"""
+open System
+open System.Threading.Tasks
+open Akka.Durable
+type Send = {{ Value: int }}
+let register (definition: EntityDefinition<int, int, int, int>) =
+    definition.Effect((fun (_: EffectContext) (_: Send) -> {handler}, {stop}GIVE_UP)
+"""
+    let! baseline, diagnostics = compile (source.Replace("GIVE_UP", ", gaveUp = (fun effect failure -> effect.Value + failure.Delivery.Attempt)"))
+    Assert.True((baseline = 0), diagnostics)
+    let! code, output = compile (source.Replace("GIVE_UP", ""))
+    Assert.NotEqual(0, code)
+    Assert.Contains("error FS", output)
+    Assert.Contains("Effect", output)
+}
+
+[<Fact>]
+let ``FSharp ack only entities reject bounded effect retries`` () = task {
+    let source = """
+open System
+open System.Threading.Tasks
+open Akka.Durable
+let register (definition: EntityDefinition<int, int, int>) =
+    definition.Effect((fun (_: EffectContext) (_: string) -> Task.CompletedTask), retry = POLICY)
+"""
+    let! baseline, diagnostics = compile (source.Replace("POLICY", "Retry.UntilAcknowledged(TimeSpan.FromSeconds(1.), TimeSpan.FromSeconds(1.))"))
+    Assert.True((baseline = 0), diagnostics)
+    let! code, output = compile (source.Replace("POLICY", "Retry.Once"))
+    Assert.NotEqual(0, code)
+    Assert.Contains("UnboundedRetry", output)
+}

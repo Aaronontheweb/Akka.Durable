@@ -81,7 +81,7 @@ public sealed class OutboxSmokeSpecs(ITestOutputHelper output) : CounterHostingS
     protected override IReminderStorage CreateReminderStorage(ActorSystem system) => _reminders;
 
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
+        services.AddCounterServices()
             .AddSingleton<FlakyCompute>()
             .AddScoped<IComputeService, FlakyComputeService>();
 

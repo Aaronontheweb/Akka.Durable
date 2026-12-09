@@ -42,7 +42,7 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
         var host = new HostBuilder()
             .ConfigureServices(services =>
             {
-                services.AddDurableEntities();
+                services.AddDurableEntities().AddCounterServices();
                 if (service is not null) services.AddSingleton(service);
                 services.AddAkka("sql-round-trip", builder => builder
                     .WithSqlPersistence(
@@ -116,11 +116,13 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
             {
                 IncrementViaService request => ctx.Then(Work.Issue(new ReadEnum(EnumMode.Debit, EnumMode.Credit)))
                     .Reply(request, new Accepted()),
-                EnumRead answer => ctx.Persist(new Incremented(answer.Value)),
                 _ => Counter.Decide(state, command, ctx),
             },
+            OnOutcome = (state, outcome, ctx) => outcome is EnumRead answer
+                ? ctx.Persist(new Incremented(answer.Value))
+                : Counter.OnOutcome(state, outcome, ctx),
         }).Effect((EnumService service, ReadEnum e) => service.Read(e.Mode, Durable.Token),
-            answer: (e, value, _) => new EnumRead(value + (int)e.Context),
+            answer: (e, value) => new EnumRead(value + (int)e.Context),
             retry: Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250)));
         var first = new EnumService(block: true);
         using (var writer = await StartHost(definition, first))

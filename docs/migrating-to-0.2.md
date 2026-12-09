@@ -14,16 +14,16 @@ ctx.Persist(new ReceiptRequested(receipt.Id))
 // On the definition
 .Effect((IReceiptSender sender, SendReceipt effect) =>
         sender.SendAsync(effect.Id, effect.Address, Durable.Token),
-    answer: (effect, _) => new ReceiptSent(effect.Id),
+    answer: effect => new ReceiptSent(effect.Id),
     gaveUp: (effect, failure) => new ReceiptFailed(effect.Id, failure.Reason.ToString()),
     retry: Retry.Every(TimeSpan.FromSeconds(5), 2))
 ```
 
-Add answer and give-up records to the entity's command protocol. Handle the cases in `Decide`. Bind serializers for those records and the effect. Move the retry policy, guard and deadline to the effect registration. Changing these settings applies to pending effects after a deploy.
+Put answer and give-up records in a separate outcome type. Add the type to `EntityDefinition<TState, TCommand, TEvent, TOutcome>` and pass `OnOutcome` to handle its cases. Bind a serializer for the effect record. Move the retry policy, guard and deadline to the effect registration. Changing these settings applies to pending effects after a deploy.
 
 Remove entity service and continuation pins. Durable-await workflows still use their existing call pins and replay keys.
 
-Direct entity asks and workflow starts or signals still use `Then`. To handle a reply, signal status or workflow outcome, issue an effect that maps it to a command. See [Work and outcomes](work-and-continuations.md).
+Direct entity asks and workflow starts or signals still use `Then`. To handle a reply, signal status or workflow outcome, issue an effect that maps it to an outcome. See [Work and outcomes](work-and-continuations.md).
 
 ## Move entities from 0.1
 
@@ -65,7 +65,7 @@ public sealed class AwaitPayment : Workflow<InvoiceInput, InvoiceSignal, Invoice
 }
 ```
 
-Pass the typed address to `WithDurableWorkflow`. Register call services with DI and remove `AddWorkflowEffectHandler` registrations. Move retry and give-up decisions to each `ctx.Call`. Use `WorkDelivery` with `Durable.Delivery` for a stable call ID. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use an effect registration with `StartWithOutcome` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
+Pass the typed address to `WithDurableWorkflow`. Register call services with DI and remove `AddWorkflowEffectHandler` registrations. Move retry and give-up decisions to each `ctx.Call`. Use `WorkDelivery` with `Durable.Delivery` for a stable call ID. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use `WorkflowEffect` with `StartWithOutcome` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
 
 In F#, derive from `FSharpWorkflow` and write `Run` with `durable { }`. Keep the signal and outcome as F# discriminated unions. See [Write a workflow in F#](workflows-in-fsharp.md).
 

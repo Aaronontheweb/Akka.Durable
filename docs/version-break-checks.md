@@ -11,11 +11,12 @@ Reuse the application's Akka registration method. Pass the configured builder to
 ```csharp
 [Fact]
 public void Stored_work_is_compatible() =>
-    DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt",
-        requireExplicitNames: true);
+    DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt");
 ```
 
-Here `ConfigureBillingAkka()` returns the builder after it registers the entities and workflows. It needs no running host. Entity rows list the durable entity name, effect manifest, and answer and give-up record types. Workflow rows list replay keys and signatures as before.
+Here `ConfigureBillingAkka()` returns the builder after it registers the entities and workflows. It needs no running host. Entity rows list the durable entity name, effect manifest, and the outcome protocol for each mapper that is present. Workflow rows list replay keys and signatures as before.
+
+An effect needs an explicit manifest by default. Add `[AkkaSerializable(Manifest = "name")]` to its record. If a decision still issues an effect with no handler, add its `.Effect` registration. Pass `requireExplicitNames: false` to allow names derived from CLR types.
 
 The first run writes `billing.approved.txt.received`. Review it, copy it over `billing.approved.txt`, and commit the approved file. A later change writes a new received file when the text differs. TestKit compares plain text and prints the breaking removals and additions. It uses no external snapshot package.
 
@@ -25,7 +26,7 @@ After the first approval, give CI the approved file from the target branch or la
 
 ```csharp
 DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt",
-    previousApprovedPath: previousApprovalPath, requireExplicitNames: true);
+    previousApprovedPath: previousApprovalPath);
 ```
 
 This check catches a deleted line even when a registration and its approved entry disappear in the same change. The one-file check compares only the current code and the file you pass it.
@@ -38,7 +39,7 @@ retired: "billing.read.v1" System.Int32@System.Private.CoreLib() # All requests 
 
 Keep the quotes around names that contain spaces. An empty reason fails the check. Keep retirement rows in the approval file. The received file carries them forward and keeps any old row that still needs a decision. Use a new stored name when you change the signature of a retired name. Follow the upgrade rules before retiring an entry. See [Entity versioning](entity-versioning.md) and [Workflow versioning](workflow-versioning.md).
 
-A workflow call made from a runtime-built expression can be too dynamic to resolve. The file shows an `unresolved:` line with its call site. Set `requireExplicitNames: true` to fail for each unresolved site and each CLR-derived workflow name. Pass a stable name to `Define` for a workflow with a CLR-derived name. Use a direct workflow call expression at that site. Add `[Durable("name")]` to pin the method.
+A workflow call made from a runtime-built expression can be too dynamic to resolve. The file shows an `unresolved:` line with its call site. By default, the check fails for unresolved sites and CLR-derived workflow names. Pass a stable name to `Define` for a workflow with a CLR-derived name. Use a direct workflow call expression at that site. Add `[Durable("name")]` to pin the method.
 
 ## Replay a recorded workflow path
 

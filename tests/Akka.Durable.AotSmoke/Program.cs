@@ -13,15 +13,18 @@ Decision<Command, Event> reply = context.Persist(new Added(3)).Reply(command, ne
 if (reply is not Handled<Command, Event> { Events.Length: 1, Effects: [ReplyEffect { Response: Reply { Value: Answer { Value: 3 } } }] })
     throw new InvalidOperationException("Typed reply construction failed.");
 
-var definition = new EntityDefinition<int, Command, Event>(new EntityTypeName("aot"), _ => 0,
+var definition = new EntityDefinition<int, Command, Event, Outcome>(new EntityTypeName("aot"), _ => 0,
     (_, cmd, ctx) => cmd switch
     {
         Calculate request => ctx.Then(Work.Issue(new Compute(request.Value, SmokeMode.Calculate))),
+    },
+    (_, outcome, ctx) => outcome switch
+    {
         Calculated completed => ctx.Persist(new Added(completed.Value)),
         CalculationFailed => ctx.Ignore(),
     }, (_, evt) => evt is Added added ? added.Value : 0)
     .Effect((Calculator service, Compute e) => service.CalculateAsync(e.Value, e.Mode, Durable.Token),
-        answer: (_, result, _) => new Calculated(result), gaveUp: (_, _) => new CalculationFailed(), retry: Retry.Once);
+        answer: (_, result) => new Calculated(result), gaveUp: (_, _) => new CalculationFailed(), retry: Retry.Once);
 var issued = definition.Decide(0, command, context);
 var work = issued.WorkItems().Single();
 
@@ -46,8 +49,8 @@ var delivery = new WorkDelivery("smoke", 1);
 var effectContext = new EffectContext(null!, delivery, CancellationToken.None, null);
 var effect = definition.EffectFor(stored.Effect.GetType());
 var result = await Durable.Invoke(effectContext, () => effect.Invoke(stored.Effect, provider, effectContext));
-var completed = effect.Answer!.Map(stored.Effect, (result, new WorkAnswer(context.UtcNow, delivery)));
-if (definition.Decide(0, completed, context with { Work = delivery }) is not
+var completed = effect.Answer!(stored.Effect, result);
+if (definition.DecideOutcome(0, completed, context with { Work = delivery }) is not
     Handled<Command, Event> { Events: [{ Value: Added { Value: 3 } }] })
     throw new InvalidOperationException("Effect dispatch or answer mapping failed.");
 
@@ -86,13 +89,14 @@ if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWork
     || stoppedOutcome != -1)
     throw new InvalidOperationException("The handle did not replay the stopped call.");
 
-Console.WriteLine("Native AOT smoke passed: effect dispatch, command mapping, enum arguments, pinned workflow replay, workflow call handles, and recovery health.");
+Console.WriteLine("Native AOT smoke passed: effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, and recovery health.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>
 {
     public Command ToCommand() => new(this);
 }
-public readonly union Command(Calculate, Calculated, CalculationFailed);
+public readonly union Command(Calculate);
+public readonly union Outcome(Calculated, CalculationFailed);
 public sealed record Compute(int Value, SmokeMode Mode);
 public sealed record Calculated(int Value);
 public sealed record CalculationFailed;

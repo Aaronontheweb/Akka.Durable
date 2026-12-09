@@ -501,24 +501,16 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     #region Decisions that do not persist
 
     [Theory]
-    [InlineData("answer-ignored")]
-    [InlineData("answer-unhandled")]
-    [InlineData("give-up-ignored")]
-    [InlineData("give-up-unhandled")]
-    public async Task An_answer_or_give_up_that_Decide_ignores_still_settles_the_effect(string kind)
+    [InlineData("answer")]
+    [InlineData("give-up")]
+    public async Task An_explicitly_ignored_outcome_still_settles_the_effect(string kind)
     {
-        switch (kind)
+        if (kind == "answer")
+            _world.OnProbe = (_, _) => Task.FromResult<CounterCommand>(new Noop());
+        else
         {
-            case "answer-ignored":
-                _world.OnProbe = (_, _) => Task.FromResult<CounterCommand>(new Noop());
-                break;
-            case "answer-unhandled":
-                _world.OnProbe = (_, _) => Task.FromResult<CounterCommand>(new Unsupported());
-                break;
-            default:
-                _world.OnProbe = (_, _) => throw new InvalidOperationException("boom");
-                _world.OnGaveUp = (_, ctx) => kind == "give-up-ignored" ? ctx.Ignore() : ctx.Unhandled();
-                break;
+            _world.OnProbe = (_, _) => throw new InvalidOperationException("boom");
+            _world.OnGaveUp = (_, ctx) => ctx.Ignore();
         }
 
         var entity = Spawn("settled");
@@ -618,22 +610,30 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     }
 
     [Fact]
-    public async Task An_answer_that_Decide_cannot_decide_is_not_lost_the_effect_gives_up_as_interrupted_after_the_restart()
+    public async Task A_throw_in_OnOutcome_leaves_the_answer_pending_until_an_actual_restart()
     {
         _world.OnProbe = (_, _) => Task.FromResult<CounterCommand>(new NoHandler("explode"));
         var entity = Spawn("explodes");
 
-        // Decide throws on the answer: the entity restarts. The answer was not journaled, so it is not acknowledged.
+        // A thrown decision leaves the answer in memory. Only stopping the actor loses it.
         await EventFilter.Exception<InvalidOperationException>(contains: "Decide rejected this result.").ExpectOneAsync(() =>
         {
             Say(entity, "issue:a");
             return Task.CompletedTask;
         }, Ct);
 
-        await AwaitState(entity, s => s.LastGaveUp == "a:gave up");
+        var failure = await ExpectMsgAsync<Status.Failure>(cancellationToken: Ct);
+        Assert.Contains("Entity [counter/explodes] OnOutcome failed", failure.Cause.Message);
+        Assert.Null((await StateOf(entity)).LastGaveUp);
+        Assert.Single(await PendingOf(entity));
+        Assert.Empty(GaveUpDecisions(_world.Decided));
+
+        await Kill(entity);
+        var recovered = Spawn("explodes");
+        await AwaitState(recovered, s => s.LastGaveUp == "a:gave up");
         Assert.Single(_world.ProbeCalls);
         Assert.Single(GaveUpDecisions(_world.Decided));
-        Assert.Empty(await PendingOf(entity));
+        Assert.Empty(await PendingOf(recovered));
     }
 
     #endregion

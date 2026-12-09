@@ -173,11 +173,13 @@ public abstract class StateSubscriptionGatedRunSpecs(ITestOutputHelper output) :
             Decide = (state, command, ctx) => command switch
             {
                 Increment { By: Slow } slow => ctx.Persist(new Incremented(slow.By)).Then(Work.Issue(slow)),
-                GateFinished done => ctx.Reply(done.Request, new Accepted()),
                 _ => Counter.Decide(state, command, ctx),
             },
+            OnOutcome = (state, outcome, ctx) => outcome is GateFinished done
+                ? ctx.Reply(done.Request, new Accepted())
+                : Counter.OnOutcome(state, outcome, ctx),
         }).Effect((Gate gate, Increment _) => gate.WaitAsync(Durable.Token),
-            answer: (e, _) => new GateFinished(e));
+            answer: e => new GateFinished(e));
 
     [Fact]
     public async Task A_committed_snapshot_is_visible_while_work_is_pending_and_its_reply_waits()

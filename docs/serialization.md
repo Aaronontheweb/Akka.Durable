@@ -5,6 +5,7 @@ Part of the [Akka.Durable guide](../README.md#guide).
 The journal stores events and work records. A snapshot store holds snapshots and a reminder store holds scheduled commands. In a cluster, commands, replies and state reads cross the network. All of them are serialized with [Akka.Serialization.V2](https://getakka.net/articles/serialization/source-generated-serialization.html):
 
 - **Give the union itself a manifest, as well as each case.** With `[AkkaSerializable(Manifest = "...")]` on the union, a union value round-trips as the union. That's what the entity's handlers match on.
+- **Give effects explicit manifests.** The journal stores each effect record with the events that issued it. Keep its manifest when you rename the type. Hosting checks effect manifests by default. Pass `requireExplicitNames: false` to allow names derived from CLR types.
 - **Register the serializer** next to the entity: `akka.WithCustomSerializer(InvoiceSerializer.CreateSerializerDetails)`.
 - **`WithDurableEntity` checks this at startup.** If `TState`, `TCommand` or `TEvent` would fall back to the default JSON serializer, the host fails to start and the error names the types. Akka.Durable registers its own serializer (id 22560) for the framework's messages.
 - **Recovery fails on an entry it can't read** rather than continuing with missing state. `EntityOptions.SkipUnrecognizedJournalEntries` lets an entity skip such entries, logging an error for each. An `IReadEventAdapter` on the journal can repair or drop them instead.
