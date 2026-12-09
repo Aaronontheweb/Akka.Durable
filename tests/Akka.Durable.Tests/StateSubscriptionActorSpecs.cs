@@ -62,6 +62,15 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         new(new WorkflowId(id), new WorkTargetRoute(region, typeof(CheckoutSignal)), HeaderPropagation.None, Sys);
 
     /// <summary>Expects one subscribe. Returns the watcher that sent it: the probe answers it.</summary>
+    // Watches dead letters from entity code only: Akka's own /system actors (a logger starting up) can send one at any time.
+    private TestProbe DeadLetterProbe()
+    {
+        var dead = CreateTestProbe();
+        dead.IgnoreMessages<AllDeadLetters>(letter => letter.Sender.Path.Elements is ["system", ..]);
+        Sys.EventStream.Subscribe(dead.Ref, typeof(AllDeadLetters));
+        return dead;
+    }
+
     private async Task<IActorRef> ExpectSubscribe(TestProbe region, string id)
     {
         var envelope = await region.ExpectMsgAsync<ShardingEnvelope>(MustHappen, cancellationToken: Ct);
@@ -83,8 +92,7 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
     [Fact]
     public async Task An_entity_with_no_subscribers_sends_nothing_but_its_reply_after_a_write()
     {
-        var dead = CreateTestProbe();
-        Sys.EventStream.Subscribe(dead.Ref, typeof(AllDeadLetters));
+        var dead = DeadLetterProbe();
         var parentProbe = CreateTestProbe();
         var props = EntityProps("c1");
         var parent = Sys.ActorOf(Props.Create(() => new TestEntityParent(props, parentProbe.Ref, false)));
@@ -162,8 +170,7 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
     [Fact]
     public async Task An_entity_sends_nothing_more_to_a_subscriber_that_has_stopped()
     {
-        var dead = CreateTestProbe();
-        Sys.EventStream.Subscribe(dead.Ref, typeof(AllDeadLetters));
+        var dead = DeadLetterProbe();
         var entity = Sys.ActorOf(EntityProps("c5"));
         var subscriber = CreateTestProbe();
         entity.Tell(SubscribeToState.Instance, subscriber.Ref);
