@@ -1,4 +1,4 @@
-#### 0.2.0-alpha.8 December 7th 2026 ####
+#### 0.2.0-alpha.8 December 9th 2026 ####
 
 **Breaking changes from 0.2.0-alpha.7**
 
