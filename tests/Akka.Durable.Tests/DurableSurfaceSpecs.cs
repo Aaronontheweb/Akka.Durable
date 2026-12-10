@@ -228,6 +228,17 @@ public sealed class DurableSurfaceSpecs
     {
         public string Path { get; } = Directory.CreateTempSubdirectory().FullName;
 
-        public void Dispose() => Directory.Delete(Path, recursive: true);
+        // An assembly loaded from a path stays mapped until its collectible context is collected,
+        // and Windows does not delete a mapped file. Leave the temporary directory there.
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (Exception error) when (OperatingSystem.IsWindows() && error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 }
