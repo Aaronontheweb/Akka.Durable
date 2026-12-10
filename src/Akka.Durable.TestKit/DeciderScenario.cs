@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using Xunit;
 
 namespace Akka.Durable.TestKit;
 
@@ -24,6 +23,14 @@ public static class DeciderScenario
     public static DeciderScenario<TState, TCommand, TEvent> For<TState, TCommand, TEvent>(
         EntityDefinition<TState, TCommand, TEvent> definition, bool requireExplicitNames) =>
         new(definition, requireExplicitNames);
+
+    /// <summary>Checks the definition and its service registrations before starting a scenario.</summary>
+    public static DeciderScenario<TState, TCommand, TEvent> For<TState, TCommand, TEvent>(
+        EntityDefinition<TState, TCommand, TEvent> definition, IServiceProvider services, bool requireExplicitNames = true)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return new(definition, requireExplicitNames, services);
+    }
 }
 
 public sealed partial class DeciderScenario<TState, TCommand, TEvent>
@@ -39,9 +46,14 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
     }
 
     public DeciderScenario(EntityDefinition<TState, TCommand, TEvent> definition, bool requireExplicitNames)
+        : this(definition, requireExplicitNames, services: null)
+    {
+    }
+
+    internal DeciderScenario(EntityDefinition<TState, TCommand, TEvent> definition, bool requireExplicitNames, IServiceProvider? services)
     {
         definition.ValidateEffects(requireExplicitNames);
-        definition.ValidateIssuedEffectRegistrations();
+        DurableEntityHostingExtensions.CheckEffectRegistrations([(definition.TypeName.Value, definition.FindRegistrationProblems(services))]);
         _definition = definition;
     }
 
@@ -99,14 +111,14 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>(
 
     public Handled<TCommand, TEvent> Handled => decision is Handled<TCommand, TEvent> handled
         ? handled
-        : throw new Xunit.Sdk.XunitException($"Expected a Handled decision but got {decision.Value}");
+        : throw new DurableTestException($"Expected a Handled decision. Actual: {TestAssertions.Display(decision.Value)}.");
 
     public ImmutableArray<EntityEffect> Effects => Handled.Effects.IsDefault ? [] : Handled.Effects;
 
     /// <summary>Asserts that the decision persists exactly these events in order.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenPersisted(params TEvent[] expected)
     {
-        Assert.Equal(expected, Handled.Events.IsDefault ? [] : Handled.Events);
+        TestAssertions.Sequence(expected, Handled.Events.IsDefault ? [] : Handled.Events);
         return this;
     }
 
@@ -125,26 +137,51 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>(
         where TReply : notnull
     {
         ArgumentNullException.ThrowIfNull(command);
-        Assert.Contains<object>(expected, Effects.Select(e => e.Value).OfType<ReplyEffect>().Select(r => r.Response));
+        TestAssertions.Contains<object>(expected, Effects.Select(e => e.Value).OfType<ReplyEffect>().Select(r => r.Response));
         return this;
     }
 
+    /// <summary>Asserts that the decision fails the waiting asker with this reason.</summary>
+    public DeciderOutcome<TState, TCommand, TEvent> ThenFailed(string reason)
+    {
+        TestAssertions.Contains(reason, FailureReasons());
+        return this;
+    }
+
+    /// <summary>Asserts that the decision fails the waiting asker with a reason that matches the predicate.</summary>
+    public DeciderOutcome<TState, TCommand, TEvent> ThenFailed(Func<string, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        var reasons = FailureReasons().ToArray();
+        if (!reasons.Any(predicate))
+            throw new DurableTestException($"Expected a failure reason matching the predicate. Actual: {TestAssertions.Display(reasons)}.");
+        return this;
+    }
+
+    private IEnumerable<string> FailureReasons() => Effects.Select(e => e.Value).OfType<FailEffect>().Select(e => e.Reason);
+
     /// <summary>
-    /// Asserts the ordered types of effects, excluding replies. Check reply values with <see cref="ThenReplied{TReply}"/>.
+    /// Asserts the ordered types of effects, excluding replies and failures sent to the asker.
     /// </summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenEffects(params Type[] expectedEffectTypes)
     {
-        Assert.Equal(expectedEffectTypes, Effects.Select(e => e.Value).Where(value => value is not ReplyEffect)
+        TestAssertions.Sequence(expectedEffectTypes, Effects.Select(e => e.Value).Where(value => value is not (ReplyEffect or FailEffect))
             .Select(value => value!.GetType()));
         return this;
     }
 
     /// <summary>Asserts that the decision acknowledges the message without any change.</summary>
-    public void ThenIgnored() => Assert.True(decision is Ignored, $"Expected Ignored but got {decision.Value}");
+    public void ThenIgnored() => Expect<Ignored>();
 
     /// <summary>Asserts that the decider does not handle the message.</summary>
-    public void ThenUnhandled() => Assert.True(decision is NotHandled, $"Expected NotHandled but got {decision.Value}");
+    public void ThenUnhandled() => Expect<NotHandled>();
 
     /// <summary>Asserts that the decision defers the message until UnstashAll.</summary>
-    public void ThenStashed() => Assert.True(decision is Stashed, $"Expected Stashed but got {decision.Value}");
+    public void ThenStashed() => Expect<Stashed>();
+
+    private void Expect<T>()
+    {
+        if (decision.Value is not T)
+            throw new DurableTestException($"Expected {typeof(T).Name}. Actual: {TestAssertions.Display(decision.Value)}.");
+    }
 }

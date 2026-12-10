@@ -29,9 +29,9 @@
     <PackageVersion Include="System.Linq.Async" Version="7.0.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="$(TestSdkVersion)" />
     <PackageVersion Include="xunit.v3" Version="$(XunitVersion)" />
-    <!-- Match Akka.Hosting.TestKit's xUnit 3.2.2 dependencies in the shipped TestKit. -->
-    <PackageVersion Include="xunit.v3.assert" Version="3.2.2" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="$(XunitRunnerVersion)" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="2.8.2" Condition="'$(MSBuildProjectName)' == 'Akka.Durable.TestKit.Xunit2.Tests'" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="$(XunitRunnerVersion)" Condition="'$(MSBuildProjectName)' != 'Akka.Durable.TestKit.Xunit2.Tests'" />
   </ItemGroup>
   <!-- SourceLink support for all Akka.NET projects -->
   <ItemGroup>

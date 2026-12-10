@@ -66,7 +66,7 @@ public sealed class WorkContractSpecs
                         service.Confirm(effect.Request.Payment, effect.Card, effect.Request.Attempt, Durable.Token),
                     answer: OnConfirmed, gaveUp: OnConfirmGaveUp,
                     retry: ChargePolicy,
-                    @while: (_, e) => e.Request.Attempt > 0,
+                    guard: (_, e) => e.Request.Attempt > 0,
                     notAfter: e => e.Request.ChosenAt + ChargeKeyTrustedFor);
 
             public static IntentOutcome OnConfirmed(ConfirmCharge effect, ConfirmAnswer answer) =>
@@ -100,10 +100,10 @@ public sealed class WorkContractSpecs
 
     [Theory]
     [InlineData("result with bounded retries", true, "retry: Retry.Once")]
-    [InlineData("result with a guard", true, "@while: (_, _) => true")]
+    [InlineData("result with a guard", true, "guard: (_, _) => true")]
     [InlineData("result with a deadline", true, "notAfter: _ => DateTimeOffset.UnixEpoch")]
     [InlineData("completion with bounded retries", false, "retry: Retry.Once")]
-    [InlineData("completion with a guard", false, "@while: (_, _) => true")]
+    [InlineData("completion with a guard", false, "guard: (_, _) => true")]
     [InlineData("completion with a deadline", false, "notAfter: _ => DateTimeOffset.UnixEpoch")]
     public void Effects_that_can_give_up_require_a_mapper(string caseName, bool withResult, string stop)
     {
@@ -127,7 +127,7 @@ public sealed class WorkContractSpecs
 
     [Theory]
     [InlineData("retry: Retry.Once")]
-    [InlineData("@while: (_, _) => true")]
+    [InlineData("guard: (_, _) => true")]
     [InlineData("notAfter: _ => DateTimeOffset.UnixEpoch")]
     public void Ack_only_entities_accept_only_unbounded_effects(string stop)
     {

@@ -119,7 +119,7 @@ A pending wait keeps the deadline in its reminder row. If the row is missing whe
 
 ## Check an upgrade
 
-Use `JournalFixture.CaptureAsync` to save a SQLite journal from a host with the old writer. Keep one run past the call and one in its retry wait. Use `JournalFixture.RecoverAsync` to open a copy from the new reader. Bind its adapter if you changed the stored shape. Assert the old path, the outcome, and the number of service calls. Start a run on the new workflow type and assert its path too.
+Add `Aaron.Akka.Durable.TestKit.Xunit` for the SQLite journal fixture. Use `JournalFixture.CaptureAsync` to save a SQLite journal from a host with the old writer. Keep one run past the call and one in its retry wait. Use `JournalFixture.RecoverAsync` to open a copy from the new reader. Bind its adapter if you changed the stored shape. Assert the old path, the outcome, and the number of service calls. Start a run on the new workflow type and assert its path too.
 
 When a reader meets an unknown step or answer kind in a workflow record, it parks at that step. A reader that knows that kind can activate the run and replay it.
 

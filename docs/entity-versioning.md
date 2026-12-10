@@ -23,6 +23,6 @@ The old serializer must still read the old record. An adapter runs on journal re
 
 ## Test with data from the old build
 
-Run the old build with `JournalFixture.CaptureAsync`. Issue the effect, assert it is pending, then stop the writer and close its connections. Keep the captured SQLite file with your tests.
+Add `Aaron.Akka.Durable.TestKit.Xunit` to use the SQLite journal fixture. Run the old build with `JournalFixture.CaptureAsync`. Issue the effect, assert it is pending, then stop the writer and close its connections. Keep the captured SQLite file with your tests.
 
 Run the new build with `JournalFixture.RecoverAsync` against a copy of that file. Read the entity to activate it. Check the recovered state and pending work. Let the effect finish and check the answer's events.

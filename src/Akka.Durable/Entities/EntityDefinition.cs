@@ -48,6 +48,10 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     public Handled<TCommand, TEvent> Reply<TReply>(IReplies<TCommand, TReply> request, TReply reply)
         where TReply : notnull => None().Reply(request, reply);
 
+    /// <summary>Starts a decision that fails the command's waiting asker.</summary>
+    public Handled<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
+        where TReply : notnull => None().Fail(request, reason);
+
     public Ignored Ignore() => Decisions.Ignore();
     public NotHandled Unhandled() => Decisions.Unhandled();
     public Stashed Stash() => Decisions.Stash();
@@ -78,10 +82,14 @@ public record EntityDefinition<TState, TCommand, TEvent>(
     internal ImmutableDictionary<Type, EffectRegistration<TState>> Effects { get; init; } =
         ImmutableDictionary<Type, EffectRegistration<TState>>.Empty;
 
+    /// <summary>The effects registered on this definition.</summary>
+    public IEnumerable<RegisteredEffect> RegisteredEffects => Effects.Values.Select(effect => effect.Inspect());
+
     internal EffectRegistration<TState> EffectFor(Type type) =>
-        Effects.TryGetValue(type, out var effect) ? effect :
-            throw new InvalidOperationException($"Entity [{TypeName.Value}] has no effect handler for {type}. " +
-                $"Add .Effect((YourService service, {type.Name} effect) => ...) to its definition.");
+        Effects.TryGetValue(type, out var effect) ? effect : throw new InvalidOperationException(MissingHandler(type));
+
+    private string MissingHandler(Type type) => $"Entity [{TypeName.Value}] has no effect handler for {type}. " +
+        $"Add .Effect((YourService service, {type.Name} effect) => ...) to its definition.";
 
     internal void ValidateEffects(bool requireExplicitNames)
     {
@@ -93,13 +101,17 @@ public record EntityDefinition<TState, TCommand, TEvent>(
         }
     }
 
-    internal void ValidateIssuedEffectRegistrations()
+    internal IEnumerable<string> FindRegistrationProblems(IServiceProvider? services)
     {
         var issued = EntityWorkTypes.IssuedBy(Decide.Method);
         if (OutcomeMethod is { } onOutcome)
             issued = issued.Concat(EntityWorkTypes.IssuedBy(onOutcome));
-        foreach (var type in issued.Distinct())
-            EffectFor(type);
+        foreach (var type in issued.Distinct().Where(type => !Effects.ContainsKey(type)))
+            yield return MissingHandler(type);
+        if (services is not null)
+            foreach (var effect in Effects.Values)
+                if (effect.MissingService(services) is { } problem)
+                    yield return problem;
     }
 
     internal virtual Type? OutcomeType => null;

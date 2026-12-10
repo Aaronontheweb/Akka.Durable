@@ -210,7 +210,7 @@ Run `dotnet run` from the console project. The program asks for a booking, tells
 
 ## Test the decisions and the host
 
-Create an xUnit v3 project and reference the console project. Add `Aaron.Akka.Durable.TestKit` as shown in [Testing entities](testing.md).
+Create an xUnit v3 project and reference the console project. Add `Aaron.Akka.Durable.TestKit.Xunit` for the hosted test below. It includes `Aaron.Akka.Durable.TestKit` for the decision tests. See [Testing entities](testing.md).
 
 The table test gives the scenario the event that the entity has already saved by the time the courier answers.
 

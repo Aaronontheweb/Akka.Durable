@@ -13,22 +13,24 @@ var effect = (StoredEffect)work.Inspect();
 
 The stored shape exposes the payload and bookkeeping.
 
-## Create an xUnit project
+## Add TestKit to a test project
 
-`Aaron.Akka.Durable.TestKit` requires xUnit v3. Use the .NET 11 SDK to create the project.
+Add `Aaron.Akka.Durable.TestKit` for decision tests and stored work checks. It works with any test framework. A failed assertion throws `DurableTestException` and shows the expected and actual values.
+
+This example creates an xUnit v3 project with the .NET 11 SDK.
 
 ```sh
 dotnet new xunit --xunit-version v3 -n FirstEntity.Tests -f net11.0
 cd FirstEntity.Tests
 dotnet add reference ../FirstEntity/FirstEntity.csproj
-dotnet add package Aaron.Akka.Durable.TestKit --version 0.2.0-alpha.8
+dotnet add package Aaron.Akka.Durable.TestKit --version 0.2.0-alpha.9
 ```
 
 The examples below use the shipment entity from [Build your first C# entity](first-entity.md).
 
 ## Test a decision
 
-A scenario applies prior events to the initial state and runs one decision. `DeciderScenario.For` uses the same compiled-code scan as the host to check for missing effect registrations. It checks for explicit effect manifests by default. Pass `requireExplicitNames: false` to allow names derived from CLR types.
+A scenario applies prior events to the initial state and runs one decision. `DeciderScenario.For` uses the same compiled-code scan as the host to check for missing effect registrations. Pass your service provider to `DeciderScenario.For(definition, services)` to check the services too. The host reports all missing effect services grouped by entity. The scenario checks for explicit effect manifests by default. Pass `requireExplicitNames: false` to allow names derived from CLR types.
 
 ```csharp
 var request = new BookShipment("Oslo");
@@ -52,9 +54,11 @@ Use `WhenAnswered(work)` for a handler that returns `Task` and maps completion t
 
 `Given` creates a new scenario with the supplied events. You can use the original scenario for another test branch.
 
-Use `ThenIgnored`, `ThenUnhandled` or `ThenStashed` to check how the decider handles a message. Use `ThenPersisted` or `ThenNothingPersisted` to check events. Use `ThenNoWork` to check that it issues no durable work. `ThenEffects` checks the types of the remaining effects in order and excludes replies. Use `ThenReplied` to check a reply's value.
+Use `ThenIgnored`, `ThenUnhandled` or `ThenStashed` to check how the decider handles a message. Use `ThenPersisted` or `ThenNothingPersisted` to check events. Use `ThenNoWork` to check that it issues no durable work. `ThenEffects` checks the types of the remaining effects in order and excludes replies and failures sent to the asker. Use `ThenReplied` to check a reply value. Use `ThenFailed(reason)` or `ThenFailed(predicate)` to check an ask failure.
 
 ## Test a hosted entity
+
+Add `Aaron.Akka.Durable.TestKit.Xunit` to an xUnit v3 project for hosted tests. It includes the neutral package as a dependency. Both packages use the `Akka.Durable.TestKit` namespace.
 
 `DurableEntityTestKit` gives each test a test journal and in-memory reminders. Register the entity and its serializer in `ConfigureEntities`. Register the service implementations used by effects in `ConfigureTestServices`.
 

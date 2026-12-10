@@ -33,11 +33,11 @@ public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome
     public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect, TResult>(
         Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer,
         Func<TEffect, WorkGaveUp, TOutcome> gaveUp, RetryPolicy? retry = null,
-        Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
+        Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
         where TService : notnull where TEffect : notnull
     {
         ArgumentNullException.ThrowIfNull(gaveUp);
-        return Register(EffectHandlers.Box(handle), Bind(answer), gaveUp, retry, @while, notAfter, typeof(TResult));
+        return Register(EffectHandlers.Box(handle), Bind(answer), gaveUp, retry, guard, notAfter, typeof(TResult));
     }
 
     /// <summary>Registers a handler that completes without a result. The optional answer maps the effect to an outcome.</summary>
@@ -51,11 +51,11 @@ public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome
     public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect>(
         Func<TService, TEffect, Task> handle, Func<TEffect, WorkGaveUp, TOutcome> gaveUp,
         Func<TEffect, TOutcome>? answer = null, RetryPolicy? retry = null,
-        Func<TState, TEffect, bool>? @while = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
+        Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
         where TService : notnull where TEffect : notnull
     {
         ArgumentNullException.ThrowIfNull(gaveUp);
-        return Register(EffectHandlers.Box(handle), BindCompletion(answer), gaveUp, retry, @while, notAfter);
+        return Register(EffectHandlers.Box(handle), BindCompletion(answer), gaveUp, retry, guard, notAfter);
     }
 
     /// <summary>Starts a workflow from an effect record and maps its eventual result to an outcome.</summary>
@@ -164,6 +164,44 @@ internal static class EffectNames
         $"Effect {effectType} needs an explicit manifest. Add [AkkaSerializable(Manifest = \"name\")] to the effect type.";
 }
 
+/// <summary>Read-only settings for a registered entity effect.</summary>
+public sealed class RegisteredEffect
+{
+    private readonly Func<object, DateTimeOffset?>? _deadline;
+
+    internal RegisteredEffect(Type effectType, RetryPolicy retry, bool hasGiveUp, bool hasGuard,
+        Func<object, DateTimeOffset?>? deadline)
+    {
+        EffectType = effectType;
+        var manifest = EffectNames.ExplicitManifest(effectType);
+        Manifest = manifest ?? effectType.FullName!;
+        HasExplicitManifest = manifest is not null;
+        Retry = retry;
+        HasGiveUp = hasGiveUp;
+        HasGuard = hasGuard;
+        _deadline = deadline;
+    }
+
+    public Type EffectType { get; }
+
+    /// <summary>The explicit manifest or the CLR type name when none is declared.</summary>
+    public string Manifest { get; }
+    internal bool HasExplicitManifest { get; }
+
+    public RetryPolicy Retry { get; }
+    public bool HasGiveUp { get; }
+    public bool HasGuard { get; }
+
+    /// <summary>Returns the deadline for this effect value, or null when it has no deadline.</summary>
+    public DateTimeOffset? DeadlineFor(object effect)
+    {
+        ArgumentNullException.ThrowIfNull(effect);
+        if (!EffectType.IsInstanceOfType(effect))
+            throw new ArgumentException($"Expected an effect of type {EffectType}. Received {effect.GetType()}.", nameof(effect));
+        return _deadline?.Invoke(effect);
+    }
+}
+
 internal sealed record EffectRegistration<TState>(
     Type EffectType, Type? ServiceType,
     Func<object, IServiceProvider, EffectContext, Task<object?>> Invoke,
@@ -173,6 +211,8 @@ internal sealed record EffectRegistration<TState>(
 {
     internal Func<object, StartRequest>? Start { get; init; }
     internal Type? ResultType { get; init; }
+
+    internal RegisteredEffect Inspect() => new(EffectType, Retry, GaveUp is not null, Guard is not null, Deadline);
 
     internal static EffectRegistration<TState> Create<TService, TEffect>(
         Func<TService, TEffect, Task<object?>> handle, Func<object, object?, object>? answer,
@@ -198,13 +238,18 @@ internal sealed record EffectRegistration<TState>(
 
     internal void ValidateService(IServiceProvider services)
     {
-        if (ServiceType is not { } serviceType) return;
+        if (MissingService(services) is { } problem)
+            throw new InvalidOperationException(problem);
+    }
+
+    internal string? MissingService(IServiceProvider services)
+    {
+        if (ServiceType is not { } serviceType) return null;
 
         var registered = services.GetService<IServiceProviderIsService>()?.IsService(serviceType)
             ?? IsServiceInScope(services, serviceType);
-        if (!registered)
-            throw new InvalidOperationException($"Work '{EffectType.Name}' requires service {serviceType.FullName}. " +
-                $"Register it in the host, for example with services.AddScoped<{serviceType.Name}, YourImplementation>().");
+        return registered ? null : $"Work '{EffectType.Name}' requires service {serviceType.FullName}. " +
+            $"Register it in the host, for example with services.AddScoped<{serviceType.Name}, YourImplementation>().";
     }
 
     private static bool IsServiceInScope(IServiceProvider services, Type serviceType)

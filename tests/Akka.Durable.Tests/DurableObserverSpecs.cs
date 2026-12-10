@@ -186,10 +186,18 @@ public sealed class DurableObserverSpecs(ITestOutputHelper output) : ObserverSpe
         await Await(() => Seen.Work.Any(e => e.Stage == WorkStage.GaveUp) && Seen.Events.Length == 2);
 
         Assert.Equal(
-            [WorkStage.Issued, WorkStage.AttemptStarted, WorkStage.AttemptStarted, WorkStage.AttemptStarted,
+            [WorkStage.Issued, WorkStage.AttemptStarted, WorkStage.RetryScheduled, WorkStage.AttemptStarted,
+                WorkStage.RetryScheduled, WorkStage.AttemptStarted,
                 WorkStage.GaveUp],
             Seen.Work.Select(e => e.Stage));
-        Assert.Equal([0, 1, 2, 3, 3], Seen.Work.Select(e => e.Attempt));
+        Assert.Equal([0, 1, 1, 2, 2, 3, 3], Seen.Work.Select(e => e.Attempt));
+        var work = Seen.Work;
+        foreach (var index in new[] { 2, 4 })
+        {
+            var due = Assert.IsType<DateTimeOffset>(work[index].NextAttemptAt);
+            Assert.InRange(due, work[index - 1].At + World.ProbePolicy.First, work[index + 1].At);
+        }
+        Assert.All(work.Where(e => e.Stage != WorkStage.RetryScheduled), e => Assert.Null(e.NextAttemptAt));
 
         // The give-up command decided an event, and it names the effect that gave up.
         Assert.Equal(new EventCause(CauseKind.WorkAnswer, "counter/gaveup/2"), Seen.Events[1].Cause);
@@ -233,6 +241,24 @@ public sealed class DurableObserverSpecs(ITestOutputHelper output) : ObserverSpe
 
         Assert.Equal(3, (await StateOf(entity)).Count);
         Assert.Equal([1L, 2L], Seen.Events.Select(e => e.SequenceNr));
+    }
+}
+
+public sealed class WorkStageSpecs
+{
+    [Fact]
+    public void Every_stage_has_a_settlement_classification()
+    {
+        foreach (var stage in Enum.GetValues<WorkStage>())
+        {
+            var expected = stage switch
+            {
+                WorkStage.Acknowledged or WorkStage.GaveUp or WorkStage.Skipped or WorkStage.Expired or WorkStage.OutcomeUnknown => true,
+                WorkStage.Issued or WorkStage.AttemptStarted or WorkStage.StillFailing or WorkStage.RetryScheduled => false,
+                _ => throw new InvalidOperationException($"Classify {stage} in this test and {nameof(WorkStages.IsSettled)}."),
+            };
+            Assert.True(expected == stage.IsSettled(), $"Unexpected settlement classification for {stage}.");
+        }
     }
 }
 

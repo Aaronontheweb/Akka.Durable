@@ -19,7 +19,7 @@ The journal holds the effect under its own serializer manifest. Give effect reco
 
 A registration maps success and give-up to the entity's outcome type. The work runtime checks the work ID and attempt, then delivers the outcome to `OnOutcome`. Entity refs take the command type. Use `ctx.Work` for the delivery ID and attempt and `ctx.UtcNow` for the arrival time.
 
-Set `retry:` on the registration. `Retry.Once`, `Retry.Every` and `Retry.Backoff` have an attempt limit and require `gaveUp:`. `Retry.UntilAcknowledged` has no limit. A guard (`@while:`) or deadline (`notAfter:`) also requires `gaveUp:`. Use the four-type definition for effects that can give up. A deploy applies those settings and the retry policy to pending work.
+Set `retry:` on the registration. `Retry.Once`, `Retry.Every` and `Retry.Backoff` have an attempt limit and require `gaveUp:`. `Retry.UntilAcknowledged` has no limit. A guard (`guard:`) or deadline (`notAfter:`) also requires `gaveUp:`. Use the four-type definition for effects that can give up. A deploy applies those settings and the retry policy to pending work.
 
 `attempts` counts all calls, including the first one. For example, `attempts: 3` allows the first call and up to two retries.
 

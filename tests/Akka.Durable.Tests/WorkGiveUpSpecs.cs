@@ -48,7 +48,7 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
                 : Counter.Decide(state, command, ctx),
         }).Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
             gaveUp: (_, reason) => new EffectGaveUpNoted(reason.Reason.ToString()), retry: Retry.Once,
-            @while: (_, e) => e.Guard, notAfter: e => e.Deadline);
+            guard: (_, e) => e.Guard, notAfter: e => e.Deadline);
         var services = Host.Services;
         const string id = "deadline";
         var actor = _resolver.Spawn(Sys, id, Props.Create(() =>

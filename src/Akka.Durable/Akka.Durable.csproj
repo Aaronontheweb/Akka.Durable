@@ -14,6 +14,7 @@
     <InternalsVisibleTo Include="Akka.Durable.CrashHost" />
     <InternalsVisibleTo Include="Akka.Durable.AotSmoke" />
     <InternalsVisibleTo Include="Akka.Durable.TestKit" />
+    <InternalsVisibleTo Include="Akka.Durable.TestKit.Xunit" />
   </ItemGroup>
 
   <ItemGroup>

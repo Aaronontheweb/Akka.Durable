@@ -102,6 +102,21 @@ public enum WorkStage
 
     /// <summary>The work gave up because the result of its last permitted attempt never arrived.</summary>
     OutcomeUnknown,
+
+    /// <summary>The work has a confirmed wake for another attempt.</summary>
+    RetryScheduled,
+}
+
+public static class WorkStages
+{
+    /// <summary>True when the work has reached a terminal stage.</summary>
+    /// <remarks>Classify every new <see cref="WorkStage"/> here and in the test that covers every stage.</remarks>
+    public static bool IsSettled(this WorkStage stage) => stage switch
+    {
+        WorkStage.Acknowledged or WorkStage.GaveUp or WorkStage.Skipped or WorkStage.Expired or WorkStage.OutcomeUnknown => true,
+        WorkStage.Issued or WorkStage.AttemptStarted or WorkStage.StillFailing or WorkStage.RetryScheduled => false,
+        _ => throw new ArgumentOutOfRangeException(nameof(stage), stage, "The work stage needs a settlement classification."),
+    };
 }
 
 /// <summary>A change in the delivery of a recorded work request.</summary>
@@ -113,7 +128,11 @@ public readonly record struct WorkObserved(
     WorkStage Stage,
     int Attempt,
     DateTimeOffset At,
-    IReadOnlyDictionary<string, string> Headers) : IDurableObservation;
+    IReadOnlyDictionary<string, string> Headers) : IDurableObservation
+{
+    /// <summary>When the next attempt becomes eligible on a <see cref="WorkStage.RetryScheduled"/> observation.</summary>
+    public DateTimeOffset? NextAttemptAt { get; init; }
+}
 
 /// <summary>What happened to a timer.</summary>
 public enum TimerStage

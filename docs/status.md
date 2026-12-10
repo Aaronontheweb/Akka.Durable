@@ -8,6 +8,13 @@ Entities record effects with their events. A registration binds each effect type
 
 TestKit checks effect and outcome types and can replay workflow paths. See [Check for stored work breaks](version-break-checks.md).
 
+The xUnit 2 compatibility project runs separately because it uses the VSTest adapter. The MSBuild target builds the project and runs its tests.
+
+```sh
+dotnet restore tests/Akka.Durable.TestKit.Xunit2.Tests
+dotnet msbuild tests/Akka.Durable.TestKit.Xunit2.Tests/Akka.Durable.TestKit.Xunit2.Tests.csproj -t:VSTest -p:Configuration=Debug
+```
+
 ## Entity work
 
 An entity can ask another entity, start a workflow or send it a signal. Pending work survives a restart. Its delays use the reminder store. Use `GetPendingWorkAsync()` to group work by effect or destination. Observers report attempts, outcomes and stuck alerts. The runtime restores headers before each attempt.

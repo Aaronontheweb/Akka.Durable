@@ -12,6 +12,7 @@ public static class DurableSurface
     // Keep CLR identifiers and pins readable in the approval file. JSON still escapes quotes and control characters.
     private static readonly JsonSerializerOptions Names = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private const string RetiredPrefix = "retired:";
+    private const string ReasonPlaceholder = "<reason>";
     private static readonly Regex Retirement = new(
         "^retired:[ \\t]+(?<name>\"(?:\\\\.|[^\"\\\\])*\"|[^\"\\s]+)[ \\t]+(?<signature>.+?)[ \\t]+#[ \\t]*(?<reason>.*)$");
     /// <summary>Reads compiled methods from the configured entities, workflows and application assemblies.</summary>
@@ -80,18 +81,21 @@ public static class DurableSurface
             problems.AddRange(current.Unresolved.Select(site =>
                 $"Use a direct workflow service-call expression at {site}, then add [Durable(\"name\")]."));
         }
+        problems.AddRange(current.Skipped);
         if (approved is not null && problems.Count == 0)
             return;
 
         var added = lines.Except(approved ?? [], StringComparer.Ordinal);
-        throw new InvalidOperationException(
+        var proposedRetirements = missing.Concat(dropped).Select(StoredIdentity).OfType<StoredEntry>()
+            .Distinct().Select(entry => $"retired: {JsonSerializer.Serialize(entry.Name, Names)} {entry.Signature} # {ReasonPlaceholder}")
+            .ToArray();
+        if (proposedRetirements.Length > 0)
+            problems.AddRange(["For a deliberate break, replace the old rows with these lines and supply a reason:", .. proposedRetirements]);
+        throw new DurableTestException(
             $"Durable surface verification failed for '{approvedPath}'." + Environment.NewLine +
             (approved is null ? "The approved file is missing." + Environment.NewLine : "") +
             string.Join(Environment.NewLine, problems.Concat(added.Select(line => "+ " + line))) + Environment.NewLine +
-            (differs ? $"Review '{received}'. " : "") +
-            (missing.Length > 0
-                ? "For a deliberate removal or signature change, replace the old entry with 'retired: <name> <signature> # <reason>'."
-                : ""));
+            (differs ? $"Review '{received}'." : ""));
 
         IEnumerable<string> MissingEntries(string[] before, string[] after)
         {
@@ -109,7 +113,7 @@ public static class DurableSurface
         foreach (var line in lines.Where(IsRetirement))
         {
             var match = Retirement.Match(line);
-            if (match.Success && !string.IsNullOrWhiteSpace(match.Groups["reason"].Value) &&
+            if (match.Success && match.Groups["reason"].Value.Trim() is { Length: > 0 } reason && reason != ReasonPlaceholder &&
                 ReadName(match.Groups["name"].Value) is { } name && !string.IsNullOrWhiteSpace(name) &&
                 match.Groups["signature"].Value.Trim() is { Length: > 0 } signature)
             {
@@ -159,6 +163,7 @@ public static class DurableSurface
         var rows = new SortedSet<string>(StringComparer.Ordinal);
         var namingProblems = new SortedSet<string>(StringComparer.Ordinal);
         var unresolved = new SortedSet<string>(StringComparer.Ordinal);
+        var skipped = new SortedSet<string>(StringComparer.Ordinal);
 
         void AddMethod(string kind, MethodInfo method, Type service)
         {
@@ -182,17 +187,24 @@ public static class DurableSurface
             scanner.Scan([run]);
         }
 
-        foreach (var (entity, surface) in sources.Entities)
+        try
         {
-            surface.ValidateIssuedEffects();
-            foreach (var effect in surface.Effects)
-            {
-                var manifest = EffectNames.ExplicitManifest(effect.Effect);
-                if (manifest is null) namingProblems.Add(EffectNames.MissingManifest(effect.Effect));
-                rows.Add(Row($"entity {JsonSerializer.Serialize(entity, Names)} effect", manifest ?? effect.Effect.FullName!,
-                    manifest is null ? "CLR" : "explicit", effect.Effect.FullName!,
-                    $"answer={effect.Answer?.FullName ?? "-"}; gaveUp={effect.GaveUp?.FullName ?? "-"}"));
-            }
+            DurableEntityHostingExtensions.CheckEffectRegistrations(sources.Entities.Select(entry =>
+                (entry.Key, entry.Value.CheckRegistrations(null))));
+        }
+        catch (InvalidOperationException failure)
+        {
+            throw new DurableTestException(failure.Message);
+        }
+        foreach (var (entity, surface) in sources.Entities)
+        foreach (var (effect, hasAnswer) in surface.Effects)
+        {
+            if (!effect.HasExplicitManifest) namingProblems.Add(EffectNames.MissingManifest(effect.EffectType));
+            var answer = hasAnswer ? surface.OutcomeType : null;
+            var gaveUp = effect.HasGiveUp ? surface.OutcomeType : null;
+            rows.Add(Row($"entity {JsonSerializer.Serialize(entity, Names)} effect", effect.Manifest,
+                effect.HasExplicitManifest ? "explicit" : "CLR", effect.EffectType.FullName!,
+                $"answer={answer?.FullName ?? "-"}; gaveUp={gaveUp?.FullName ?? "-"}"));
         }
 
         foreach (var (name, (implementation, hasExplicitName)) in sources.Workflows)
@@ -212,16 +224,21 @@ public static class DurableSurface
 
         if (sources.Workflows.Count > 0)
         {
-            foreach (var type in sources.Containers.Concat(additionalAssemblies.SelectMany(assembly => assembly.GetTypes())))
-            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-            {
-                if (method.IsDefined(typeof(DurableAttribute), inherit: false))
-                    AddMethod("operation", method, type);
-            }
+            foreach (var type in sources.Containers)
+            foreach (var method in DurableSurfaceMethods.PinnedMethods(type, ReportSkipped))
+                AddMethod("operation", method, type);
+
+            foreach (var assembly in additionalAssemblies.Distinct())
+            foreach (var method in DurableSurfaceMethods.PinnedMethods(assembly, ReportSkipped))
+                AddMethod("operation", method, method.DeclaringType!);
         }
 
+        void ReportSkipped(string source, Exception failure) =>
+            skipped.Add($"Skipped {source}, which may hide a stored workflow name. {failure.Message}");
+
         rows.UnionWith(unresolved.Select(site => "unresolved: " + site));
-        return new Surface(string.Concat(rows.Select(row => row + "\n")), namingProblems, unresolved);
+        rows.UnionWith(skipped.Select(site => "unresolved: " + site));
+        return new Surface(string.Concat(rows.Select(row => row + "\n")), namingProblems, unresolved, skipped);
     }
 
     private static string Row(string kind, string name, string source, string method, string signature) =>
@@ -230,5 +247,6 @@ public static class DurableSurface
     internal static string Display(MethodBase method) =>
         $"{method.DeclaringType?.FullName}.{method.Name}";
 
-    private sealed record Surface(string Text, SortedSet<string> NamingProblems, SortedSet<string> Unresolved);
+    private sealed record Surface(string Text, SortedSet<string> NamingProblems, SortedSet<string> Unresolved,
+        SortedSet<string> Skipped);
 }

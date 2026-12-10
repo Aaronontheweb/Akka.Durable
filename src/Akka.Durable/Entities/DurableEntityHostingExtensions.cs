@@ -86,21 +86,45 @@ public static class DurableEntityHostingExtensions
         ShardedHosting? sharding = null)
     {
         EnsureOwnCommandType(builder, definition.TypeName, typeof(TCommand));
-        SurfaceSourcesFor(builder).Entities.Add(definition.TypeName.Value, new(definition.ValidateIssuedEffectRegistrations,
+        var sources = SurfaceSourcesFor(builder);
+        if (sources.Entities.Count == 0)
+            builder.WithActors((_, _, resolver) =>
+            {
+                foreach (var entity in sources.Entities.Values)
+                    entity.ValidateEffects();
+                var services = resolver.GetService<IServiceProvider>();
+                CheckEffectRegistrations(sources.Entities.Select(entry =>
+                    (entry.Key, entry.Value.CheckRegistrations(services))));
+            });
+
+        sources.Entities.Add(definition.TypeName.Value, new(() => definition.ValidateEffects(requireExplicitNames),
+            definition.FindRegistrationProblems, definition.OutcomeType,
             definition.Effects.Values
-            .Select(effect => new EffectSurface(effect.EffectType, effect.Answer is null ? null : definition.OutcomeType,
-                effect.GaveUp is null ? null : definition.OutcomeType)).ToArray()));
+                .Select(effect => new EffectSurface(effect.Inspect(), effect.Answer is not null)).ToArray()));
 
         return builder.HostEntity<TState, TCommand, TEvent, EntityRegion<TCommand>>(definition, sharding,
             (system, registry, region) =>
             {
                 registry.Register<EntityRegion<TCommand, TState, TEvent>>(region);
                 WorkTargetRoute.Register(system, workflow: false, definition.TypeName.Value, new(region, typeof(TCommand)));
-            }, requireExplicitNames);
+            });
     }
 
-    internal sealed record EffectSurface(Type Effect, Type? Answer, Type? GaveUp);
-    internal sealed record EntitySurface(Action ValidateIssuedEffects, EffectSurface[] Effects);
+    internal sealed record EffectSurface(RegisteredEffect Effect, bool HasAnswer);
+    internal sealed record EntitySurface(Action ValidateEffects, Func<IServiceProvider?, IEnumerable<string>> CheckRegistrations,
+        Type? OutcomeType, EffectSurface[] Effects);
+
+    internal static void CheckEffectRegistrations(IEnumerable<(string Entity, IEnumerable<string> Problems)> entities)
+    {
+        var groups = entities.OrderBy(entry => entry.Entity, StringComparer.Ordinal)
+            .Select(entry => (entry.Entity, Problems: entry.Problems.Order(StringComparer.Ordinal).ToArray()))
+            .Where(entry => entry.Problems.Length > 0)
+            .Select(entry => $"[{entry.Entity}]{Environment.NewLine}  {string.Join(Environment.NewLine + "  ", entry.Problems)}")
+            .ToArray();
+        if (groups.Length > 0)
+            throw new InvalidOperationException("Durable entity effect registration failed." + Environment.NewLine +
+                string.Join(Environment.NewLine, groups));
+    }
 
     internal sealed class SurfaceSources
     {
@@ -137,8 +161,7 @@ public static class DurableEntityHostingExtensions
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         ShardedHosting? sharding,
-        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null,
-        bool requireExplicitNames = true)
+        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null)
     {
         Func<string, Props> EntityProps(ActorSystem system, IDependencyResolver resolver)
         {
@@ -172,17 +195,11 @@ public static class DurableEntityHostingExtensions
 
         // Fail at startup, before any entity runs, if an entity type would fall back to the
         // System.Object serializer: events, snapshots, reminders and remote commands all serialize.
-        builder.WithActors((system, _, resolver) =>
+        builder.WithActors((system, _) =>
         {
-            definition.ValidateEffects(requireExplicitNames);
-            definition.ValidateIssuedEffectRegistrations();
             EnsureSerializable(system, "Durable entity", definition.TypeName, typeof(TState), typeof(TCommand), typeof(TEvent));
-            var services = resolver.GetService<IServiceProvider>();
             foreach (var effect in definition.Effects.Values)
-            {
-                effect.ValidateService(services);
                 EnsureSerializable(system, "Durable entity effect", definition.TypeName, effect.EffectType);
-            }
             EntityMetrics.Initialize();
         });
 

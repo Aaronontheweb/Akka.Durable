@@ -46,7 +46,15 @@ jobs:
 
       - name: "dotnet test"
         shell: bash
-        run: dotnet test -c Release 
+        run: dotnet test -c Release
+
+      # The neutral TestKit must work in a VSTest project on xUnit 2. That project is not in the
+      # solution, because the solution's test runner is Microsoft.Testing.Platform.
+      - name: "TestKit on xUnit 2"
+        shell: bash
+        run: |
+          dotnet build tests/Akka.Durable.TestKit.Xunit2.Tests -c Release
+          dotnet vstest tests/Akka.Durable.TestKit.Xunit2.Tests/bin/Release/net11.0/Akka.Durable.TestKit.Xunit2.Tests.dll
 
       - name: "dotnet pack"
         run: dotnet pack -c Release -o ./bin/nuget

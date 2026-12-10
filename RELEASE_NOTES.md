@@ -1,3 +1,16 @@
+#### 0.2.0-alpha.9 TBD ####
+
+**Breaking changes from 0.2.0-alpha.8**
+
+* **TestKit packages.** Keep `Aaron.Akka.Durable.TestKit` for decision tests and stored work checks with any test framework. Use `Aaron.Akka.Durable.TestKit.Xunit` for hosted fixtures and SQLite journal tests. Both packages use the `Akka.Durable.TestKit` namespace. TestKit assertions now throw `DurableTestException`.
+* **Effect guards.** Use `guard:` to pass a guard to an effect registration in C# or F#.
+* **Work observations.** Observers receive `RetryScheduled` between attempts. It carries the time when the next attempt becomes eligible. Use `work.Stage.IsSettled()` to identify terminal stages.
+
+* **Fail the asker.** Use `Fail(request, reason)` to fail a waiting `Ask` from a decision or outcome. Use `ThenFailed` to check the reason in a scenario.
+* **Inspect registered effects.** Read `RegisteredEffects` for manifests, retry settings, guards, give-up mappers and deadlines.
+* **Find missing services at startup.** The startup error lists all missing effect services by entity. Pass a service provider to `DeciderScenario.For` for the same check.
+* **Approve stored work changes.** Surface failures print retirement lines for removed rows. The scan reports skipped assembly members when they could hide a stored name.
+
 #### 0.2.0-alpha.8 December 9th 2026 ####
 
 **Breaking changes from 0.2.0-alpha.7**
