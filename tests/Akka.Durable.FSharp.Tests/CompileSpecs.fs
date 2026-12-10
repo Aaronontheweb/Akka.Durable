@@ -131,10 +131,10 @@ let definition =
 
 [<Theory>]
 [<InlineData("result with bounded retries", true, "retry = Retry.Once")>]
-[<InlineData("result with a guard", true, "``while`` = (fun _ _ -> true)")>]
+[<InlineData("result with a guard", true, "guard = (fun _ _ -> true)")>]
 [<InlineData("result with a deadline", true, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))")>]
 [<InlineData("completion with bounded retries", false, "retry = Retry.Once")>]
-[<InlineData("completion with a guard", false, "``while`` = (fun _ _ -> true)")>]
+[<InlineData("completion with a guard", false, "guard = (fun _ _ -> true)")>]
 [<InlineData("completion with a deadline", false, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))")>]
 let ``FSharp effects that can give up require a mapper`` (_caseName: string) withResult stop = task {
     let handler =

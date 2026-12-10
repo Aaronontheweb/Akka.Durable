@@ -1,7 +1,6 @@
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
 using Xunit;
-using Xunit.Sdk;
 
 namespace Akka.Durable.Tests;
 
@@ -29,7 +28,7 @@ public sealed class DeciderScenarioGiveUpSpecs
         var scenario = DeciderScenario.For(Counter.Definition);
         var announce = Assert.Single(scenario.When(new Announce("notice")).Work);
 
-        var failure = Assert.Throws<XunitException>(() => scenario.WhenWorkGaveUp(announce));
+        var failure = Assert.Throws<DurableTestException>(() => scenario.WhenWorkGaveUp(announce));
         Assert.Contains("give-up mapping", failure.Message);
     }
 

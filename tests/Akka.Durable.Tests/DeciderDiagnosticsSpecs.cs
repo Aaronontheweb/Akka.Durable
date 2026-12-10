@@ -4,7 +4,6 @@ using Akka.Durable.Tests.Hosting;
 using Akka.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
-using Xunit.Sdk;
 
 namespace Akka.Durable.Tests;
 
@@ -65,7 +64,7 @@ public sealed class DeciderDiagnosticsSpecs
         var scenario = DeciderScenario.For(Counter.Definition);
         var issued = scenario.When(new Announce("ready")).SingleEffect<Announcement>();
 
-        var error = Assert.Throws<XunitException>(() => scenario.WhenWorkGaveUp(issued));
+        var error = Assert.Throws<DurableTestException>(() => scenario.WhenWorkGaveUp(issued));
         Assert.Contains(typeof(Announcement).ToString(), error.Message);
         Assert.Contains("Add gaveUp:", error.Message);
     }
@@ -92,7 +91,7 @@ public sealed class DeciderDiagnosticsSpecs
             var surface = DurableSurface.Generate(builder);
             Assert.Contains($"\"{typeof(UnnamedEffect).FullName}\"\tCLR", surface);
             File.WriteAllText(approved, surface);
-            var surfaceError = Assert.Throws<InvalidOperationException>(() =>
+            var surfaceError = Assert.Throws<DurableTestException>(() =>
                 DurableSurface.Verify(builder, approved));
             Assert.Contains(scenarioError.Message, surfaceError.Message);
             Assert.DoesNotContain("retired:", surfaceError.Message);
@@ -108,7 +107,7 @@ public sealed class DeciderDiagnosticsSpecs
     {
         var request = new GetCount();
         var decision = DeciderScenario.For(Counter.Definition).Given(new Incremented(42)).When(request);
-        var error = Assert.ThrowsAny<XunitException>(() => decision.ThenReplied(request, new CountIs(11)));
+        var error = Assert.Throws<DurableTestException>(() => decision.ThenReplied(request, new CountIs(11)));
 
         Assert.Contains(new CountIs(11).ToString(), error.Message);
         Assert.Contains(new CountIs(42).ToString(), error.Message);
@@ -123,6 +122,6 @@ public sealed class DeciderDiagnosticsSpecs
 
         branch.When(request).ThenReplied(request, new CountIs(42)).ThenNoWork().ThenEffects();
         scenario.When(request).ThenReplied(request, new CountIs(2));
-        Assert.ThrowsAny<XunitException>(() => scenario.When(new Announce("ready")).ThenNoWork());
+        Assert.Throws<DurableTestException>(() => scenario.When(new Announce("ready")).ThenNoWork());
     }
 }

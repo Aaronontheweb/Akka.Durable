@@ -7,7 +7,6 @@ open Akka.Durable.FSharp
 open Akka.Durable.TestKit
 open Akka.Serialization.V2
 open Xunit
-open Xunit.Sdk
 
 type Reply =
     | Accepted of int
@@ -145,7 +144,7 @@ let ``assertions show the values in FSharp records and unions`` kind =
         | "reply union" -> fun () -> result.ThenReplied(request, Accepted 82) |> ignore
         | "event union" -> fun () -> result.ThenPersisted(Added 82) |> ignore
         | _ -> fun () -> result.Issue({ Total = 82 }) |> ignore
-    let error = Assert.ThrowsAny<XunitException>(assertion)
+    let error = Assert.Throws<DurableTestException>(assertion)
     Assert.Contains("71", error.Message)
     Assert.Contains("82", error.Message)
 

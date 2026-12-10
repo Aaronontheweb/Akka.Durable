@@ -14,6 +14,7 @@ using Akka.Serialization.V2;
 using Akka.Remote.Hosting;
 using LinqToDB;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Xunit;
@@ -48,7 +49,28 @@ public sealed class TypedWorkSpecs : IDisposable
         .Effect((ICalculator calculator, DoubleRequest e) => calculator.Double(e.Request.By, e.Request, Durable.Delivery, Durable.Token),
             answer: (e, value) => new Doubled(e, value),
             gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
-            @while: (state, _) => !state.Locked, notAfter: e => e.Deadline);
+            guard: (state, _) => !state.Locked, notAfter: e => e.Deadline);
+
+    [Fact]
+    public void Definitions_expose_effect_manifests_and_the_settings_used_for_delivery()
+    {
+        var effects = Definition.RegisteredEffects.ToDictionary(effect => effect.EffectType);
+        var guarded = effects[typeof(DoubleRequest)];
+        Assert.Equal("typed-double-v1", guarded.Manifest);
+        Assert.Equal(Policy, guarded.Retry);
+        Assert.True(guarded.HasGiveUp);
+        Assert.True(guarded.HasGuard);
+        var cutoff = DateTimeOffset.UnixEpoch;
+        var request = new IncrementViaService(4, false);
+        Assert.Equal(cutoff, guarded.DeadlineFor(new DoubleRequest(request, cutoff)));
+        Assert.Null(guarded.DeadlineFor(new DoubleRequest(request, null)));
+
+        var unbounded = effects[typeof(Announcement)];
+        Assert.Null(unbounded.Retry.Attempts);
+        Assert.False(unbounded.HasGiveUp);
+        Assert.False(unbounded.HasGuard);
+        Assert.Null(unbounded.DeadlineFor(new Announcement("ready")));
+    }
 
     [Fact]
     public async Task Answer_goes_through_OnOutcome_and_can_retry_with_the_original_record()
@@ -341,6 +363,36 @@ public sealed class TypedWorkSpecs : IDisposable
             message.Contains("Register it in the host, for example with services.AddScoped<ICalculator, YourImplementation>()"));
     }
 
+    [Fact]
+    public async Task Host_start_groups_all_missing_services_and_a_scenario_reports_the_same_group()
+    {
+        var counter = Definition.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token));
+        var second = new EntityDefinition<CounterState, Noop, CounterEvent>(
+                new("second-counter"), counter.InitialState, (_, _, ctx) => ctx.Ignore(), counter.Evolve)
+            .Effect((ScopedRecorder recorder, Announcement _) => Task.CompletedTask);
+
+        var registered = new ServiceCollection();
+        AddPartialServices(registered);
+        using var services = registered.BuildServiceProvider();
+        var scenarioFailure = Assert.Throws<InvalidOperationException>(() => DeciderScenario.For(counter, services));
+        Assert.Contains($"Work '{nameof(DoubleRequest)}' requires service {typeof(ICalculator).FullName}.", scenarioFailure.Message);
+        Assert.Contains($"Work '{nameof(Noop)}' requires service {typeof(Gate).FullName}.", scenarioFailure.Message);
+        var startup = await StartupProbe.Start(AddPartialServices,
+            builder => StartupProbe.HostCounter(builder, counter).WithDurableEntity(second));
+        var message = Assert.Single(StartupProbe.Messages(startup).Where(line =>
+            line.StartsWith("Durable entity effect registration failed.", StringComparison.Ordinal)).Distinct());
+        Assert.StartsWith(scenarioFailure.Message + Environment.NewLine, message);
+        Assert.Contains($"[second-counter]{Environment.NewLine}  Work '{nameof(Announcement)}' requires service {typeof(ScopedRecorder).FullName}.",
+            message);
+
+        static void AddPartialServices(IServiceCollection services)
+        {
+            services.AddCounterServices();
+            services.RemoveAll<Gate>();
+            services.RemoveAll<ScopedRecorder>();
+        }
+    }
+
     private static CounterDecision Decide(CounterState state, CounterCommand command, CounterContext ctx) =>
         command switch
         {
@@ -382,7 +434,7 @@ public sealed class TypedWorkSpecs : IDisposable
             .Effect((IRenamedCalculator calculator, DoubleRequest e) => calculator.Calculate(e.Request, Durable.Delivery, Durable.Token),
                 answer: (e, value) => new Doubled(e, value),
                 gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
-                @while: (state, _) => !state.Locked, notAfter: e => e.Deadline);
+                guard: (state, _) => !state.Locked, notAfter: e => e.Deadline);
 
         private static CounterDecision Handle(CounterState state, CounterCommand command, CounterContext ctx) =>
             command switch

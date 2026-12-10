@@ -23,7 +23,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Akka.Durable/Akka.Durable.csproj" />
-    <ProjectReference Include="../../src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />
+    <ProjectReference Include="../../src/Akka.Durable.TestKit.Xunit/Akka.Durable.TestKit.Xunit.csproj" />
     <ProjectReference Include="../Akka.Durable.CrashHost/Akka.Durable.CrashHost.csproj" />
   </ItemGroup>
 </Project>

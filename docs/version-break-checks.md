@@ -2,7 +2,7 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Add the `Aaron.Akka.Durable.TestKit` package to the application's test project. Keep the approval file and workflow histories with the test sources.
+Add the `Aaron.Akka.Durable.TestKit` package to the application's test project. It works with any test framework. Keep the approval file and workflow histories with the test sources.
 
 ## Approve effect records and workflow keys
 
@@ -11,35 +11,37 @@ Reuse the application's Akka registration method. Pass the configured builder to
 ```csharp
 [Fact]
 public void Stored_work_is_compatible() =>
-    DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt");
+    DurableSurface.Verify(ConfigureExampleAkka(), "Baselines/durable.approved.txt");
 ```
 
-Here `ConfigureBillingAkka()` returns the builder after it registers the entities and workflows. It needs no running host. Entity rows list the durable entity name, effect manifest, and the outcome protocol for each mapper that is present. Workflow rows list replay keys and signatures as before.
+Here `ConfigureExampleAkka()` returns the builder after it registers the entities and workflows. It needs no running host. Entity rows list the durable entity name, effect manifest, and the outcome protocol for each mapper that is present. Workflow rows list replay keys and signatures as before.
 
 An effect needs an explicit manifest by default. Add `[AkkaSerializable(Manifest = "name")]` to its record. If a decision still issues an effect with no handler, add its `.Effect` registration. Pass `requireExplicitNames: false` to allow names derived from CLR types.
 
-The first run writes `billing.approved.txt.received`. Review it, copy it over `billing.approved.txt`, and commit the approved file. A later change writes a new received file when the text differs. TestKit compares plain text and prints the breaking removals and additions. It uses no external snapshot package.
+The first run writes `durable.approved.txt.received`. Review it, copy it over `durable.approved.txt`, and commit the approved file. A later change writes a new received file when the text differs. TestKit compares plain text and prints the breaking removals and additions. It uses no external snapshot package.
 
 New entries pass the check. Review and approve them so the check protects them on later builds. Removing an approved effect or changing its outcome types fails the check. Workflow rows also check stored names and signatures. A pinned method can move when it keeps the same name and signature. Adding a pin to a method that stored its CLR name changes its identity.
 
-After the first approval, give CI the approved file from the target branch or last release. Save that file at a separate path. For example, export the file with `git show "$BASE_SHA:tests/Baselines/billing.approved.txt"` before running the tests. Pass that path to `Verify`.
+After the first approval, give CI the approved file from the target branch or last release. Save that file at a separate path. For example, export the file with `git show "$BASE_SHA:tests/Baselines/durable.approved.txt"` before running the tests. Pass that path to `Verify`.
 
 ```csharp
-DurableSurface.Verify(ConfigureBillingAkka(), "Baselines/billing.approved.txt",
+DurableSurface.Verify(ConfigureExampleAkka(), "Baselines/durable.approved.txt",
     previousApprovedPath: previousApprovalPath);
 ```
 
 This check catches a deleted line even when a registration and its approved entry disappear in the same change. The one-file check compares only the current code and the file you pass it.
 
-For a deliberate break, replace the old row with a retirement. Copy the stored name and signature from the old row. After `#`, explain why the break is safe.
+For a deliberate break, replace the old row with a retirement. The failure prints a `retired:` line for each removed row. Paste the line and replace `<reason>` with an explanation of why the break is safe.
 
 ```text
-retired: "billing.read.v1" System.Int32@System.Private.CoreLib() # All requests using this operation have settled.
+retired: "invoice.read.v1" System.Int32@System.Private.CoreLib() # All requests using this operation have settled.
 ```
 
-Keep the quotes around names that contain spaces. An empty reason fails the check. Keep retirement rows in the approval file. The received file carries them forward and keeps any old row that still needs a decision. Use a new stored name when you change the signature of a retired name. Follow the upgrade rules before retiring an entry. See [Entity versioning](entity-versioning.md) and [Workflow versioning](workflow-versioning.md).
+Keep the quotes around names that contain spaces. An empty reason or the placeholder fails the check. Keep retirement rows in the approval file. The received file carries them forward and keeps any old row that still needs a decision. Use a new stored name when you change the signature of a retired name. Follow the upgrade rules before retiring an entry. See [Entity versioning](entity-versioning.md) and [Workflow versioning](workflow-versioning.md).
 
 A workflow call made from a runtime-built expression can be too dynamic to resolve. The file shows an `unresolved:` line with its call site. By default, the check fails for unresolved sites and CLR-derived workflow names. Pass a stable name to `Define` for a workflow with a CLR-derived name. Use a direct workflow call expression at that site. Add `[Durable("name")]` to pin the method.
+
+When you pass an extra assembly, the scan looks for pinned operations. It reports a load failure when it could hide a stored name.
 
 ## Replay a recorded workflow path
 
@@ -65,4 +67,4 @@ Keep a file for each main path, including a run with work pending if that path m
 
 Replay uses the same step comparison as the host. The saved expression text helps explain mismatches. A change to a call argument can keep the same key, so give the new path a new workflow type name when the argument changes what the workflow does.
 
-Use `JournalFixture` when the change also needs a test of journal serializers or read event adapters.
+Use `JournalFixture` from `Aaron.Akka.Durable.TestKit.Xunit` when the change also needs a test of journal serializers or read event adapters.

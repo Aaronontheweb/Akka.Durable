@@ -3,18 +3,13 @@
     <TargetFramework>$(NetLibVersion)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Aaron.Akka.Durable.TestKit</PackageId>
-    <Description>Akka.Hosting.TestKit-based test infrastructure for Akka.Durable entities: a hosted spec base class with an in-memory journal and local reminders, plus Given/When/Then helpers for pure decider tests.</Description>
+    <Description>Framework-independent decision tests and stored work compatibility checks for Akka.Durable.</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Akka.Durable.Tests" />
     <ProjectReference Include="../Akka.Durable/Akka.Durable.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Akka.Hosting.TestKit" />
-    <PackageReference Include="Microsoft.Data.Sqlite" />
-    <PackageReference Include="xunit.v3.assert" />
   </ItemGroup>
 </Project>

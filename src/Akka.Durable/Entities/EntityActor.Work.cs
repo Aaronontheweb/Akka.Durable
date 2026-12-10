@@ -154,6 +154,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     private void FinishWork(PendingWork pending, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
     {
+        if (!stage.IsSettled())
+            throw new ArgumentOutOfRangeException(nameof(stage), stage, "Work can finish only at a settled stage.");
         ContinueOutcome(pending, origin,
             new ContinueWork(_lifetime.Token, pending.Sequence, pending.Attempt, stage, answer, _timeProvider.Now), then);
     }
@@ -239,7 +241,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
 
         var now = _timeProvider.Now;
-        var after = RetryWakeAt(work, now + policy.WaitAfter(pending.Attempt));
+        var due = now + policy.WaitAfter(pending.Attempt);
+        var after = RetryWakeAt(work, due);
         if (!awaitingOutcome && now - work.Options.IssuedAt >= _options.FirstWorkAlertAfter &&
             (!_workAlerts.TryGetValue(pending.Sequence, out var previous) || now - previous >= _options.WorkAlertInterval))
         {
@@ -257,6 +260,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 if (!_wakeStored || after < _wakeDue)
                     await StoreWakeAsync(after);
                 _retryAt[pending.Sequence] = after;
+                if (after == due)
+                    ObserveWork(pending.Sequence, work, WorkStage.RetryScheduled, pending.Attempt, due);
             }
             catch (Exception error) when (!_lifetime.IsCancellationRequested)
             {
@@ -287,11 +292,14 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     private DateTimeOffset RetryWakeAt(IStoredWork work, DateTimeOffset due) =>
         Registration(work)?.Deadline?.Invoke(EffectOf(work)) is { } deadline && deadline < due ? deadline.ToUniversalTime().AddTicks(1) : due;
 
-    private void ObserveWork(long sequence, IStoredWork work, WorkStage stage, int attempt)
+    private void ObserveWork(long sequence, IStoredWork work, WorkStage stage, int attempt, DateTimeOffset? nextAttemptAt = null)
     {
         if (_observers.Length == 0) return;
         var observed = new WorkObserved(EntityType, _entityId, WorkIdText(sequence), work, stage, attempt,
-            _timeProvider.Now, work.Options.Headers ?? ImmutableDictionary<string, string>.Empty);
+            _timeProvider.Now, work.Options.Headers ?? ImmutableDictionary<string, string>.Empty)
+        {
+            NextAttemptAt = nextAttemptAt,
+        };
         foreach (var observer in _observers)
         {
             try

@@ -10,6 +10,14 @@ public sealed record Stashed;
 
 public sealed record ReplyEffect(object Response);
 
+public sealed record FailEffect(string Reason);
+
+/// <summary>A decision failed the command's waiting asker with an application reason.</summary>
+public sealed class EntityRequestFailedException(string reason) : Exception(reason)
+{
+    public string Reason => Message;
+}
+
 // Scheduling effects are backed by Akka.Reminders: the reminder is persisted by the
 // reminder subsystem and delivered back to this entity at least once. Registration
 // happens after the decision's events commit and is NOT atomic with the journal write.
@@ -28,7 +36,8 @@ public readonly union EntityEffect(
     CancelTimerEffect,
     UnstashAllEffect,
     WorkEffect,
-    StopEffect);
+    StopEffect,
+    FailEffect);
 
 /// <summary>
 /// A finished decision: events to persist, then effects to run in order after the commit.
@@ -82,6 +91,15 @@ public sealed record Handled<TCommand, TEvent>(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(reply);
         return Add(new ReplyEffect(reply));
+    }
+
+    /// <summary>Fails the sender's ask with the given reason. The request fixes the reply contract and is never sent.</summary>
+    public Handled<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
+        where TReply : notnull
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(reason);
+        return Add(new FailEffect(reason));
     }
 
     // Durable reminders via Akka.Reminders, scoped to this entity. Delivery is

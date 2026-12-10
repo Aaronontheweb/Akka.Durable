@@ -836,6 +836,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePer
                     origin.Tell(reply.Response, Self);
                     break;
 
+                case FailEffect failure:
+                    origin.Tell(new Status.Failure(new EntityRequestFailedException(failure.Reason)), Self);
+                    break;
+
                 case ScheduleEffect:
                 case ScheduleRecurringEffect:
                 case CancelTimerEffect:

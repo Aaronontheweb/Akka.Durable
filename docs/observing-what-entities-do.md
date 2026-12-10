@@ -58,7 +58,7 @@ public interface IDurableObserver
 
 The library's own records are not events. Work requests, attempts and settlements appear only through `WorkMoved`. A union event or command is shown as the case it holds.
 
-**`WorkMoved`.** One call when recorded work moves to a new stage. It includes the request, the ID from `WorkDelivery`, the attempt number and the issuing decision's headers. The stages are `Issued`, `AttemptStarted`, `Acknowledged`, `GaveUp`, `Skipped`, `Expired` and `StillFailing`.
+**`WorkMoved`.** One call when recorded work moves to a new stage. It includes the request, the ID from `WorkDelivery`, the attempt number and the issuing decision's headers. `RetryScheduled` reports a confirmed retry. Read `NextAttemptAt` for the time when the next attempt becomes eligible. Use `Stage.IsSettled()` to identify terminal stages, including `OutcomeUnknown`.
 
 **`TimerMoved`.** One call when a timer is `Set` (with its due time), `Cancelled` or `Fired`. It has the timer's key. For `Set` and `Cancelled` it also has the `Headers` of the decision that set or cancelled the timer. For `Fired` it has the headers that a propagator added with `InjectForTimer`, which the decision the timer starts carries, or none. It never has the headers of the command that set the timer. A timer is reported only for the entity's own keys. The library's own reminders, whose keys start with `durable-`, are never reported. Observing writes nothing: a timer is still only a row in the reminder store.
 
@@ -128,7 +128,7 @@ public sealed class MetricsObserver : IDurableObserver
     {
         if (work.Stage == WorkStage.Issued)
             _issued[work.Id] = work.At;
-        else if (work.Stage is WorkStage.Acknowledged or WorkStage.GaveUp or WorkStage.Skipped or WorkStage.Expired && _issued.TryRemove(work.Id, out var at))
+        else if (work.Stage.IsSettled() && _issued.TryRemove(work.Id, out var at))
             WorkSeconds.Record((work.At - at).TotalSeconds,
                 new KeyValuePair<string, object?>("entity", work.EntityType.Value));
     }

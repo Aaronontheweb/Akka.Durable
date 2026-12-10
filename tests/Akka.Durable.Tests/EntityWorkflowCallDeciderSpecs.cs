@@ -2,7 +2,6 @@ using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Fixtures.Campaigns;
 using Xunit;
-using Xunit.Sdk;
 
 namespace Akka.Durable.Tests;
 
@@ -42,7 +41,7 @@ public class EntityWorkflowCallDeciderSpecs
     {
         var outcome = Scenario().When(Command("start"));
 
-        Assert.ThrowsAny<XunitException>(() => outcome.Start(CampaignDelivery.Definition, new WorkflowId(id),
+        Assert.Throws<DurableTestException>(() => outcome.Start(CampaignDelivery.Definition, new WorkflowId(id),
             new Invoice(invoice, new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.Zero), TimeSpan.FromDays(7), TimeSpan.FromDays(14), reminders)));
     }
 
@@ -51,7 +50,7 @@ public class EntityWorkflowCallDeciderSpecs
     {
         var other = CampaignDelivery.BehindTransport;
 
-        Assert.ThrowsAny<XunitException>(() => Scenario().When(Command("start")).Start(other, Campaign1,
+        Assert.Throws<DurableTestException>(() => Scenario().When(Command("start")).Start(other, Campaign1,
             new Invoice("test-entity", Due, TimeSpan.FromDays(7), TimeSpan.FromDays(14), 3)));
     }
 
@@ -69,7 +68,7 @@ public class EntityWorkflowCallDeciderSpecs
         var outcome = Scenario().Given(new BillIssued()).When(Command("notify"));
         CampaignFact fact = otherFact ? new StopRequested("x", "y") : new Paid();
 
-        Assert.ThrowsAny<XunitException>(() => outcome.Signal(CampaignDelivery.Definition.Of(new WorkflowId(id)), fact));
+        Assert.Throws<DurableTestException>(() => outcome.Signal(CampaignDelivery.Definition.Of(new WorkflowId(id)), fact));
     }
 
     [Fact]
@@ -87,7 +86,7 @@ public class EntityWorkflowCallDeciderSpecs
     {
         var outcome = Scenario().Given(new BillIssued()).When(new StopCampaign("written off"));
 
-        Assert.ThrowsAny<XunitException>(() => outcome.Signal(CampaignDelivery.Definition.Of(new WorkflowId(id)), new StopRequested(reason, by)));
+        Assert.Throws<DurableTestException>(() => outcome.Signal(CampaignDelivery.Definition.Of(new WorkflowId(id)), new StopRequested(reason, by)));
     }
 
     [Fact]
@@ -95,8 +94,8 @@ public class EntityWorkflowCallDeciderSpecs
     {
         var started = Scenario().When(Command("start"));
 
-        Assert.ThrowsAny<XunitException>(() => started.Signal(CampaignDelivery.Definition.Of(Campaign1), new Paid()));
-        Assert.ThrowsAny<XunitException>(() => started.Signal(CampaignDelivery.Definition.Of(Campaign1), new StopRequested("x", "billing")));
+        Assert.Throws<DurableTestException>(() => started.Signal(CampaignDelivery.Definition.Of(Campaign1), new Paid()));
+        Assert.Throws<DurableTestException>(() => started.Signal(CampaignDelivery.Definition.Of(Campaign1), new StopRequested("x", "billing")));
     }
 
     [Fact]

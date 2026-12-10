@@ -91,7 +91,7 @@ The journal stores effect records, just as it stores events. Give each effect re
 
 The host and `DeciderScenario.For` scan compiled calls to `Work.Issue`. They find concrete effect types in direct calls, including calls from named F# functions. The scan cannot always follow a function chosen at run time or identify the type behind `Work.Issue<obj>`. In either case, `When` and `WhenAnswered` check the actual effect type. The hosted entity fails the command or outcome before it writes the effect.
 
-Install `Aaron.Akka.Durable.TestKit` in an xUnit v3 test project. A test can find the issued effect by type and pass a result to its answer mapper.
+Install `Aaron.Akka.Durable.TestKit` in your test project. It works with any test framework. A test can find the issued effect by type and pass a result to its answer mapper.
 
 ```fsharp
 open Akka.Durable.TestKit

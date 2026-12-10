@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using Xunit;
 
 namespace Akka.Durable.TestKit;
 
@@ -27,13 +26,13 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
     {
         ArgumentNullException.ThrowIfNull(work);
         if (work.Inspect() is not StoredEffect issued)
-            throw new Xunit.Sdk.XunitException("Only registered effects deliver outcomes.");
+            throw new DurableTestException("Only registered effects deliver outcomes.");
         var effect = _definition.EffectFor(issued.Effect.GetType());
         var (state, context) = Recover();
         var delivery = new WorkDelivery("test/1", 1);
         var outcome = isAnswer
             ? MapAnswer(effect, issued.Effect, answer, suppliedType)
-            : (effect.GaveUp ?? throw new Xunit.Sdk.XunitException(
+            : (effect.GaveUp ?? throw new DurableTestException(
                 $"Effect {effect.EffectType} has no give-up mapping. Add gaveUp: to the Effect registration."))
                 (issued.Effect, new WorkGaveUp(reason, context.UtcNow, delivery));
         var decision = _definition.DecideOutcome(state, outcome, context with { Work = delivery });
@@ -42,7 +41,7 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
 
     private static object MapAnswer(EffectRegistration<TState> effect, object payload, object? answer, Type? suppliedType)
     {
-        var map = effect.Answer ?? throw new Xunit.Sdk.XunitException(
+        var map = effect.Answer ?? throw new DurableTestException(
             $"Effect {effect.EffectType} has no answer mapping. Add answer: to the Effect registration.");
         if (effect.ResultType is { } expected)
         {
@@ -68,20 +67,24 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
     /// <summary>Asserts that the decision issues no durable work.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenNoWork()
     {
-        Assert.Empty(Work.Select(item => item.Inspect()));
+        TestAssertions.Sequence([], Work.Select(item => item.Inspect()));
         return this;
     }
 
     /// <summary>Returns the only work item issued for the given effect type.</summary>
-    public WorkItem SingleEffect<TEffect>() where TEffect : notnull =>
-        Assert.Single(Work, item => item.Request is EffectRequest issued && issued.Effect.GetType() == typeof(TEffect));
+    public WorkItem SingleEffect<TEffect>() where TEffect : notnull
+    {
+        var matching = Work.Where(item => item.Request is EffectRequest issued && issued.Effect.GetType() == typeof(TEffect)).ToArray();
+        return matching.Length == 1 ? matching[0] : throw new DurableTestException(
+            $"Expected one effect of type {typeof(TEffect)}. Found {matching.Length}. Work: {TestAssertions.Display(Work.Select(item => item.Inspect()))}.");
+    }
 
     public bool RetryRequested => Handled.RetryRequested;
 
     /// <summary>Asserts that the decision issues this effect record.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> Issue<TEffect>(TEffect effect) where TEffect : notnull
     {
-        Assert.Contains<object>(effect, Work.Select(item => item.Inspect()).OfType<StoredEffect>().Select(actual => actual.Effect));
+        TestAssertions.Contains<object>(effect, Work.Select(item => item.Inspect()).OfType<StoredEffect>().Select(actual => actual.Effect));
         return this;
     }
 
@@ -90,7 +93,7 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
         EntityTarget<TTarget> target, IReplies<TTarget, TReply> command) where TReply : notnull
     {
         var expected = (StoredAsk)target.Ask(command).Inspect();
-        Assert.Contains((expected.EntityType, expected.EntityId, expected.Command),
+        TestAssertions.Contains((expected.EntityType, expected.EntityId, expected.Command),
             Work.Select(item => item.Inspect()).OfType<StoredAsk>().Select(actual => (actual.EntityType, actual.EntityId, actual.Command)));
         return this;
     }
@@ -99,7 +102,7 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
     public DeciderOutcome<TState, TCommand, TEvent> Signal<TSignal>(WorkflowTarget<TSignal> target, TSignal signal)
     {
         var expected = (StoredSignal)target.Signal(signal).Inspect();
-        Assert.Contains((expected.WorkflowType, expected.WorkflowId, expected.Signal),
+        TestAssertions.Contains((expected.WorkflowType, expected.WorkflowId, expected.Signal),
             Work.Select(item => item.Inspect()).OfType<StoredSignal>().Select(actual => (actual.WorkflowType, actual.WorkflowId, actual.Signal)));
         return this;
     }
@@ -112,7 +115,7 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
 
     private DeciderOutcome<TState, TCommand, TEvent> AssertStart(StoredStart expected)
     {
-        Assert.Contains((expected.WorkflowType, expected.WorkflowId, expected.Input),
+        TestAssertions.Contains((expected.WorkflowType, expected.WorkflowId, expected.Input),
             Work.Select(item => item.Inspect()).OfType<StoredStart>().Select(actual => (actual.WorkflowType, actual.WorkflowId, actual.Input)));
         return this;
     }

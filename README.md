@@ -149,7 +149,8 @@ Upgrading an application from 0.1.0-alpha.11? See [Migrate to 0.2](docs/migratin
 |---|---|
 | `Aaron.Akka.Durable` | Durable entities, workflows, Akka.Hosting integration, and flows and sources in the `Akka.Durable.Streams` namespace. |
 | `Aaron.Akka.Durable.FSharp` | F# entity and workflow helpers and workflow payload serialization. |
-| `Aaron.Akka.Durable.TestKit` | Test helpers built on Akka.Hosting.TestKit, in the `Akka.Durable.TestKit` namespace |
+| `Aaron.Akka.Durable.TestKit` | Decision tests and stored work checks for any test framework |
+| `Aaron.Akka.Durable.TestKit.Xunit` | Hosted xUnit v3 tests and SQLite journal fixtures |
 
 ## Guide
 

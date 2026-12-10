@@ -13,6 +13,7 @@
   <Project Path="src/Akka.Durable/Akka.Durable.csproj" />
   <Project Path="src/Akka.Durable.FSharp/Akka.Durable.FSharp.fsproj" />
   <Project Path="src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />
+  <Project Path="src/Akka.Durable.TestKit.Xunit/Akka.Durable.TestKit.Xunit.csproj" />
   <Project Path="tests/Akka.Durable.AotSmoke/Akka.Durable.AotSmoke.csproj" />
   <Project Path="tests/Akka.Durable.CompileTests/Akka.Durable.CompileTests.csproj" />
   <Project Path="tests/Akka.Durable.CrashHost/Akka.Durable.CrashHost.csproj" />
