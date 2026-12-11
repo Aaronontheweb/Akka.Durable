@@ -76,11 +76,12 @@ public sealed record ExplodeLater : ICounterProtocol, IReplies<CounterCommand, A
 public sealed record NoHandler([property: AkkaField(0)] string Note = "") : ICounterProtocol;
 
 /// <summary>The give-up of <see cref="Compute"/>: the service increment got no answer.</summary>
-[AkkaSerializable(Manifest = "counter-compute-gave-up-v1")]
+[AkkaSerializable(Manifest = "counter-compute-gave-up-v2")]
 public sealed record ComputeGaveUp(
     [property: AkkaField(0)] IncrementViaService Request,
     [property: AkkaField(1)] string Reason,
-    [property: AkkaField(2)] int Attempts) : ICounterProtocol;
+    [property: AkkaField(2)] int Attempts,
+    [property: AkkaField(3)] string? Error = null) : ICounterProtocol;
 
 /// <summary>The give-up of an effect other than <see cref="Compute"/>. <see cref="What"/> names it and its reason.</summary>
 [AkkaSerializable(Manifest = "counter-effect-gave-up-v1")]
@@ -180,7 +181,7 @@ public static class Counter
                     builder = builder
                         .Effect((IComputeService service, Compute e) => service.Compute(e.Request, Durable.Delivery, Durable.Token),
                             answer: (e, result) => new Computed(e.Request, result),
-                            gaveUp: (e, failure) => new ComputeGaveUp(e.Request, failure.Reason.ToString(), failure.Delivery.Attempt), retry: Retry.Once);
+                            gaveUp: (e, failure) => new ComputeGaveUp(e.Request, failure.Reason.ToString(), failure.Delivery.Attempt, failure.Error), retry: Retry.Once);
                 builder = builder
                     .Effect((ScopedRecorder recorder, IncrementAndRecord e) => recorder.RecordAsync($"run:{e.By}", Durable.Token),
                         answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)

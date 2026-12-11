@@ -4,8 +4,10 @@ using Akka.Actor;
 using Akka.Serialization;
 using Akka.Serialization.V2;
 using Akka.Durable;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using StepRun = Akka.Durable.StepWorkflowRunRef<SmokeStep, SmokeStepSignal, SmokeStepOutcome>;
 
 var command = new Calculate(3);
 
@@ -15,6 +17,9 @@ var context = new DecisionContext<int, Command, Event>(
 Decision<Command, Event> reply = context.Persist(new Added(3)).Reply(command, new Answer(3));
 if (reply is not Handled<Command, Event> { Events.Length: 1, Effects: [ReplyEffect { Response: Reply { Value: Answer { Value: 3 } } }] })
     throw new InvalidOperationException("Typed reply construction failed.");
+
+if (context.Fail("request rejected") is not Handled<Command, Event> { Effects: [FailEffect { Reason: "request rejected" }] })
+    throw new InvalidOperationException("Ask failure construction failed.");
 
 var definition = new EntityDefinition<int, Command, Event, Outcome>(new EntityTypeName("aot"), _ => 0,
     (_, cmd, ctx) => cmd switch
@@ -95,12 +100,15 @@ if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWork
     || stoppedOutcome != -1)
     throw new InvalidOperationException("The handle did not replay the stopped call.");
 
-StepWorkflow<SmokeStep, SmokeStepSignal, NoMessage, SmokeStepOutcome> steps =
+StepWorkflow<SmokeStep, SmokeStepSignal, SmokeStepFailure, SmokeStepOutcome> steps =
     new(new WorkflowName("aot-step"),
         steps: flow => flow.Step<SmokeInitial>(on: on => on.Signal<SmokeAdvance>((step, _, ctx) => ctx.Go(new SmokeWait(step.Value))))
-            .Step<SmokeWait>(wait: _ => TimeSpan.FromMilliseconds(10), on: on => on
+            .Step<SmokeWait>(wait: _ => TimeSpan.FromMinutes(1), enter: _ => Work.Issue(new SmokeFail()), on: on => on
                 .Ignore<SmokeAdvance>()
-                .Wake((step, ctx) => ctx.Finish(new SmokeFinished(step.Value)))));
+                .Answer<SmokeStepFailure>((step, failure, ctx) => ctx.Finish(new SmokeFinished(step.Value, failure.Error)))
+                .Wake((step, ctx) => ctx.Finish(new SmokeFinished(step.Value)))),
+        effects: e => e.Effect((Calculator service, SmokeFail _) => service.FailAsync(),
+            gaveUp: (_, failure) => new SmokeStepFailure(failure.Error), retry: Retry.Once));
 
 steps.Validate(provider, EffectNames.ExplicitManifest);
 var engine = steps.Engine;
@@ -127,7 +135,52 @@ if (definition.ConvertSignalOutcome(accepted.Value!, accepted.Argument) is not O
     definition.ConvertSignalOutcome(closed.Value!, closed.Argument) is not Outcome { Value: CalculationFailed })
     throw new InvalidOperationException("The signal acknowledgement did not select the correct entity outcome.");
 
-Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, recovery health, step workflow decisions, and signal acknowledgement outcomes.");
+using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+var ct = limit.Token;
+var failedEffect = new SmokeFail();
+var registered = steps.Effects[typeof(SmokeFail)];
+var stepDelivery = new WorkDelivery("step-smoke", 1);
+var stepEffectContext = new EffectContext(null!, stepDelivery, ct, null);
+object gaveUp;
+try
+{
+    await Durable.Invoke(stepEffectContext, () => registered.Invoke(failedEffect, provider, stepEffectContext));
+    throw new InvalidOperationException("The smoke service should fail.");
+}
+catch (InvalidOperationException error) when (error.Message == "smoke effect failed")
+{
+    gaveUp = registered.GaveUp!(failedEffect,
+        new WorkGaveUp(WorkGiveUpReason.RetriesExhausted, DateTimeOffset.UnixEpoch, stepDelivery) { Error = error.Message });
+}
+var failedStep = engine.Answer(waiting.Step!, gaveUp, new StepContext(DateTimeOffset.UnixEpoch));
+if (failedStep is not { Kind: StepDecisionKind.Finish, Value: SmokeFinished { Error: "smoke effect failed" } failedOutcome })
+    throw new InvalidOperationException("The step handler did not receive the give-up error.");
+
+// Drive the same watch stream and mapper as a run ref with snapshots from a local source.
+var snapshots = StepRun.WatchSnapshots(workflowId, sink =>
+{
+    sink.Offer(new EntityStateReply(new StepRunView(null, null, null), 0));
+    sink.Offer(new EntityStateReply(new StepRunView(firstStep, null, null), 1));
+    sink.Offer(new EntityStateReply(new StepRunView(waiting.Step, null, DateTimeOffset.UnixEpoch + wait), 2));
+    sink.Offer(new EntityStateReply(new StepRunView(waiting.Step, new RunFinished(failedOutcome, DateTimeOffset.UnixEpoch), null), 3));
+    return () => sink.Stopped();
+}, reply => StepRun.Read(reply, step => step switch
+{
+    SmokeInitial initial => initial,
+    SmokeWait pause => pause,
+    _ => throw new InvalidOperationException("Unexpected smoke step."),
+}, value => (SmokeStepOutcome)steps.PackOutcome(value)), ct);
+await using var watch = snapshots.GetAsyncEnumerator(ct);
+if (!await watch.MoveNextAsync() || watch.Current.State.State != WorkflowRunState.NotStarted)
+    throw new InvalidOperationException("The watch did not see the unstarted run.");
+if (!await watch.MoveNextAsync() || watch.Current.State.Step.Value is not SmokeInitial { Value: 6 } ||
+    !await watch.MoveNextAsync() || watch.Current.State is not { Step.Value: SmokeWait { Value: 6 }, NextWake: not null } ||
+    !await watch.MoveNextAsync() || watch.Current.State is not
+        { State: WorkflowRunState.Finished, Outcome.Value: SmokeFinished { Value: 6, Error: "smoke effect failed" } } ||
+    await watch.MoveNextAsync())
+    throw new InvalidOperationException("The watch did not see the start, move and finished outcome with the give-up error.");
+
+Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, recovery health, step workflow decisions, signal acknowledgements, and a live step watch with a give-up error.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>;
 public readonly union Command(Calculate);
@@ -147,6 +200,8 @@ public sealed class Calculator
     [Durable("smoke.calculate")]
     public Task<int> CalculateAsync(int value, SmokeMode mode, CancellationToken ct) =>
         Task.FromResult(mode == SmokeMode.Calculate ? value : -1);
+
+    public Task FailAsync() => Task.FromException(new InvalidOperationException("smoke effect failed"));
 }
 
 public sealed record SmokeCancel;
@@ -207,8 +262,15 @@ public sealed record SmokeWait([property: AkkaField(0)] int Value) : ISmokeStepP
 [AkkaSerializable(Manifest = "smoke-step-advance-v1", AllowEmpty = true)]
 public sealed record SmokeAdvance : ISmokeStepProtocol;
 
-[AkkaSerializable(Manifest = "smoke-step-finished-v1")]
-public sealed record SmokeFinished([property: AkkaField(0)] int Value) : ISmokeStepProtocol;
+[AkkaSerializable(Manifest = "smoke-step-finished-with-error-v1")]
+public sealed record SmokeFinished(
+    [property: AkkaField(0)] int Value, [property: AkkaField(1)] string? Error = null) : ISmokeStepProtocol;
+
+[AkkaSerializable(Manifest = "smoke-fail-effect-v1", AllowEmpty = true)]
+public sealed record SmokeFail : ISmokeStepProtocol;
+
+[AkkaSerializable(Manifest = "smoke-step-failure-v1")]
+public sealed record SmokeStepFailure([property: AkkaField(0)] string? Error) : ISmokeStepProtocol;
 
 [AkkaSerializer<ISmokeStepProtocol>("aot-step-smoke", 22742)]
 public sealed partial class SmokeStepSerializer : AkkaSerializer

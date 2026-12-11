@@ -185,6 +185,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         {
             try
             {
+                if (_definition.StepWorkflow is not null) RestoreStepWake();
                 ContinuePendingWork();
             }
             catch (Exception error)
@@ -555,11 +556,15 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         {
             RunWhileStashing(async () =>
             {
+                DateTimeOffset? stepWakeDue = null;
                 try
                 {
                     foreach (var effect in effects)
-                        if (IsSchedule(effect))
-                            await ChangeTimerAsync(effect, trigger.Headers);
+                    {
+                        if (!IsSchedule(effect)) continue;
+                        var due = await ChangeTimerAsync(effect, trigger.Headers);
+                        if (effect is ScheduleEffect { Message: StepWake }) stepWakeDue = due;
+                    }
                     if (storeWake)
                     {
                         var others = NextWake();
@@ -572,7 +577,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
                     return;
                 }
 
-                Write(events, effects, issued, records, origin, reminder, then, trigger, JournalFailed);
+                Write(events, effects, issued, records, origin, reminder, then, trigger, JournalFailed, stepWakeDue);
             });
             return;
         }
@@ -624,7 +629,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     private void Write(
         ImmutableArray<TEvent> events, ImmutableArray<EntityEffect> effects, List<IssuedWork> issued,
         ImmutableArray<object> records, IActorRef origin, ReminderEnvelope? reminder, Action? then,
-        Trigger trigger, Action<Exception, bool> failed)
+        Trigger trigger, Action<Exception, bool> failed, DateTimeOffset? stepWakeDue = null)
     {
         var batch = ImmutableArray.CreateBuilder<object>(events.Length + (records.IsDefault ? 0 : records.Length) + issued.Count);
         foreach (var @event in events) batch.Add(@event!);
@@ -636,6 +641,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
         // True once one of the decision's events is journaled and applied. Only then do the subscribers get a snapshot.
         var applied = false;
+        var previousEntry = State is StepRunState stepRun ? stepRun.Entry : (Guid?)null;
 
         if (batch.Count == 0)
             RunWhileStashing(Complete);
@@ -679,8 +685,19 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             if (batch.Count > 0) MaybeSnapshot();
             var failure = await DispatchAsync(effects, origin, issued, trigger.Headers);
 
+            var wakeChanged = false;
+            if (State is StepRunState run)
+            {
+                var previousWake = _stepWakeDue;
+                if (run.Finished is not null || run.Entry != previousEntry)
+                    _stepWakeDue = stepWakeDue;
+                else if (failure is null && reminder?.Message is StepWake)
+                    _stepWakeDue = null;
+                wakeChanged = previousWake != _stepWakeDue;
+            }
+
             // A subscriber sees the state a read could return once this decision completes.
-            if (applied) Publish();
+            if (applied || wakeChanged) Publish();
 
             if (failure is not null)
             {
@@ -947,7 +964,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         return null;
     }
 
-    private async Task ChangeTimerAsync(EntityEffect effect, ImmutableDictionary<string, string>? headers)
+    private async Task<DateTimeOffset?> ChangeTimerAsync(EntityEffect effect, ImmutableDictionary<string, string>? headers)
     {
         switch (effect)
         {
@@ -960,7 +977,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
                     schedule.Message,
                     ct: _lifetime.Token));
                 ObserveTimer(schedule.Key, TimerStage.Set, due, now, headers);
-                break;
+                return due;
 
             case ScheduleRecurringEffect recurring:
                 var started = _timeProvider.Now;
@@ -986,6 +1003,8 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
                 break;
         }
+
+        return null;
     }
 
     private void StartHandler(
@@ -1264,12 +1283,12 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     #region State subscriptions
 
+    private object StateForRead() => State is StepRunState run ? new StepRunView(run.Step, run.Finished, _stepWakeDue) : State!;
+
     /// <summary>
     /// Adds a watcher to the subscribers, watches it, and sends it the current state. A second subscribe from the
     /// same watcher only sends the state again.
     /// </summary>
-    private object StateForRead() => State is StepRunState run ? run.View : State!;
-
     private void Subscribe(IActorRef subscriber)
     {
         if (subscriber.IsNobody() || subscriber.Equals(Context.System.DeadLetters)) return;

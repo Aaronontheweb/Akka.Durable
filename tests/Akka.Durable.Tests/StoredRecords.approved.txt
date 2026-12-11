@@ -1,0 +1,47 @@
+# Manifest | CLR type | numbered serializer fields
+durable-entity-work-snapshot-v3 | Akka.Durable.EntitySnapshot | 0 State: System.Object, 1 Pending: System.Collections.Immutable.ImmutableArray<Akka.Durable.PendingWork>
+durable-pending-work-v3 | Akka.Durable.PendingWork | 0 Sequence: System.Int64, 1 Request: System.Object, 2 Attempt: System.Int32, 3 StartedAt: System.DateTimeOffset
+durable-run-attempt-failed-v1 | Akka.Durable.RunAttemptFailed | 0 Step: System.Int32, 1 Number: System.Int32, 2 At: System.DateTimeOffset, 3 Error: System.String
+durable-run-attempt-v1 | Akka.Durable.RunAttempt | 0 Step: System.Int32, 1 Key: Akka.Durable.WorkflowStepKey, 2 Number: System.Int32, 3 At: System.DateTimeOffset
+durable-run-child-ack-v1 | Akka.Durable.RunChildAck |
+durable-run-child-finished-v1 | Akka.Durable.RunChildFinished | 0 Type: System.String, 1 Id: System.String, 2 StartStep: System.Int32, 3 Outcome: System.Object
+durable-run-finished-v1 | Akka.Durable.RunFinished | 0 Outcome: System.Object, 1 At: System.DateTimeOffset
+durable-run-parent-v1 | Akka.Durable.RunParent | 0 Type: System.String, 1 Id: System.String, 2 Step: System.Int32
+durable-run-signal-held-v1 | Akka.Durable.RunSignalHeld | 0 Id: System.String, 1 Signal: System.Object
+durable-run-started-v1 | Akka.Durable.RunStarted | 0 Input: System.Object, 1 Headers: System.Collections.Immutable.ImmutableDictionary<System.String, System.String>?, 2 Parent: Akka.Durable.RunParent?
+durable-run-step-change-v1 | Akka.Durable.RunStepChange | 0 Step: System.Int32, 1 Kind: System.String, 2 Key: Akka.Durable.WorkflowStepKey
+durable-run-wake-v1 | Akka.Durable.RunWake | 0 Step: System.Int32, 1 At: System.DateTimeOffset, 2 IsCallDeadline: System.Boolean, 3 CallStep: System.Int32?
+durable-step-finished-v1 | Akka.Durable.StepFinished | 0 Outcome: System.Object, 1 At: System.DateTimeOffset, 2 SignalId: System.String?
+durable-step-moved-v1 | Akka.Durable.StepMoved | 0 Step: System.Object, 1 Entry: System.Guid, 2 SignalId: System.String?
+durable-step-wake-v1 | Akka.Durable.StepWake | 0 Entry: System.Guid
+durable-stored-ask-v3 | Akka.Durable.StoredAsk | 0 EntityType: System.String, 1 EntityId: System.String, 2 Command: System.Object, 3 Options: Akka.Durable.StoredWorkOptions, 4 FirstWait: System.TimeSpan, 5 MaxWait: System.TimeSpan
+durable-stored-effect-v3 | Akka.Durable.StoredEffect | 0 Effect: System.Object, 1 Options: Akka.Durable.StoredWorkOptions
+durable-stored-signal-v4 | Akka.Durable.StoredSignal | 0 WorkflowType: System.String, 1 WorkflowId: System.String, 2 Signal: System.Object, 3 Options: Akka.Durable.StoredWorkOptions, 4 WhenNotStarted: Akka.Durable.SignalWhenNotStarted, 5 Delivered: System.Object?, 6 NotDelivered: System.Object?
+durable-stored-start-v3 | Akka.Durable.StoredStart | 0 WorkflowType: System.String, 1 WorkflowId: System.String, 2 Input: System.Object, 3 Options: Akka.Durable.StoredWorkOptions
+durable-work-argument-v2 | Akka.Durable.StoredArgument | 0 Kind: System.Int32, 1 EncodedValue: System.Object?
+durable-work-attempt-v1 | Akka.Durable.WorkAttemptStarted | 0 Id: System.Int64, 1 Attempt: System.Int32, 2 At: System.DateTimeOffset
+durable-work-method-v2 | Akka.Durable.StoredMethod | 0 Name: System.String, 1 DeclaringType: System.String?, 2 Assembly: System.String?, 3 Signature: System.String
+durable-work-options-v3 | Akka.Durable.StoredWorkOptions | 0 IssuedAt: System.DateTimeOffset, 1 Description: System.String?, 2 Headers: System.Collections.Immutable.ImmutableDictionary<System.String, System.String>?
+durable-work-scalar-bool-v1 | Akka.Durable.WorkScalar<System.Boolean> | 0 Value: System.Boolean
+durable-work-scalar-byte-v1 | Akka.Durable.WorkScalar<System.Byte> | 0 Value: System.Byte
+durable-work-scalar-char-v1 | Akka.Durable.WorkScalar<System.Char> | 0 Value: System.Char
+durable-work-scalar-datetime-v1 | Akka.Durable.WorkScalar<System.DateTime> | 0 Value: System.DateTime
+durable-work-scalar-datetimeoffset-v1 | Akka.Durable.WorkScalar<System.DateTimeOffset> | 0 Value: System.DateTimeOffset
+durable-work-scalar-decimal-v1 | Akka.Durable.WorkScalar<System.Decimal> | 0 Value: System.Decimal
+durable-work-scalar-double-v1 | Akka.Durable.WorkScalar<System.Double> | 0 Value: System.Double
+durable-work-scalar-enum-v1 | Akka.Durable.WorkEnum | 0 TypeName: System.String, 1 AssemblyName: System.String, 2 Bits: System.UInt64
+durable-work-scalar-float-v1 | Akka.Durable.WorkScalar<System.Single> | 0 Value: System.Single
+durable-work-scalar-guid-v1 | Akka.Durable.WorkScalar<System.Guid> | 0 Value: System.Guid
+durable-work-scalar-int-v1 | Akka.Durable.WorkScalar<System.Int32> | 0 Value: System.Int32
+durable-work-scalar-long-v1 | Akka.Durable.WorkScalar<System.Int64> | 0 Value: System.Int64
+durable-work-scalar-sbyte-v1 | Akka.Durable.WorkScalar<System.SByte> | 0 Value: System.SByte
+durable-work-scalar-short-v1 | Akka.Durable.WorkScalar<System.Int16> | 0 Value: System.Int16
+durable-work-scalar-string-v1 | Akka.Durable.WorkScalar<System.String> | 0 Value: System.String?
+durable-work-scalar-timespan-v1 | Akka.Durable.WorkScalar<System.TimeSpan> | 0 Value: System.TimeSpan
+durable-work-scalar-uint-v1 | Akka.Durable.WorkScalar<System.UInt32> | 0 Value: System.UInt32
+durable-work-scalar-ulong-v1 | Akka.Durable.WorkScalar<System.UInt64> | 0 Value: System.UInt64
+durable-work-scalar-ushort-v1 | Akka.Durable.WorkScalar<System.UInt16> | 0 Value: System.UInt16
+durable-work-settled-v1 | Akka.Durable.WorkSettled | 0 Id: System.Int64, 1 Stage: System.Int32
+durable-work-wake-v1 | Akka.Durable.WorkWake | 0 At: System.DateTimeOffset?
+durable-workflow-step-key-v1 | Akka.Durable.WorkflowStepKey | 0 Kind: System.String, 1 Target: System.String?, 2 Operation: System.String?, 3 Expression: System.String?
+durable-workflow-step-v1 | Akka.Durable.StoredWorkflowStep | 0 Step: System.Int32, 1 Key: Akka.Durable.WorkflowStepKey, 2 AnswerKind: Akka.Durable.WorkflowAnswerKind, 3 EncodedAnswer: System.Object?, 4 SignalId: System.String?, 5 At: System.DateTimeOffset, 6 Children: System.Collections.Immutable.ImmutableArray<System.String>, 7 Attempts: System.Int32?

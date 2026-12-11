@@ -2,11 +2,17 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
+## Move from alpha.9 to alpha.10
+
+Replace `ctx.Fail(request, reason)` with `ctx.Fail(reason)`. Replace the step run's `GetStatus` with `GetStatusAsync`.
+
 ## Move entities from alpha.8 to alpha.9
 
 Remove `ToCommand` from askable cases. Keep `IReplies<TCommand, TReply>` on each case. Give an F# askable case its own payload record if two cases share the same payload type.
 
 Move effect registrations into the definition constructor's `effects:` argument. In F#, return the result from `ctx` directly from `Decide` and `OnOutcome`.
+
+The effect registration argument `while:` becomes `guard:`.
 
 ## Move entity work from alpha.7
 
@@ -109,5 +115,7 @@ steps: s => s.Step<Charging>(on: o => o
     .Signal<ChargePaid>((_, _, ctx) => ctx.Finish(new CardPaid()))
     .Signal<CancelRequested>((step, _, ctx) => ctx.Finish(new CardPaymentStopped(step.Payment))))
 ```
+
+Replace durable await's `failure.Error` with `WorkGaveUp.Error` in a step effect's `gaveUp:` mapper. If the actor restarts before the give-up commits and the last allowed attempt is still pending, the mapper gets `OutcomeUnknown` and a null error.
 
 Pass the first step record to `Start`. Use `enter:` and the same `effects:` registrations as entities for I/O. See [Step workflows](step-workflows.md).

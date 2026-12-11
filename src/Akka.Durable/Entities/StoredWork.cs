@@ -122,7 +122,7 @@ internal sealed record PendingWork(
 }
 
 [AkkaSerializable(Manifest = "durable-work-wake-v1", AllowEmpty = true)]
-internal sealed record WorkWake([property: AkkaField(0)] DateTimeOffset? At = null) : IDurableEntityProtocol
+internal sealed record WorkWake([property: AkkaField(0)] DateTimeOffset? At = null) : IDurableReminderPayload
 {
     public const string Key = "durable-work-wake";
 }

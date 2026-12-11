@@ -232,8 +232,6 @@ internal sealed record StepRunState(object? Step, Guid Entry, RunFinished? Finis
         _ => throw new InvalidOperationException($"Unknown step workflow event {entry.GetType()}."),
     };
 
-    internal StepRunView View => new(Step, Finished);
-
     private ImmutableHashSet<string> Add(string? signalId) => signalId is null ? Seen : Seen.Add(signalId);
 }
 
@@ -252,15 +250,16 @@ public sealed record StepFinished(
     [property: AkkaField(2)] string? SignalId) : IStepEvent;
 
 [AkkaSerializable(Manifest = "durable-step-wake-v1")]
-internal sealed record StepWake([property: AkkaField(0)] Guid Entry) : IDurableEntityProtocol
+internal sealed record StepWake([property: AkkaField(0)] Guid Entry) : IDurableReminderPayload
 {
     internal static string Key(Guid entry) => $"durable-step-wake-{entry:N}";
 }
 
-[AkkaSerializable(Manifest = "durable-step-run-view-v1", AllowEmpty = true)]
+[AkkaSerializable(Manifest = "durable-step-run-view-v2", AllowEmpty = true)]
 internal sealed record StepRunView(
     [property: AkkaField(0)] object? Step,
-    [property: AkkaField(1)] RunFinished? Finished) : IDurableEntityProtocol;
+    [property: AkkaField(1)] RunFinished? Finished,
+    [property: AkkaField(2)] DateTimeOffset? NextWake) : IDurableEntityProtocol;
 
 [AkkaSerializable(Manifest = "durable-step-command-v1", AllowEmpty = true)]
 internal sealed record StepCommand : IDurableEntityProtocol;

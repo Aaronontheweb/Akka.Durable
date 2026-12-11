@@ -121,6 +121,7 @@ public static class Shipment
         ShipmentContext ctx) =>
         (state, command) switch
         {
+            (_, BookShipment request) when string.IsNullOrWhiteSpace(request.Destination) => ctx.Fail("Destination is required."),
             ({ BookingInFlight: true }, BookShipment request) => ctx.Reply(request, new BookingReply(Error: "Booking is in progress")),
             ({ Tracking: { } tracking }, BookShipment request) => ctx.Reply(request, new BookingReply(tracking)),
             (_, BookShipment request) => ctx.Persist(new BookingStarted()).Then(Work.Issue(new BookCourier(request))),

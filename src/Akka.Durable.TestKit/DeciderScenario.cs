@@ -148,14 +148,14 @@ public sealed partial class DeciderOutcome<TState, [DynamicallyAccessedMembers(R
         return this;
     }
 
-    /// <summary>Asserts that the decision fails the waiting asker with this reason.</summary>
+    /// <summary>Asserts that the decision issues Fail with this reason.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenFailed(string reason)
     {
         TestAssertions.Contains(reason, FailureReasons());
         return this;
     }
 
-    /// <summary>Asserts that the decision fails the waiting asker with a reason that matches the predicate.</summary>
+    /// <summary>Asserts that the decision issues Fail with a reason that matches the predicate.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> ThenFailed(Func<string, bool> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);

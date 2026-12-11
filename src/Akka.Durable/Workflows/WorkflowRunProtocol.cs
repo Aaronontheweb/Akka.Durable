@@ -160,4 +160,4 @@ internal sealed record RunWake(
     [property: AkkaField(0)] int Step,
     [property: AkkaField(1)] DateTimeOffset At,
     [property: AkkaField(2)] bool IsCallDeadline = false,
-    [property: AkkaField(3)] int? CallStep = null) : IDurableEntityProtocol;
+    [property: AkkaField(3)] int? CallStep = null) : IDurableReminderPayload;

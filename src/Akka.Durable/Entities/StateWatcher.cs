@@ -129,25 +129,39 @@ internal static class StateSubscription
     }
 
     /// <summary>
-    /// The current snapshot, then each later one. A slow reader gets the newest one it has not read. The stream ends
+    /// The current snapshot, then each later one. By default a slow reader gets the newest one it has not read. The stream ends
     /// after a snapshot that satisfies <paramref name="last"/>. If <paramref name="read"/> throws, the stream fails.
     /// </summary>
-    public static async IAsyncEnumerable<StateSnapshot<T>> WatchAsync<T>(
+    public static IAsyncEnumerable<StateSnapshot<T>> WatchAsync<T>(
         ActorSystem system, IActorRef region, EntityId id, Func<EntityStateReply, StateSnapshot<T>> read,
-        Func<T, bool>? last, [EnumeratorCancellation] CancellationToken cancellationToken, bool observeSameSequence = false)
+        Func<T, bool>? last, CancellationToken cancellationToken, bool observeSameSequence = false) =>
+        WatchAsync(id, sink => Subscribe(system, region, id, sink, observeSameSequence), read, last, cancellationToken);
+
+    internal static Action Subscribe(ActorSystem system, IActorRef region, EntityId id, IStateSink sink, bool observeSameSequence)
+    {
+        var watcher = StateWatcher.Start(system, region, id, sink, observeSameSequence);
+        return () => system.Stop(watcher);
+    }
+
+    internal static async IAsyncEnumerable<StateSnapshot<T>> WatchAsync<T>(
+        EntityId id, Func<IStateSink, Action> subscribe, Func<EntityStateReply, StateSnapshot<T>> read,
+        Func<T, bool>? last, [EnumeratorCancellation] CancellationToken cancellationToken, bool bufferAll = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var sink = new StreamSink<T>(id, read, last);
-        var watcher = StateWatcher.Start(system, region, id, sink, observeSameSequence);
+        var sink = new StreamSink<T>(id, read, last, bufferAll);
+        var stop = subscribe(sink);
         try
         {
             await foreach (var snapshot in sink.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 yield return snapshot;
+            }
         }
         finally
         {
-            system.Stop(watcher);
+            stop();
         }
     }
 
@@ -180,12 +194,12 @@ internal static class StateSubscription
         public void Stopped() => Done.TrySetException(StoppedEarly(id));
     }
 
-    private sealed class StreamSink<T>(EntityId id, Func<EntityStateReply, StateSnapshot<T>> read, Func<T, bool>? last)
-        : IStateSink
+    private sealed class StreamSink<T>(
+        EntityId id, Func<EntityStateReply, StateSnapshot<T>> read, Func<T, bool>? last, bool bufferAll) : IStateSink
     {
-        // One item. A newer snapshot replaces the one the reader has not read yet.
-        private readonly Channel<StateSnapshot<T>> _channel = Channel.CreateBounded<StateSnapshot<T>>(
-            new BoundedChannelOptions(1)
+        private readonly Channel<StateSnapshot<T>> _channel = bufferAll
+            ? Channel.CreateUnbounded<StateSnapshot<T>>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true })
+            : Channel.CreateBounded<StateSnapshot<T>>(new BoundedChannelOptions(1)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,

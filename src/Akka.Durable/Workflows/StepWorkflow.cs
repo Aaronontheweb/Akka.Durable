@@ -51,6 +51,10 @@ public sealed class StepWorkflow<
 
     public IEnumerable<RegisteredEffect> RegisteredEffects => Effects.Values.Select(effect => effect.Inspect());
 
+    /// <summary>Finds the registration for the exact effect type, or returns null if it is absent.</summary>
+    public RegisteredEffect? FindRegisteredEffect<TEffect>() where TEffect : notnull =>
+        Effects.GetValueOrDefault(typeof(TEffect))?.Inspect();
+
     public WorkflowTarget<TSignal> Of(WorkflowId id) =>
         new(new WorkflowTypeName(Name.Value), id, hasExplicitName: true, signal => _signals.Unpack(signal));
 

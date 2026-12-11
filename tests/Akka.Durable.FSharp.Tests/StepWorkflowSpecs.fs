@@ -100,11 +100,13 @@ let ``a hosted FSharp constructor workflow stores a wait and finishes after a si
             .WithStepWorkflow(definition) |> ignore) |> ignore
     use host = builder.Build()
     do! host.StartAsync(ct)
+    Assert.Equal(typeof<ConfirmPayment>, (nonNull (definition.FindRegisteredEffect<ConfirmPayment>())).EffectType)
+    Assert.Null(definition.FindRegisteredEffect<Confirming>())
     let run = definition.Ref(host.Services.GetRequiredService<ActorSystem>(), WorkflowId "payment")
     let initial = WaitingForPayment { Payment = "payment" }
     let paid = PaymentReceived { Receipt = "receipt" }
     let! _ = run.Start(initial, ct)
-    let! status = run.GetStatus(ct)
+    let! status = run.GetStatusAsync(ct)
     Assert.Equal(initial, status.Step)
     let! reminders = store.GetRemindersForEntityAsync(ReminderEntity(definition.Name.Value, "payment"), ct = ct)
     Assert.Single(reminders) |> ignore

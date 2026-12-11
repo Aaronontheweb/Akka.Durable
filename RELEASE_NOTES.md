@@ -1,3 +1,17 @@
+#### 0.2.0-alpha.10 December 11th 2026 ####
+
+**Breaking changes from 0.2.0-alpha.9**
+
+* Replace `Fail(request, reason)` with `Fail(reason)`. An outcome can fail the waiting ask without carrying the request.
+* Replace the step run's `GetStatus` with `GetStatusAsync`.
+
+**Additions**
+
+* Use `WatchStatusAsync` to watch a step run and `WaitForStatusAsync` to wait for a match. The status includes the next wake and the finish time when available.
+* Read `WorkGaveUp.Error` for the last live attempt's exception message.
+* Use `FindRegisteredEffect<TEffect>()` to look up an effect registration on an entity or step workflow definition.
+* The library checks its own stored manifests and fields against a checked-in approval file.
+
 #### 0.2.0-alpha.9 December 11th 2026 ####
 
 **Breaking changes from 0.2.0-alpha.8**
