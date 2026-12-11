@@ -37,23 +37,23 @@ public sealed class StepBuilder<TStep, TSignal, TAnswer, TOutcome>
 
     internal StepBuilder() { }
 
+    /// <summary>Declares a step. Use enter for one work item or enterAll for several.</summary>
     public StepBuilder<TStep, TSignal, TAnswer, TOutcome> Step<TCase>(
-        Func<TCase, WorkItem>? enter = null, Func<TCase, TimeSpan>? wait = null,
-        Func<StepHandlers<TCase>, StepHandlers<TCase>>? on = null, bool final = false) where TCase : notnull =>
-        Add(enter is null ? null : step => [enter((TCase)step)], enter?.Method, wait, on, final);
-
-    /// <summary>Declares a step whose entry issues several effects.</summary>
-    public StepBuilder<TStep, TSignal, TAnswer, TOutcome> Step<TCase>(
-        Func<TCase, IReadOnlyList<WorkItem>> enter, Func<TCase, TimeSpan>? wait = null,
-        Func<StepHandlers<TCase>, StepHandlers<TCase>>? on = null, bool final = false) where TCase : notnull =>
-        Add(step => enter((TCase)step), enter.Method, wait, on, final);
-
-    private StepBuilder<TStep, TSignal, TAnswer, TOutcome> Add<TCase>(Func<object, IReadOnlyList<WorkItem>>? enter,
-        MethodInfo? enterMethod, Func<TCase, TimeSpan>? wait,
-        Func<StepHandlers<TCase>, StepHandlers<TCase>>? on, bool final) where TCase : notnull
+        Func<TCase, WorkItem>? enter = null, Func<TCase, IReadOnlyList<WorkItem>>? enterAll = null,
+        Func<TCase, TimeSpan>? wait = null,
+        Func<StepHandlers<TCase>, StepHandlers<TCase>>? on = null, bool final = false) where TCase : notnull
     {
-        var rules = new StepRules(typeof(TCase), enter, wait is null ? null : step => wait((TCase)step), final)
-            { EnterMethod = enterMethod };
+        if (enter is not null && enterAll is not null)
+            throw new ArgumentException($"Step<{typeof(TCase).Name}> must pass only one of enter: and enterAll:.");
+
+        Func<object, IReadOnlyList<WorkItem>>? entry = null;
+        if (enter is not null)
+            entry = step => [enter((TCase)step)];
+        else if (enterAll is not null)
+            entry = step => enterAll((TCase)step);
+
+        var rules = new StepRules(typeof(TCase), entry, wait is null ? null : step => wait((TCase)step), final)
+            { EnterMethod = enter?.Method ?? enterAll?.Method };
         on?.Invoke(new(rules));
         Steps.Add(rules);
         return this;

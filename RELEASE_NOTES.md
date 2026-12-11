@@ -13,8 +13,9 @@
 * **Effect guards.** Use `guard:` to pass a guard to an effect registration in C# or F#.
 * **Work observations.** Observers receive `RetryScheduled` between attempts. It carries the time when the next attempt becomes eligible. Use `work.Stage.IsSettled()` to identify terminal stages.
 
-* **Step workflows.** Define steps as records. Moves, entry work and finishes run on the entity engine. Use `WithStepWorkflow` to host a definition and `StepScenario` to test it. F# step workflows use the core package and a discriminated union with one record per case.
-* **Signal acknowledgements.** Pass an outcome record as `then:` when an entity needs to act after a workflow acknowledges a signal. Handle it in `OnOutcome`.
+* **Step workflows.** Define steps as records. Moves, entry work and finishes run on the entity engine. Use `WithStepWorkflow` to host a definition and `StepScenario` to test it. One `Step<TCase>` method takes `enter:` for one item or `enterAll:` for a list. F# can infer the handler parameter from the step type.
+* **Signal acknowledgements.** Pass both `delivered:` and `notDelivered:` to handle a signal acknowledgement. The entity gets `delivered:` for accepted, duplicate and parked signals. It gets `notDelivered:` for a closed run or an acknowledged missing run. Signal work uses the `durable-stored-signal-v4` manifest.
+* **Step workflow tests.** Use `.Start(workflow, id, initialStep)` to check a start from an entity. `AdvanceClockTo` sets the time used by the first wait even when called before the run starts.
 * **Fail the asker.** Use `Fail(request, reason)` to fail a waiting `Ask` from a decision or outcome. Use `ThenFailed` to check the reason in a scenario.
 * **Inspect registered effects.** Read `RegisteredEffects` for manifests, retry settings, guards, give-up mappers and deadlines.
 * **Find missing services at startup.** The startup error lists all missing effect services by entity. Pass a service provider to `DeciderScenario.For` for the same check.

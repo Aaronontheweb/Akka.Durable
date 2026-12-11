@@ -281,6 +281,30 @@ public sealed class WorkContractSpecs
         Assert.Contains("Signals", problem.GetMessage());
     }
 
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(", delivered: new Delivered(), notDelivered: new NotDelivered()", true)]
+    [InlineData(", delivered: new Delivered()", false)]
+    [InlineData(", notDelivered: new NotDelivered()", false)]
+    public void Signal_outcome_arguments_are_required_together(string arguments, bool valid)
+    {
+        var source = $$"""
+            using Akka.Durable;
+            public sealed record Notice;
+            public sealed record Delivered;
+            public sealed record NotDelivered;
+            public static class Caller
+            {
+                public static WorkItem Signal(WorkflowTarget<Notice> target) => target.Signal(new Notice(){{arguments}});
+            }
+            """;
+        var problems = Problems(Compile(source).Compilation);
+        if (valid)
+            Assert.Empty(problems);
+        else
+            Assert.Contains(Assert.Single(problems).Id, new[] { "CS7036", "CS1739" });
+    }
+
     private static (CSharpCompilation Compilation, SyntaxTree Caller) Compile(string source)
     {
         var options = new CSharpParseOptions(LanguageVersion.Preview);

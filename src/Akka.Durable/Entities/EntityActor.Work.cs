@@ -48,16 +48,25 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             case StoredSignal signal:
                 ValidateTarget(signal.WorkflowType, workflow: true, signal.Signal, isInput: false);
                 if (!recovering) EnsureWorkValueSerializer(work, signal.Signal);
-                if (WorkValues.Decode(signal.Then) is { } outcome)
-                {
-                    _definition.ConvertSignalOutcome(outcome);
-                    if (!recovering) EnsureWorkValueSerializer(work, outcome);
-                }
+                ValidateSignalOutcome(signal, signal.Delivered, "delivered", recovering);
+                ValidateSignalOutcome(signal, signal.NotDelivered, "notDelivered", recovering);
                 break;
             case StoredStart start:
                 ValidateStart(work, start.WorkflowType, start.Input, recovering);
                 break;
         }
+    }
+
+    private object ConvertSignalOutcome(object outcome, string argument) =>
+        _definition.StepWorkflow is { } workflow
+            ? workflow.SignalOutcome(outcome, argument)
+            : _definition.ConvertSignalOutcome(outcome, argument);
+
+    private void ValidateSignalOutcome(StoredSignal signal, object? stored, string argument, bool recovering)
+    {
+        if (WorkValues.Decode(stored) is not { } outcome) return;
+        ConvertSignalOutcome(outcome, argument);
+        if (!recovering) EnsureWorkValueSerializer(signal, outcome);
     }
 
     private void ValidateStart(IStoredWork work, string name, object input, bool recovering)
@@ -185,9 +194,12 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             if (outcome is null && stage != WorkStage.Acknowledged && registration?.GaveUp is { } gaveUp)
                 outcome = gaveUp(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), continuation.At, delivery));
 
-            if (outcome is null && stage == WorkStage.Acknowledged &&
-                work is StoredSignal signal && WorkValues.Decode(signal.Then) is { } acknowledged)
-                outcome = _definition.ConvertSignalOutcome(acknowledged);
+            if (outcome is null && stage == WorkStage.Acknowledged && work is StoredSignal signal)
+            {
+                var (value, argument) = signal.OutcomeFor((WorkflowSignalStatus)continuation.Answer!);
+                if (value is not null)
+                    outcome = ConvertSignalOutcome(value, argument);
+            }
 
             if (outcome is not null)
             {
@@ -195,7 +207,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 if (_definition.StepWorkflow is { } workflow)
                 {
                     var state = (StepRunState)(object)State!;
-                    var result = workflow.Answer(state.Step!, outcome, new StepContext(continuation.At));
+                    var context = new StepContext(continuation.At);
+                    var result = work is StoredSignal
+                        ? workflow.AnswerCase(state.Step!, outcome, context)
+                        : workflow.Answer(state.Step!, outcome, context);
                     var settled = new WorkSettled(pending.Sequence, (int)stage);
                     var plan = PlanStep(result, signalId: null, state, continuation.At, [settled], pending.Sequence);
                     Commit(plan.Decision, origin, reminder: null, Trigger.FromWork(pending.Sequence, pending.Headers),

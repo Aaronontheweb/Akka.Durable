@@ -146,8 +146,8 @@ public record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.
 
     internal StepEngine? StepWorkflow { get; init; }
 
-    internal virtual object ConvertSignalOutcome(object outcome) =>
-        throw new InvalidOperationException($"Entity [{TypeName.Value}] cannot use then: on a signal. " +
+    internal virtual object ConvertSignalOutcome(object outcome, string argument) =>
+        throw new InvalidOperationException($"Entity [{TypeName.Value}] cannot use {argument}: on a signal. " +
             $"Declare an outcome type and OnOutcome on EntityDefinition. Received [{outcome.GetType()}].");
     internal virtual MethodInfo? OutcomeMethod => null;
 
@@ -224,17 +224,17 @@ public sealed record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyC
 
     internal override Type OutcomeType => typeof(TOutcome);
 
-    internal override object ConvertSignalOutcome(object outcome)
+    internal override object ConvertSignalOutcome(object outcome, string argument)
     {
         try
         {
-            return ReplyCommand<TOutcome>.ConvertCase(outcome) is { } result and not IUnion { Value: null }
+            return ReplyCommand<TOutcome>.ConvertCase(outcome, "outcome type") is { } result and not IUnion { Value: null }
                 ? result
                 : throw new InvalidOperationException("The outcome was uninitialized.");
         }
         catch (InvalidOperationException error)
         {
-            throw new InvalidOperationException($"Entity [{TypeName.Value}] signal then: requires a case of outcome type " +
+            throw new InvalidOperationException($"Entity [{TypeName.Value}] signal {argument}: requires a case of outcome type " +
                 $"[{typeof(TOutcome)}]. Received [{outcome.GetType()}].", error);
         }
     }

@@ -28,21 +28,30 @@ The default, `Retry`, keeps the signal pending when the target has yet to start.
 
 ## Act after a signal is acknowledged
 
-Pass an outcome record in `then:`. The library stores it with the signal. After the target acknowledges the signal, the sending entity gets the record in `OnOutcome`. You can issue the next request there.
+Pass both `delivered:` and `notDelivered:` when the entity needs to act on the acknowledgement. The library stores both records with the signal. `OnOutcome` gets the record selected by the status.
 
 ```csharp
 ctx.Persist(new InvoiceVoided(reason))
    .Then(CardPaymentWorkflow.Definition.Of(runId).Signal(
        new CancelRequested(reason),
        whenNotStarted: SignalWhenNotStarted.Acknowledge,
-       then: new CardPaymentStopSignalled()));
+       delivered: new CardPaymentStopSignalled(),
+       notDelivered: new CardPaymentStopNotDelivered()));
 ```
 
-The record must be a case of the entity's outcome type. The decision fails before it writes if the type is wrong.
+| Workflow status | Record sent to `OnOutcome` |
+| --- | --- |
+| `Accepted` | `delivered` |
+| `Duplicate` | `delivered` |
+| `Parked` (durable await) | `delivered` |
+| `Closed` | `notDelivered` |
+| `NotStarted` (with `SignalWhenNotStarted.Acknowledge`) | `notDelivered` |
+
+Both records must be cases of the entity's outcome type. The decision fails before it writes if either type is wrong. Register a serializer for both records. Omit both arguments to send a signal without an outcome.
 
 ## Read the delivery status
 
-Use an effect handler when your next action depends on the delivery status.
+Use the full effect form when you need the status itself, such as when `Accepted` and `Duplicate` need different actions.
 
 ```csharp
 effects: e => e

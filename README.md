@@ -103,6 +103,10 @@ The effect and the event commit together. The default policy retries until the h
 
 A step workflow keeps its current step as a record. On entry it can issue work or set a durable wait. Answers, outside signals and wakes can move the run to another step or finish it. See [Step workflows](docs/step-workflows.md).
 
+Use the same `Step<TCase>` method for one entry work item (`enter:`) or several (`enterAll:`). When an entity needs an outcome from a workflow signal, pass both `delivered:` and `notDelivered:`.
+
+In tests, use `.Start(workflow, id, initialStep)` to check an entity's start decision. Set the hosted test clock with `AdvanceClockTo` before starting a run to control its first wait.
+
 ## Feed a stream. Start a workflow per element.
 
 Install `Aaron.Akka.Durable` to use the Akka.Streams stages for entity refs and durable run refs. Import the `Akka.Durable.Streams` namespace. Each flow bounds its work with `parallelism` and `timeout`. A deadline that passes is an answer, `TimedOut`, and not a stream failure. Every output carries its input.

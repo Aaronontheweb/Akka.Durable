@@ -94,8 +94,11 @@ public sealed partial class DeciderScenario<TState, [DynamicallyAccessedMembers(
         foreach (var work in decision.WorkItems())
             if (work.Request is EffectRequest issued)
                 _definition.EffectFor(issued.Effect.GetType());
-            else if (work.Request is SignalRequest { Then: { } outcome })
-                _definition.ConvertSignalOutcome(outcome);
+            else if (work.Request is SignalRequest { Delivered: { } delivered, NotDelivered: { } notDelivered })
+            {
+                _definition.ConvertSignalOutcome(delivered, "delivered");
+                _definition.ConvertSignalOutcome(notDelivered, "notDelivered");
+            }
         return new DeciderOutcome<TState, TCommand, TEvent>(_definition, state, decision);
     }
 

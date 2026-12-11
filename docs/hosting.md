@@ -26,7 +26,9 @@ await host.StartAsync();
 
 The same `WithDurableEntity` call hosts definitions with an outcome type. Register serializers for the state, command, event and effect records that cross a storage or network boundary. The runtime passes mapped outcomes to `OnOutcome` in memory.
 
-Workflow types are hosted the same way, with `WithDurableWorkflow`. See [Workflows](workflows.md).
+Add `akka.WithStepWorkflow(CardPaymentWorkflow.Definition)` to the Akka registration to host a step workflow. Register its payload serializer with `WithCustomSerializer`. See [Step workflows](step-workflows.md#host-and-start).
+
+`WithDurableWorkflow` is obsolete and is removed in 0.2.0-beta.1.
 
 This starts the infrastructure for the entity type. Individual invoices are created or recovered on their first message, as shown in [Sending commands](sending-commands.md). In a console application, call `await host.StopAsync()` when finished; a web application uses its normal host lifetime.
 

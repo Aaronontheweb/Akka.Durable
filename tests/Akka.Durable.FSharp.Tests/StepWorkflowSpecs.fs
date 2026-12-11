@@ -56,8 +56,8 @@ let definition =
                     on.Signal<Paid>(fun _ paid ctx -> ctx.Go ({ Receipt = paid.Receipt }: Confirming))
                       .Wake(fun waiting ctx -> ctx.Finish ({ Confirmation = waiting.Payment }: PaymentResult))))
                 .Step<Confirming>(
-                    enter = (fun (step: Confirming) -> Work.Issue ({ Receipt = step.Receipt }: ConfirmPayment)),
-                    on = (fun (on: StepHandlers<Confirming>) ->
+                    enter = (fun step -> Work.Issue { Receipt = step.Receipt }),
+                    on = (fun on ->
                         on.Answer<PaymentConfirmed>(fun _ answer ctx ->
                             ctx.Finish ({ Confirmation = answer.Confirmation }: PaymentResult))
                           .Ignore<Paid>()))),
@@ -142,17 +142,26 @@ let ``the core constructor rejects invalid FSharp union protocols`` testCase mes
     Assert.Contains(message, error.Message)
 
 type StopNotified = { Id: string }
-type EntityOutcome = Notified of StopNotified
+type StopUnavailable = { RunId: string }
+type EntityOutcome = Notified of StopNotified | Unavailable of StopUnavailable
 
 [<Fact>]
-let ``then accepts a record case of an FSharp entity outcome`` () =
+let ``signal acknowledgements accept FSharp entity outcome cases without backticks`` () =
     let entity =
         EntityDefinition<int, string, int, EntityOutcome>(
-            EntityTypeName "fsharp-then", (fun _ -> 0),
+            EntityTypeName "fsharp-signal", (fun _ -> 0),
             (fun _ id ctx -> ctx.Then(definition.Of(WorkflowId id).Signal(
-                PaymentReceived { Receipt = id }, SignalWhenNotStarted.Acknowledge, ``then`` = { Id = id }))),
-            (fun _ (Notified _) ctx -> ctx.Persist 1),
+                PaymentReceived { Receipt = id }, delivered = { Id = id }, notDelivered = { RunId = id },
+                whenNotStarted = SignalWhenNotStarted.Acknowledge))),
+            (fun _ outcome ctx ->
+                match outcome with
+                | Notified _ -> ctx.Persist 1
+                | Unavailable _ -> ctx.Persist 2),
             (fun state next -> state + next))
-    let work = DeciderScenario.For(entity).When("payment").Decision.WorkItems() |> Seq.exactlyOne
+    let scenario = DeciderScenario.For(entity)
+    let work = scenario.When("payment").Work |> Seq.exactlyOne
     let signal = Assert.IsType<StoredSignal>(work.Inspect())
-    Assert.Equal({ Id = "payment" }, Assert.IsType<StopNotified>(signal.Then))
+    Assert.Equal({ Id = "payment" }, Assert.IsType<StopNotified>(signal.Delivered))
+    Assert.Equal({ RunId = "payment" }, Assert.IsType<StopUnavailable>(signal.NotDelivered))
+    scenario.WhenAnswered(work, WorkflowSignalStatus.Accepted).ThenPersisted(1) |> ignore
+    scenario.WhenAnswered(work, WorkflowSignalStatus.NotStarted).ThenPersisted(2) |> ignore

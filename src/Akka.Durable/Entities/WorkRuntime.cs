@@ -12,7 +12,12 @@ internal static class WorkRuntime
             EffectRequest request => new StoredEffect(request.Effect, options),
             AskRequest request => new StoredAsk(request.Type.Value, request.Id.Value, request.Command,
                 options, item.Policy.First, item.Policy.Max),
-            SignalRequest request => new StoredSignal(WorkflowAddress(request.Type, request.HasExplicitName), request.Id.Value, request.Signal, options, request.WhenNotStarted) { Then = WorkValues.Encode(request.Then) },
+            SignalRequest request => new StoredSignal(WorkflowAddress(request.Type, request.HasExplicitName),
+                request.Id.Value, request.Signal, options, request.WhenNotStarted)
+            {
+                Delivered = WorkValues.Encode(request.Delivered),
+                NotDelivered = WorkValues.Encode(request.NotDelivered),
+            },
             StartRequest request => new StoredStart(WorkflowAddress(request.Type, request.HasExplicitName), request.Id.Value, request.Input, options),
             _ => throw new InvalidOperationException("Unknown durable work request."),
         };

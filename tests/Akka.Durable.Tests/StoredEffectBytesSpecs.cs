@@ -124,11 +124,15 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
         var entity = new EntityId("c-1");
         var workflow = Billing.CampaignOf(entity);
         var ask = Assert.IsType<StoredAsk>(WorkRuntime.Store(Counter.Definition.At(entity).Ask(new Increment(1)), DateTimeOffset.UnixEpoch, Headers));
-        var signal = Assert.IsType<StoredSignal>(WorkRuntime.Store(CampaignDelivery.Definition.Of(workflow).Signal(new Paid()), DateTimeOffset.UnixEpoch, Headers));
+        var signal = Assert.IsType<StoredSignal>(WorkRuntime.Store(CampaignDelivery.Definition.Of(workflow)
+            .Signal(new Paid(), delivered: "delivered", notDelivered: "not delivered"), DateTimeOffset.UnixEpoch, Headers));
         var start = Assert.IsType<StoredStart>(WorkRuntime.Store(CampaignDelivery.Definition.Start(workflow,
             Billing.InputOf(entity, DateTimeOffset.UnixEpoch)), DateTimeOffset.UnixEpoch, Headers));
         Assert.Equal(ask.Command, RoundTrip(ask, "durable-stored-ask-v3").Command);
-        Assert.Equal(signal.Signal, RoundTrip(signal, "durable-stored-signal-v3").Signal);
+        var storedSignal = RoundTrip(signal, "durable-stored-signal-v4");
+        Assert.Equal(signal.Signal, storedSignal.Signal);
+        Assert.Equal("delivered", WorkValues.Decode(storedSignal.Delivered));
+        Assert.Equal("not delivered", WorkValues.Decode(storedSignal.NotDelivered));
         Assert.Equal(start.Input, RoundTrip(start, "durable-stored-start-v3").Input);
         RoundTrip(new WorkAttemptStarted(2, 3, DateTimeOffset.UnixEpoch), "durable-work-attempt-v1");
         RoundTrip(new WorkSettled(2, (int)WorkStage.GaveUp), "durable-work-settled-v1");

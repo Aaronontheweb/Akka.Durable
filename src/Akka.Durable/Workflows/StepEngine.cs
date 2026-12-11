@@ -27,12 +27,35 @@ internal sealed class StepEngine(
         var work = rules.Enter?.Invoke(step) ?? [];
         foreach (var item in work)
         {
-            if (item?.Request is not EffectRequest effect)
-                throw new InvalidOperationException($"Step {rules.Type.Name} must issue registered effects with Work.Issue.");
-            if (!effectTypes.Contains(effect.Effect.GetType()))
-                throw new InvalidOperationException(MissingEffect(rules.Type, effect.Effect.GetType()));
+            switch (item?.Request)
+            {
+                case EffectRequest effect:
+                    if (!effectTypes.Contains(effect.Effect.GetType()))
+                        throw new InvalidOperationException(MissingEffect(rules.Type, effect.Effect.GetType()));
+                    break;
+                case SignalRequest signal:
+                    ValidateSignalAnswer(rules, signal.Delivered, "delivered");
+                    ValidateSignalAnswer(rules, signal.NotDelivered, "notDelivered");
+                    break;
+                default:
+                    throw new InvalidOperationException($"Step {rules.Type.Name} must issue registered effects or workflow signals.");
+            }
         }
         return new(work, rules.Wait?.Invoke(step));
+    }
+
+    internal object SignalOutcome(object outcome, string argument) => answerTypes.Contains(outcome.GetType())
+        ? outcome
+        : throw new InvalidOperationException($"Step workflow [{name.Value}] signal {argument}: requires a case of its answer type. " +
+            $"Received [{outcome.GetType()}].");
+
+    private void ValidateSignalAnswer(StepRules rules, object? outcome, string argument)
+    {
+        if (outcome is null) return;
+        var type = SignalOutcome(outcome, argument).GetType();
+        if (!rules.Answers.ContainsKey(type))
+            throw new InvalidOperationException($"Step {rules.Type.Name} has no rule for signal {argument}: {type.Name}. " +
+                $"Add Answer<{type.Name}> or IgnoreAnswer<{type.Name}>.");
     }
 
     internal void RequireInitial(object step)

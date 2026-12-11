@@ -55,6 +55,19 @@ public sealed class StepScenario<
     public StepScenarioResult<TStep, TOutcome> WhenAnswer(TAnswer answer) =>
         Result(_workflow.Engine.AnswerCase(Step, _workflow.AnswerCase(answer), new(_now)));
 
+    /// <summary>Decides the outcome selected by a workflow signal acknowledgement.</summary>
+    public StepScenarioResult<TStep, TOutcome> WhenAnswer(WorkItem work, WorkflowSignalStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        if (work.Inspect() is not StoredSignal signal)
+            throw new DurableTestException("Pass signal work to WhenAnswer with a WorkflowSignalStatus.");
+
+        var step = Step;
+        var (value, argument) = signal.OutcomeFor(status);
+        return Result(value is null ? new StepContext(_now).Ignore() :
+            _workflow.Engine.AnswerCase(step, _workflow.Engine.SignalOutcome(value, argument), new(_now)));
+    }
+
     public StepScenarioResult<TStep, TOutcome> WhenWake() => Result(_workflow.Engine.Wake(Step, new(_now)));
 
     private object Step => _step ?? throw new DurableTestException("Call Given with a step before sending a signal, answer or wake.");
@@ -85,7 +98,8 @@ public sealed class StepScenarioResult<TStep, TOutcome>
 
     public StepScenarioResult<TStep, TOutcome> ThenIssued(params object[] effects)
     {
-        TestAssertions.Sequence(effects, Work.Select(item => ((EffectRequest)item.Request).Effect).ToArray());
+        TestAssertions.Sequence(effects, Work.Select(item =>
+            item.Request is EffectRequest effect ? effect.Effect : item.Inspect()).ToArray());
         return this;
     }
 

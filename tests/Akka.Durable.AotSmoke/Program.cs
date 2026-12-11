@@ -118,7 +118,16 @@ if (finished is not { Kind: StepDecisionKind.Finish, Value: SmokeFinished { Valu
     steps.PackOutcome(finished.Value) is not SmokeStepOutcome { Value: SmokeFinished { Value: 6 } })
     throw new InvalidOperationException("The wake did not finish the step workflow.");
 
-Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, recovery health, and step workflow signal and wake decisions.");
+var storedSignal = (StoredSignal)steps.Of(workflowId).Signal(new SmokeAdvance(),
+    delivered: new Calculated(6), notDelivered: new CalculationFailed(),
+    whenNotStarted: SignalWhenNotStarted.Acknowledge).Inspect();
+var accepted = storedSignal.OutcomeFor(WorkflowSignalStatus.Accepted);
+var closed = storedSignal.OutcomeFor(WorkflowSignalStatus.Closed);
+if (definition.ConvertSignalOutcome(accepted.Value!, accepted.Argument) is not Outcome { Value: Calculated { Value: 6 } } ||
+    definition.ConvertSignalOutcome(closed.Value!, closed.Argument) is not Outcome { Value: CalculationFailed })
+    throw new InvalidOperationException("The signal acknowledgement did not select the correct entity outcome.");
+
+Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, recovery health, step workflow decisions, and signal acknowledgement outcomes.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>;
 public readonly union Command(Calculate);

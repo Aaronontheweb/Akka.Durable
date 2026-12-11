@@ -30,7 +30,8 @@ public abstract class DurableStepWorkflowTestKit(ITestOutputHelper? output = nul
             new ReminderEnvelope(reminder.Entity, reminder.Key, reminder.DueTimeUtc, reminder.Deadline, reminder.Message));
     }
 
-    protected void AdvanceClockTo(DateTimeOffset utcNow) => _clock.AdvanceTo(utcNow);
+    /// <summary>Sets the decision clock to the given time, including before the host starts.</summary>
+    protected void AdvanceClockTo(DateTimeOffset utcNow) => _clock.Set(utcNow);
 
     private sealed class TestClock : ITimeProvider
     {
@@ -40,6 +41,8 @@ public abstract class DurableStepWorkflowTestKit(ITestOutputHelper? output = nul
         public DateTimeOffset Now => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
         public TimeSpan MonotonicClock => System.Diagnostics.Stopwatch.GetElapsedTime(_start);
         public TimeSpan HighResMonotonicClock => MonotonicClock;
+
+        public void Set(DateTimeOffset at) => Interlocked.Exchange(ref _ticks, at.UtcTicks);
 
         public void AdvanceTo(DateTimeOffset at)
         {

@@ -21,9 +21,22 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
 {
     private static readonly TimeSpan Delay = TimeSpan.FromHours(1);
     private static readonly WorkflowName Name = new("step-check");
+    private const string RedeliveryRoute = "step-redelivery";
     private readonly SwitchableReminderStorage _reminders = new();
     private readonly StepCheckService _service = new();
     private static readonly StepWorkflow<CheckStep, CheckSignal, CheckAnswer, CheckOutcome> Workflow = Definition();
+    private static readonly StepWorkflow<Pausing, NoMessage, NoMessage, CheckedRun> InitialWait =
+        new(new WorkflowName("initial-wait"), steps: steps => steps.Step<Pausing>(
+            wait: step => step.ResumeOnWake ? TimeSpan.Zero : TimeSpan.FromDays(2),
+            on: rules => rules.Wake((step, ctx) => ctx.Finish(new CheckedRun(step.Count, ctx.UtcNow)))));
+    private static readonly StepWorkflow<ForwardStop, NoMessage, StopAnswer, CheckedRun> Forwarder =
+        new(new WorkflowName("forward-stop"), steps: steps => steps.Step<ForwardStop>(
+            enter: step => Workflow.Of(new WorkflowId(step.Run)).Signal(new CancelCheck(),
+                delivered: new StopSignalled(), notDelivered: new StopNotDelivered(),
+                whenNotStarted: SignalWhenNotStarted.Acknowledge),
+            on: rules => rules
+                .Answer<StopSignalled>((_, _, ctx) => ctx.Finish(new CheckedRun(2, ctx.UtcNow)))
+                .Answer<StopNotDelivered>((_, _, ctx) => ctx.Finish(new CheckedRun(3, ctx.UtcNow)))));
 
     private static StepWorkflow<CheckStep, CheckSignal, CheckAnswer, CheckOutcome> Definition(
         Func<Checking, WorkItem>? enter = null) =>
@@ -70,27 +83,61 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
         builder.WithCustomSerializer(StepCheckSerializer.CreateSerializerDetails).WithStepWorkflow(Workflow)
+            .WithStepWorkflow(InitialWait)
+            .WithStepWorkflow(Forwarder)
             .WithDurableWorkflow(LegacySignalWorkflow.Definition)
             .WithDurableEntity(SignalSender());
+
+    [Fact]
+    public async Task The_initial_wait_uses_the_clock_set_before_start()
+    {
+        var start = UtcNow.AddDays(-1);
+        var due = start.AddDays(2);
+        AdvanceClockTo(start);
+
+        var id = new WorkflowId("wait-first");
+        var run = InitialWait.Ref(Sys, id);
+        await run.Start(new Pausing(5), AskCancellation());
+        var reminder = Assert.Single(await _reminders.GetRemindersForEntityAsync(
+            new ReminderEntity(InitialWait.Name.Value, id.Value), ct: AskCancellation()));
+        Assert.Equal(due, reminder.DueTimeUtc);
+
+        DeliverReminder(reminder);
+        Assert.Equal(new CheckedRun(5, due), await run.WaitForOutcome(AskCancellation()));
+    }
+
+    [Fact]
+    public async Task A_zero_delay_wake_can_finish_an_initial_step_without_work_or_signals()
+    {
+        var run = InitialWait.Ref(Sys, new WorkflowId("finish-on-entry"));
+        await run.Start(new Pausing(5, ResumeOnWake: true), AskCancellation());
+        Assert.Equal(new CheckedRun(5, UtcNow), await run.WaitForOutcome(AskCancellation()));
+    }
 
     private static EntityDefinition<Checking, StopStep, Checking, StopOutcome> SignalSender() =>
         new(new EntityTypeName("step-sender"), _ => new(0),
             (_, command, ctx) =>
             {
                 var id = new WorkflowId(command.Run);
+                var target = command.Kind == SenderWork.SignalViaTestRoute
+                    ? new WorkflowTarget<CheckSignal>(new WorkflowTypeName(RedeliveryRoute), id, true, Workflow.SignalCase)
+                    : Workflow.Of(id);
                 return ctx.Persist(new Checking(1)).Then(command.Kind switch
                 {
                     SenderWork.Start => Workflow.Start(id, new Checking(3)),
                     SenderWork.StartWithOutcome => Work.Issue(new StartStepAndWait(command.Run)),
-                    SenderWork.SignalLegacy => LegacySignalWorkflow.Definition.Of(id).Signal(new CancelCheck(), then: new StopSignalled()),
-                    _ => Workflow.Of(id).Signal(new CancelCheck(), whenNotStarted: SignalWhenNotStarted.Acknowledge,
-                        then: command.WrongOutcome ? new Checked(true) : new StopSignalled()),
+                    SenderWork.SignalLegacy => LegacySignalWorkflow.Definition.Of(id).Signal(new CancelCheck(),
+                        delivered: new StopSignalled(), notDelivered: new StopNotDelivered()),
+                    _ => target.Signal(new CancelCheck(), whenNotStarted: SignalWhenNotStarted.Acknowledge,
+                        delivered: command.WrongOutcome == "delivered" ? new Checked(true) : new StopSignalled(),
+                        notDelivered: command.WrongOutcome == "notDelivered" ? new Checked(true) : new StopNotDelivered()),
                 });
             },
-            (_, outcome, ctx) => outcome.Value switch
+            (_, outcome, ctx) => outcome switch
             {
                 CheckEnded ended => ctx.Persist(new Checking(ended.Count)),
-                _ => ctx.Persist(new Checking(2)),
+                StopSignalled => ctx.Persist(new Checking(2)),
+                StopNotDelivered => ctx.Persist(new Checking(3)),
             },
             (_, next) => next,
             effects: e => e.WorkflowEffect((StartStepAndWait start) =>
@@ -101,8 +148,12 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     {
         internal static readonly WorkflowType<int, CheckSignal, string> Definition = Define<LegacySignalWorkflow>("legacy-signal-test");
 
-        protected override async Durable<string> Run(int input, WorkflowContext<CheckSignal> ctx) =>
-            await ctx.Wait() is CancelCheck ? "cancelled" : "wrong signal";
+        protected override async Durable<string> Run(int input, WorkflowContext<CheckSignal> ctx)
+        {
+            if (input < 0)
+                await ctx.Wait(until: ctx.Now.AddHours(1));
+            return await ctx.Wait() is CancelCheck ? "cancelled" : "wrong signal";
+        }
     }
 
     [Fact]
@@ -379,18 +430,82 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     }
 
     [Theory]
-    [InlineData("running target", true)]
-    [InlineData("acknowledged absent target", false)]
-    public async Task An_acknowledged_signal_delivers_its_stored_outcome_to_the_entity(string _, bool startRun)
+    [InlineData(WorkflowSignalStatus.Accepted, 2)]
+    [InlineData(WorkflowSignalStatus.Closed, 3)]
+    [InlineData(WorkflowSignalStatus.NotStarted, 3)]
+    public async Task A_signal_selects_the_entity_outcome_for_its_status(WorkflowSignalStatus status, int count)
     {
-        var run = Run("then-target");
-        if (startRun) await run.Start(new Checking(3), AskCancellation());
-        var sender = DurableEntityRef<StopStep, Checking, Checking>("then-origin");
-        sender.Tell(new StopStep("then-target", WrongOutcome: false));
-        var settled = await sender.WaitForStateAsync(state => state.Count == 2, AskCancellation());
+        var run = Run("signal-target");
+        if (status != WorkflowSignalStatus.NotStarted)
+            await run.Start(new Checking(3), AskCancellation());
+        if (status == WorkflowSignalStatus.Closed)
+            await run.Signal(new CancelCheck(), "already-closed", AskCancellation());
+        var sender = DurableEntityRef<StopStep, Checking, Checking>("signal-origin");
+        var command = new StopStep("signal-target");
+        var scenario = DeciderScenario.For(SignalSender());
+        scenario.Given(new Checking(1)).WhenAnswered(Assert.Single(scenario.When(command).Work), status)
+            .ThenPersisted(new Checking(count));
+        sender.Tell(command);
+        var settled = await sender.WaitForStateAsync(state => state.Count == count, AskCancellation());
         Assert.Equal(4, settled.SequenceNr); // Initial event and stored signal, followed by outcome event and settlement.
-        Assert.Equal(startRun ? WorkflowRunState.Finished : WorkflowRunState.NotStarted,
+        Assert.Equal(status == WorkflowSignalStatus.NotStarted ? WorkflowRunState.NotStarted : WorkflowRunState.Finished,
             (await run.GetStatus(AskCancellation())).State);
+    }
+
+    [Fact]
+    public async Task A_redelivered_signal_gets_Duplicate_and_persists_the_delivered_outcome_once()
+    {
+        var run = Run("redelivery-target");
+        await run.Start(new Checking(3), AskCancellation());
+        var proxy = CreateTestProbe();
+        var route = WorkTargetRoute.Get(Sys, workflow: true, Name.Value);
+        WorkTargetRoute.Register(Sys, workflow: true, RedeliveryRoute, route with { Actor = proxy.Ref });
+        var sender = DurableEntityRef<StopStep, Checking, Checking>("redelivery-origin");
+        sender.Tell(new StopStep("redelivery-target", Kind: SenderWork.SignalViaTestRoute));
+
+        var first = Assert.IsType<RunSignal>((await proxy.ExpectMsgAsync<ShardingEnvelope>(
+            cancellationToken: AskCancellation())).Message);
+        Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new CancelCheck(), first.Id, AskCancellation()));
+        proxy.Reply(new Status.Failure(new InvalidOperationException("The first acknowledgement was lost.")));
+
+        var retry = Assert.IsType<RunSignal>((await proxy.ExpectMsgAsync<ShardingEnvelope>(
+            cancellationToken: AskCancellation())).Message);
+        Assert.Equal(first.Id, retry.Id);
+        var status = await run.Signal(new CancelCheck(), retry.Id, AskCancellation());
+        Assert.Equal(WorkflowSignalStatus.Duplicate, status);
+        proxy.Reply(new RunSignalReply(status));
+
+        var settled = await sender.WaitForStateAsync(state => state.Count == 2, AskCancellation());
+        Assert.Equal(5, settled.SequenceNr); // One attempt record and one outcome event.
+        Assert.Empty(await sender.GetPendingWorkAsync(AskCancellation()));
+        Assert.Equal(-1, Assert.IsType<CheckedRun>((await run.WaitForOutcome(AskCancellation())).Value).Count);
+    }
+
+    [Theory]
+    [InlineData(WorkflowSignalStatus.Accepted, 2)]
+    [InlineData(WorkflowSignalStatus.NotStarted, 3)]
+    public async Task A_step_can_handle_a_signal_acknowledgement_as_a_work_answer(WorkflowSignalStatus status, int count)
+    {
+        if (status == WorkflowSignalStatus.Accepted)
+            await Run("forwarded").Start(new Checking(3), AskCancellation());
+
+        var first = new ForwardStop("forwarded");
+        var scenario = StepScenario.For(Forwarder).At(UtcNow);
+        var work = Assert.Single(scenario.WhenStarted(first).Work);
+        scenario.Given(first).WhenAnswer(work, status).ThenFinishedWith(new CheckedRun(count, UtcNow));
+
+        var run = Forwarder.Ref(Sys, new WorkflowId("forwarder"));
+        await run.Start(first, AskCancellation());
+        Assert.Equal(new CheckedRun(count, UtcNow), await run.WaitForOutcome(AskCancellation()));
+    }
+
+    [Fact]
+    public void A_decider_can_assert_a_step_workflow_start()
+    {
+        var decision = DeciderScenario.For(SignalSender()).When(new StopStep("to-start", Kind: SenderWork.Start));
+        decision.Start(Workflow, new WorkflowId("to-start"), new Checking(3));
+        Assert.Throws<DurableTestException>(() => decision.Start(Workflow, new WorkflowId("to-start"), new Checking(4)));
+        Assert.Throws<DurableTestException>(() => decision.Start(Workflow, new WorkflowId("other"), new Checking(3)));
     }
 
     [Theory]
@@ -400,7 +515,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     {
         var run = Run("entity-started");
         var sender = DurableEntityRef<StopStep, Checking, Checking>("start-origin");
-        sender.Tell(new StopStep("entity-started", WrongOutcome: false, work));
+        sender.Tell(new StopStep("entity-started", Kind: work));
         await AwaitAssertAsync(async () =>
             Assert.Equal(new Checking(3), (await run.GetStatus(AskCancellation())).Step!.Value), cancellationToken: TestCancellation);
         await run.Signal(new CancelCheck(), cancellationToken: AskCancellation());
@@ -415,28 +530,48 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         }
     }
 
-    [Fact]
-    public async Task A_durable_await_run_can_also_acknowledge_a_signal_with_then()
+    [Theory]
+    [InlineData(WorkflowSignalStatus.Accepted)]
+    [InlineData(WorkflowSignalStatus.Parked)]
+    public async Task A_durable_await_run_acknowledgement_delivers_the_stored_outcome(WorkflowSignalStatus status)
     {
         var run = LegacySignalWorkflow.Definition.Ref(Sys, new WorkflowId("legacy-target"));
-        await run.Start(1, AskCancellation());
+        if (status == WorkflowSignalStatus.Parked)
+        {
+            _reminders.Failing = true;
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => run.Start(-1, AskCancellation()));
+            Assert.Contains("reminder", failure.Message, StringComparison.OrdinalIgnoreCase);
+            _reminders.Failing = false;
+            Assert.Equal(WorkflowRunState.Parked, (await run.GetStatusAsync(AskCancellation())).State);
+            Assert.Equal(status, await run.Signal(new CancelCheck(), "while-parked", AskCancellation()));
+        }
+        else
+            await run.Start(1, AskCancellation());
+
         var sender = DurableEntityRef<StopStep, Checking, Checking>("legacy-origin");
-        sender.Tell(new StopStep("legacy-target", WrongOutcome: false, SenderWork.SignalLegacy));
-        await sender.WaitForStateAsync(state => state.Count == 2, AskCancellation());
-        Assert.Equal("cancelled", await run.WaitForOutcome(AskCancellation()));
+        sender.Tell(new StopStep("legacy-target", Kind: SenderWork.SignalLegacy));
+        Assert.Equal(4, (await sender.WaitForStateAsync(state => state.Count == 2, AskCancellation())).SequenceNr);
+        if (status == WorkflowSignalStatus.Accepted)
+            Assert.Equal("cancelled", await run.WaitForOutcome(AskCancellation()));
     }
 
-    [Fact]
-    public async Task A_wrong_then_type_is_refused_before_any_write_in_the_host_and_scenario()
+    [Theory]
+    [InlineData("delivered")]
+    [InlineData("notDelivered")]
+    public async Task A_wrong_signal_outcome_type_is_refused_before_any_write(string argument)
     {
-        var command = new StopStep("wrong-target", WrongOutcome: true);
+        var command = new StopStep("wrong-target", WrongOutcome: argument);
         var scenarioError = Assert.Throws<InvalidOperationException>(() => DeciderScenario.For(SignalSender()).When(command));
+        Assert.Contains($"{argument}: requires a case of outcome type", scenarioError.Message);
         Assert.Contains(nameof(StopOutcome), scenarioError.Message);
+        Assert.DoesNotContain("command protocol", scenarioError.ToString());
         var client = DurableEntityRef<StopStep, Checking, Checking>("wrong-origin");
         var route = WorkTargetRoute.Get(Sys, false, "step-sender");
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             route.Ask("wrong-origin", command, null, AskCancellation()));
+        Assert.Contains($"{argument}: requires a case of outcome type", failure.Message);
         Assert.Contains(nameof(StopOutcome), failure.Message);
+        Assert.DoesNotContain("command protocol", failure.ToString());
         Assert.Equal(0, (await client.GetStateAsync(AskCancellation())).SequenceNr);
         Assert.Equal(WorkflowRunState.NotStarted, (await Run("wrong-target").GetStatus(AskCancellation())).State);
     }
@@ -446,7 +581,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     {
         StepWorkflow<CheckStep, CheckSignal, CheckAnswer, CheckOutcome> invalid =
             new(new WorkflowName("invalid-step"),
-                steps: s => s.Step<Checking>(enter: step => new WorkItem[]
+                steps: s => s.Step<Checking>(enterAll: step => new WorkItem[]
                     {
                         Work.Issue(new CheckEffect(step.Count)),
                         Work.Issue(new OtherCheckEffect()),
@@ -655,10 +790,10 @@ public sealed record CheckEffect([property: AkkaField(0)] int Count) : IStepChec
 public sealed record OtherCheckEffect;
 
 [AkkaSerializable(Manifest = "stop-step-v1")]
-public sealed record StopStep([property: AkkaField(0)] string Run, [property: AkkaField(1)] bool WrongOutcome,
+public sealed record StopStep([property: AkkaField(0)] string Run, [property: AkkaField(1)] string? WrongOutcome = null,
     [property: AkkaField(2)] SenderWork Kind = SenderWork.Signal) : IStepCheckProtocol;
 
-public enum SenderWork { Signal, Start, StartWithOutcome, SignalLegacy }
+public enum SenderWork { Signal, Start, StartWithOutcome, SignalLegacy, SignalViaTestRoute }
 
 [AkkaSerializable(Manifest = "start-step-and-wait-v1")]
 public sealed record StartStepAndWait([property: AkkaField(0)] string Run) : IStepCheckProtocol;
@@ -668,4 +803,11 @@ public sealed record CheckEnded(int Count);
 [AkkaSerializable(Manifest = "stop-signalled-v1", AllowEmpty = true)]
 public sealed record StopSignalled : IStepCheckProtocol;
 
-public readonly union StopOutcome(StopSignalled, CheckEnded);
+[AkkaSerializable(Manifest = "stop-not-delivered-v1", AllowEmpty = true)]
+public sealed record StopNotDelivered : IStepCheckProtocol;
+
+[AkkaSerializable(Manifest = "forward-stop-v1")]
+public sealed record ForwardStop([property: AkkaField(0)] string Run) : IStepCheckProtocol;
+
+public readonly union StopOutcome(StopSignalled, StopNotDelivered, CheckEnded);
+public readonly union StopAnswer(StopSignalled, StopNotDelivered);

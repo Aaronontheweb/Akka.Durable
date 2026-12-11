@@ -26,17 +26,26 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
         WorkItem work, bool isAnswer, object? answer, WorkGiveUpReason reason, Type? suppliedType = null)
     {
         ArgumentNullException.ThrowIfNull(work);
-        if (work.Inspect() is not StoredEffect issued)
-            throw new DurableTestException("Only registered effects deliver outcomes.");
-        var effect = _definition.EffectFor(issued.Effect.GetType());
         var (state, context) = Recover();
         var delivery = new WorkDelivery("test/1", 1);
+        context = context with { Work = delivery };
+        var stored = work.Inspect();
+        if (stored is StoredSignal signal && isAnswer && answer is WorkflowSignalStatus status)
+        {
+            var (value, argument) = signal.OutcomeFor(status);
+            return CheckDecision(state, value is null ? context.Ignore() :
+                _definition.DecideOutcome(state, _definition.ConvertSignalOutcome(value, argument), context));
+        }
+
+        if (stored is not StoredEffect issued)
+            throw new DurableTestException("Pass a WorkflowSignalStatus to WhenAnswered for a signal, or use a registered effect.");
+        var effect = _definition.EffectFor(issued.Effect.GetType());
         var outcome = isAnswer
             ? MapAnswer(effect, issued.Effect, answer, suppliedType)
             : (effect.GaveUp ?? throw new DurableTestException(
                 $"Effect {effect.EffectType} has no give-up mapping. Add gaveUp: to the Effect registration."))
                 (issued.Effect, new WorkGaveUp(reason, context.UtcNow, delivery));
-        var decision = _definition.DecideOutcome(state, outcome, context with { Work = delivery });
+        var decision = _definition.DecideOutcome(state, outcome, context);
         return CheckDecision(state, decision);
     }
 
@@ -113,6 +122,16 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
         WorkflowType<TInput, TSignal, TOutcome> workflow, WorkflowId id, TInput input)
         where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
         AssertStart((StoredStart)workflow.Start(id, input).Inspect());
+
+    /// <summary>Asserts that the decision starts a step workflow at this id and with this initial step.</summary>
+    public DeciderOutcome<TState, TCommand, TEvent> Start<
+        [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TStep,
+        [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TSignal,
+        [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TAnswer,
+        [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TOutcome>(
+        StepWorkflow<TStep, TSignal, TAnswer, TOutcome> workflow, WorkflowId id, TStep initial)
+        where TStep : notnull where TSignal : notnull where TAnswer : notnull where TOutcome : notnull =>
+        AssertStart((StoredStart)workflow.Start(id, initial).Inspect());
 
     private DeciderOutcome<TState, TCommand, TEvent> AssertStart(StoredStart expected)
     {

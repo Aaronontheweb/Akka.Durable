@@ -10,6 +10,14 @@ public sealed class StepWorkflowStartupSpecs
 {
     private static readonly WorkflowName Name = new("step-startup");
 
+    [Fact]
+    public void Building_a_step_requires_a_choice_between_enter_and_enterAll()
+    {
+        var error = Assert.Throws<ArgumentException>(() => new StepWorkflow<Checking, NoMessage, NoMessage, CheckedRun>(
+            Name, steps: steps => steps.Step<Checking>(enter: Issue, enterAll: step => [Issue(step)], final: true)));
+        Assert.Contains("Step<Checking> must pass only one of enter: and enterAll:.", error.Message);
+    }
+
     [Theory]
     [InlineData("missing registration", "Step<Checking> issues CheckEffect. Add Effect for CheckEffect to effects:.")]
     [InlineData("missing service", "Work 'CheckEffect' requires service Akka.Durable.Tests.Hosting.StepCheckService.")]

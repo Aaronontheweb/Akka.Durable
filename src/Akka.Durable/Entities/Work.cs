@@ -63,13 +63,14 @@ public sealed class WorkflowTarget<TSignal>
     public WorkItem Signal(TSignal signal, SignalWhenNotStarted whenNotStarted = SignalWhenNotStarted.Retry) =>
         new TargetWork(Request(signal, whenNotStarted), Retry.Default);
 
-    public WorkItem Signal(TSignal signal, object then) => Signal(signal, SignalWhenNotStarted.Retry, then);
-
-    /// <summary>Delivers the signal and passes an outcome record to the issuing entity after acknowledgement.</summary>
-    public WorkItem Signal(TSignal signal, SignalWhenNotStarted whenNotStarted, object then)
+    /// <summary>Delivers the signal and returns one of the two outcome records based on the acknowledgement status.</summary>
+    public WorkItem Signal(TSignal signal, object delivered, object notDelivered,
+        SignalWhenNotStarted whenNotStarted = SignalWhenNotStarted.Retry)
     {
-        ArgumentNullException.ThrowIfNull(then);
-        return new TargetWork(Request(signal, whenNotStarted) with { Then = then }, Retry.Default);
+        ArgumentNullException.ThrowIfNull(delivered);
+        ArgumentNullException.ThrowIfNull(notDelivered);
+        return new TargetWork(Request(signal, whenNotStarted) with { Delivered = delivered, NotDelivered = notDelivered },
+            Retry.Default);
     }
 
     internal SignalRequest Request(TSignal signal, SignalWhenNotStarted whenNotStarted)
@@ -87,7 +88,8 @@ internal sealed record AskRequest(EntityTypeName Type, EntityId Id, object Comma
 internal sealed record SignalRequest(WorkflowTypeName Type, WorkflowId Id, object Signal, Type SignalType,
     SignalWhenNotStarted WhenNotStarted, bool HasExplicitName) : WorkRequest
 {
-    internal object? Then { get; init; }
+    internal object? Delivered { get; init; }
+    internal object? NotDelivered { get; init; }
 }
 internal sealed record StartRequest(WorkflowTypeName Type, WorkflowId Id, object Input, Type InputType, bool HasExplicitName) : WorkRequest;
 
