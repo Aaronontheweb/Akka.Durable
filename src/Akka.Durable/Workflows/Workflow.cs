@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Akka.Durable;
 
 /// <summary>A C# workflow replays its input and recorded answers from the beginning of Run.</summary>
+[Obsolete("Durable await is removed in 0.2.0-beta.1. Use step workflows.")]
 public abstract class Workflow<TInput, TSignal, TOutcome> : WorkflowBase<TInput, TSignal, TOutcome>
     where TInput : notnull where TSignal : IUnion where TOutcome : notnull
 {

@@ -1,3 +1,5 @@
+// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
+#pragma warning disable CS0618
 using Akka.Durable.TestKit;
 using Akka.Hosting;
 using Microsoft.Extensions.DependencyInjection;

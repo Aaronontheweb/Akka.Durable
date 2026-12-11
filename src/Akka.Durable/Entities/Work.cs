@@ -55,18 +55,30 @@ public sealed class WorkflowTarget<TSignal>
 
     private readonly bool _hasExplicitName;
 
-    internal WorkflowTarget(WorkflowTypeName type, WorkflowId id, bool hasExplicitName) =>
-        (_type, _id, _hasExplicitName) = (type, id, hasExplicitName);
+    private readonly Func<TSignal, object>? _pack;
+
+    internal WorkflowTarget(WorkflowTypeName type, WorkflowId id, bool hasExplicitName, Func<TSignal, object>? pack = null) =>
+        (_type, _id, _hasExplicitName, _pack) = (type, id, hasExplicitName, pack);
 
     public WorkItem Signal(TSignal signal, SignalWhenNotStarted whenNotStarted = SignalWhenNotStarted.Retry) =>
         new TargetWork(Request(signal, whenNotStarted), Retry.Default);
+
+    /// <summary>Delivers the signal and returns one of the two outcome records based on the acknowledgement status.</summary>
+    public WorkItem Signal(TSignal signal, object delivered, object notDelivered,
+        SignalWhenNotStarted whenNotStarted = SignalWhenNotStarted.Retry)
+    {
+        ArgumentNullException.ThrowIfNull(delivered);
+        ArgumentNullException.ThrowIfNull(notDelivered);
+        return new TargetWork(Request(signal, whenNotStarted) with { Delivered = delivered, NotDelivered = notDelivered },
+            Retry.Default);
+    }
 
     internal SignalRequest Request(TSignal signal, SignalWhenNotStarted whenNotStarted)
     {
         ArgumentNullException.ThrowIfNull(signal);
         if (whenNotStarted is not (SignalWhenNotStarted.Retry or SignalWhenNotStarted.Acknowledge))
             throw new ArgumentOutOfRangeException(nameof(whenNotStarted));
-        return new SignalRequest(_type, _id, signal, typeof(TSignal), whenNotStarted, _hasExplicitName);
+        return new SignalRequest(_type, _id, _pack is null ? signal : _pack(signal), typeof(TSignal), whenNotStarted, _hasExplicitName);
     }
 }
 
@@ -74,7 +86,11 @@ internal abstract record WorkRequest;
 internal sealed record EffectRequest(object Effect) : WorkRequest;
 internal sealed record AskRequest(EntityTypeName Type, EntityId Id, object Command, Type CommandType, Type ReplyType) : WorkRequest;
 internal sealed record SignalRequest(WorkflowTypeName Type, WorkflowId Id, object Signal, Type SignalType,
-    SignalWhenNotStarted WhenNotStarted, bool HasExplicitName) : WorkRequest;
+    SignalWhenNotStarted WhenNotStarted, bool HasExplicitName) : WorkRequest
+{
+    internal object? Delivered { get; init; }
+    internal object? NotDelivered { get; init; }
+}
 internal sealed record StartRequest(WorkflowTypeName Type, WorkflowId Id, object Input, Type InputType, bool HasExplicitName) : WorkRequest;
 
 internal sealed record TargetWork(WorkRequest Target, RetryPolicy RetryPolicy) : WorkItem

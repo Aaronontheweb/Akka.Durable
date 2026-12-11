@@ -14,10 +14,16 @@ internal static class EntityWorkTypes
         .Select(field => (OpCode)field.GetValue(null)!)
         .ToDictionary(code => code.Value);
 
+    internal static IEnumerable<Type> IssuedBy(MethodInfo decide) =>
+        CallsFrom(decide)
+            .Where(target => target.DeclaringType == typeof(Work) && target.Name == nameof(Work.Issue))
+            .Select(target => target.GetGenericArguments()[0])
+            .Where(effect => !effect.ContainsGenericParameters && !effect.IsAbstract && effect != typeof(object));
+
     // slopwatch-ignore: SW002 This optional check resolves only method tokens already referenced by compiled application code.
     [UnconditionalSuppressMessage("Trimming", "IL2026",
         Justification = "The scan is for IL builds. Missing or unavailable code is validated on issue.")]
-    internal static IEnumerable<Type> IssuedBy(MethodInfo decide)
+    internal static IEnumerable<MethodBase> CallsFrom(MethodInfo decide)
     {
         if (!RuntimeFeature.IsDynamicCodeSupported)
             yield break;
@@ -43,13 +49,8 @@ internal static class EntityWorkTypes
                     method.Module.ResolveMethod(BitConverter.ToInt32(bytes, index), typeArguments, methodArguments) is { } target)
                 {
                     var owner = target.DeclaringType;
-                    if (owner == typeof(Work) && target.Name == nameof(Work.Issue) &&
-                        target.GetGenericArguments() is [var effect] &&
-                        !effect.ContainsGenericParameters && !effect.IsAbstract && effect != typeof(object))
-                    {
-                        yield return effect;
-                    }
-                    else if (owner is not null && owner.Assembly != library &&
+                    yield return target;
+                    if (owner is not null && owner.Assembly != library &&
                         (owner.Assembly == decide.Module.Assembly || owner.Assembly.GetReferencedAssemblies().Any(reference => reference.Name == library.GetName().Name)))
                     {
                         pending.Push(target);

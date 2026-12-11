@@ -277,7 +277,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         // State query, handled outside TCommand so Decide never sees it. Akka.Persistence stashes
         // incoming messages until the current decision completes. A work result can arrive after the read.
         // Must precede Command<TCommand> for the same reason as ReminderEnvelope.
-        Command<GetEntityState>(_ => Sender.Tell(new EntityStateReply(State!, LastSequenceNr)));
+        Command<GetEntityState>(_ => Sender.Tell(new EntityStateReply(StateForRead(), LastSequenceNr)));
 
         // A state subscription. Registering and the first snapshot are one message, so no write falls between them.
         // Stashed like the read, so the first snapshot is the state the read would return.
@@ -290,6 +290,11 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             .Select(group => new PendingWorkGroup(group.Key, group.Count()))])));
 
         // Before Command<TCommand>: a command that travels with headers is unwrapped here.
+        if (_definition.StepWorkflow is not null)
+        {
+            Command<RunStart>(request => StartStepRun(request, Sender, headers: null));
+            Command<RunSignal>(signal => SignalStepRun(signal, Sender, headers: null));
+        }
         Command<Carried>(carried => HandleForeign(carried.Command, Sender, carried.Headers));
         Command<RunEntityAsk>(asked => HandleWorkflowAsk(asked, Sender, headers: null));
 
@@ -396,6 +401,12 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             return;
         }
 
+        if (envelope.Message is StepWake wake && _definition.StepWorkflow is not null)
+        {
+            WakeStepRun(wake, envelope);
+            return;
+        }
+
         // Handled.Schedule only accepts TCommand, so the payload was a TCommand when it was scheduled.
         // The check still guards against a payload that changed type in reminder storage.
         if (envelope.Message is TCommand command)
@@ -413,6 +424,25 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     /// <summary>Unwraps a carried command and its headers, or adapts a message accepted by this definition.</summary>
     private void HandleForeign(object message, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {
+        if (_definition.StepWorkflow is not null)
+        {
+            switch (message)
+            {
+                case RunStart start:
+                    StartStepRun(start, origin, headers);
+                    break;
+                case RunSignal signal:
+                    SignalStepRun(signal, origin, headers);
+                    break;
+                default:
+                    if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
+                        origin.Tell(new Status.Failure(new ArgumentException(
+                            $"Step workflow [{EntityType.Value}] accepts signals through its run ref. Work answers come from recorded work.")), Self);
+                    Unhandled(message);
+                    break;
+            }
+            return;
+        }
         if (message is RunEntityAsk asked)
         {
             HandleWorkflowAsk(asked, origin, headers);
@@ -490,9 +520,12 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     /// <param name="trigger">What started the decision and which command it decided, for the observers.</param>
     /// <param name="records">Library records that settle work or start an attempt.</param>
     /// <param name="then">Runs last, after the effects. Used to decide the next give-up after recovery.</param>
+    /// <param name="continuation">A completed work result to hold if the decision could not commit.</param>
+    /// <param name="thenOnFailure">Continues recovery after a failed decision, when applicable.</param>
     private void Commit(
         Handled<TCommand, TEvent> handled, IActorRef origin, ReminderEnvelope? reminder, Trigger trigger,
-        ImmutableArray<object> records = default, Action? then = null)
+        ImmutableArray<object> records = default, Action? then = null, ContinueWork? continuation = null,
+        Action? thenOnFailure = null)
     {
         if (handled.RetryRequested)
             throw new InvalidOperationException("Use ctx.RetryLater() only when deciding a work answer.");
@@ -502,64 +535,96 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
         var now = _timeProvider.Now;
         var issued = new List<IssuedWork>();
-        foreach (var effect in effects)
-            if (effect is WorkEffect work)
-            {
-                try
-                {
+        try
+        {
+            foreach (var effect in effects)
+                if (effect is WorkEffect work)
                     issued.Add(new IssuedWork(Issue(work.Work, now, trigger.Headers)));
-                }
-                catch (InvalidOperationException error)
-                {
-                    _log.Error(error, "Could not issue work for entity {0}.", PersistenceId);
-                    if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
-                        origin.Tell(new Status.Failure(error), Self);
-                    if (reminder is not null)
-                        NackReminder(reminder, error.Message);
-                    StopIfRequested();
-                    return;
-                }
-            }
+        }
+        catch (InvalidOperationException error)
+        {
+            Failed(error, retryDecision: false);
+            return;
+        }
 
         var earliestIssued = issued.Select(item => NextAttemptAt(now, PolicyOf(item.Record), 1))
             .DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
-        if (earliestIssued != DateTimeOffset.MaxValue && (!_wakeStored || earliestIssued < _wakeDue))
+        var storeWake = earliestIssued != DateTimeOffset.MaxValue && (!_wakeStored || earliestIssued < _wakeDue);
+
+        if (storeWake || effects.Any(IsSchedule))
         {
-            // The wake is stored before the write, so no crash can leave work with nothing to wake the entity.
-            // Inside a stashing defer, so no other command is decided in between.
-            var others = NextWake();
-            var due = earliestIssued < others ? earliestIssued : others;
             RunWhileStashing(async () =>
             {
                 try
                 {
-                    await StoreWakeAsync(due);
+                    foreach (var effect in effects)
+                        if (IsSchedule(effect))
+                            await ChangeTimerAsync(effect, trigger.Headers);
+                    if (storeWake)
+                    {
+                        var others = NextWake();
+                        await StoreWakeAsync(earliestIssued < others ? earliestIssued : others);
+                    }
                 }
-                catch (Exception error)
+                catch (Exception error) when (!_lifetime.IsCancellationRequested)
                 {
-                    _log.Error(error, "Entity [{0}/{1}] could not store the reminder that wakes it after a crash, so " +
-                                      "the decision that issues work is not journaled and the command fails.",
-                        EntityType.Value, _entityId.Value);
-                    if (!origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
-                        origin.Tell(new Status.Failure(error), Self);
-                    if (reminder is not null) NackReminder(reminder, "The wake reminder could not be stored");
-                    StopIfRequested();
-                    then?.Invoke();
+                    Failed(error, retryDecision: true);
                     return;
                 }
 
-                Write(events, effects, issued, records, origin, reminder, then, trigger);
+                Write(events, effects, issued, records, origin, reminder, then, trigger, JournalFailed);
             });
             return;
         }
 
-        Write(events, effects, issued, records, origin, reminder, then, trigger);
+        Write(events, effects, issued, records, origin, reminder, then, trigger, JournalFailed);
+
+        // A journal failure stops or rejects a tell as before. An Ask has a temporary reply address.
+        void JournalFailed(Exception error, bool retryDecision) =>
+            Failed(error, retryDecision, notify: _definition.StepWorkflow is not null || origin.Path.Parent?.Name == "temp",
+                continueRecovery: retryDecision);
+
+        void Failed(Exception error, bool retryDecision, bool notify = true, bool continueRecovery = true)
+        {
+            _log.Error(error, "Entity [{0}] could not commit the decision.", PersistenceId);
+            if (notify && !origin.IsNobody() && !origin.Equals(Context.System.DeadLetters))
+                origin.Tell(new Status.Failure(error), Self);
+            if (reminder is not null) NackReminder(reminder, error.Message);
+            if (retryDecision && continuation is { } retry)
+                HoldOutcome(retry);
+            StopIfRequested();
+            if (continueRecovery) thenOnFailure?.Invoke();
+        }
+    }
+
+    private static bool IsSchedule(EntityEffect effect) => effect is ScheduleEffect or ScheduleRecurringEffect;
+
+    private Action<Exception, bool>? _writeFailed;
+
+    protected override void OnPersistRejected(Exception cause, object @event, long sequenceNr)
+    {
+        ReportWriteFailure(cause, retryDecision: true);
+        base.OnPersistRejected(cause, @event, sequenceNr);
+    }
+
+    protected override void OnPersistFailure(Exception cause, object @event, long sequenceNr)
+    {
+        // The journal could have accepted the batch. Akka.Persistence stops this incarnation.
+        ReportWriteFailure(cause, retryDecision: false);
+        base.OnPersistFailure(cause, @event, sequenceNr);
+    }
+
+    private void ReportWriteFailure(Exception cause, bool retryDecision)
+    {
+        var failed = _writeFailed;
+        _writeFailed = null;
+        failed?.Invoke(cause, retryDecision);
     }
 
     private void Write(
         ImmutableArray<TEvent> events, ImmutableArray<EntityEffect> effects, List<IssuedWork> issued,
         ImmutableArray<object> records, IActorRef origin, ReminderEnvelope? reminder, Action? then,
-        Trigger trigger)
+        Trigger trigger, Action<Exception, bool> failed)
     {
         var batch = ImmutableArray.CreateBuilder<object>(events.Length + (records.IsDefault ? 0 : records.Length) + issued.Count);
         foreach (var @event in events) batch.Add(@event!);
@@ -575,7 +640,14 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         if (batch.Count == 0)
             RunWhileStashing(Complete);
         else
-            PersistAll(batch.ToImmutable(), ApplyEntry, onComplete: () => RunWhileStashing(Complete));
+        {
+            _writeFailed = failed;
+            PersistAll(batch.ToImmutable(), ApplyEntry, onComplete: () =>
+            {
+                _writeFailed = null;
+                RunWhileStashing(Complete);
+            });
+        }
 
         void ApplyEntry(object entry)
         {
@@ -592,15 +664,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
                     Track(attempt);
                     break;
                 case WorkSettled settled:
-                    if (_pending.Remove(settled.Id, out var finished))
-                    {
-                        Forget(settled.Id);
-                        _workAlerts.Remove(settled.Id);
-                        var stage = (WorkStage)settled.Stage;
-                        if (stage is WorkStage.GaveUp or WorkStage.OutcomeUnknown)
-                            EntityMetrics.WorkGaveUp(EntityType, finished.Work.Operation);
-                        ObserveWork(settled.Id, finished.Work, stage, finished.Attempt);
-                    }
+                    ApplySettlement(settled);
                     break;
                 default:
                     Apply((TEvent)entry);
@@ -638,6 +702,17 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             StopIfRequested();
             then?.Invoke();
         }
+    }
+
+    private void ApplySettlement(WorkSettled settled)
+    {
+        if (!_pending.Remove(settled.Id, out var finished)) return;
+        Forget(settled.Id);
+        _workAlerts.Remove(settled.Id);
+        var stage = (WorkStage)settled.Stage;
+        if (stage is WorkStage.GaveUp or WorkStage.OutcomeUnknown)
+            EntityMetrics.WorkGaveUp(EntityType, finished.Work.Operation);
+        ObserveWork(settled.Id, finished.Work, stage, finished.Attempt);
     }
 
     private DateTimeOffset NextAttemptAt(DateTimeOffset start, RetryPolicy policy, int attempt) =>
@@ -843,14 +918,17 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
                 case ScheduleEffect:
                 case ScheduleRecurringEffect:
-                case CancelTimerEffect:
+                    break;
+
+                case CancelTimerEffect cancel:
                     try
                     {
                         await ChangeTimerAsync(effect, headers);
                     }
                     catch (Exception error) when (!_lifetime.IsCancellationRequested)
                     {
-                        return error;
+                        if (_definition.StepWorkflow is null) return error;
+                        _log.Warning(error, "Could not cancel the stale step wake {0} for {1}.", cancel.Key, PersistenceId);
                     }
                     break;
 
@@ -1070,6 +1148,9 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     {
         /// <summary>No command and no events: a write of library records only.</summary>
         public static Trigger None => default;
+        public static Trigger WithHeaders(ImmutableDictionary<string, string>? headers) => None with { Headers = headers };
+        public static Trigger ForWake(string key, ImmutableDictionary<string, string>? headers) =>
+            new(CauseKind.Timer, key, 0, default, false, headers);
 
         public static Trigger FromCommand(TCommand command, ImmutableDictionary<string, string>? headers) =>
             new(CauseKind.Command, null, 0, command, true, headers);
@@ -1187,13 +1268,15 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     /// Adds a watcher to the subscribers, watches it, and sends it the current state. A second subscribe from the
     /// same watcher only sends the state again.
     /// </summary>
+    private object StateForRead() => State is StepRunState run ? run.View : State!;
+
     private void Subscribe(IActorRef subscriber)
     {
         if (subscriber.IsNobody() || subscriber.Equals(Context.System.DeadLetters)) return;
 
         if ((_subscribers ??= []).Add(subscriber))
             Context.Watch(subscriber);
-        subscriber.Tell(new EntityStateReply(State!, LastSequenceNr), Self);
+        subscriber.Tell(new EntityStateReply(StateForRead(), LastSequenceNr), Self);
     }
 
     /// <summary>Sends the state to each subscriber. One message for all of them.</summary>
@@ -1202,7 +1285,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     {
         if (_subscribers is not { Count: > 0 }) return;
 
-        var snapshot = new EntityStateReply(State!, LastSequenceNr);
+        var snapshot = new EntityStateReply(StateForRead(), LastSequenceNr);
         foreach (var subscriber in _subscribers)
             subscriber.Tell(snapshot, Self);
     }

@@ -108,6 +108,7 @@ module WorkflowHosting =
 
     type AkkaConfigurationBuilder with
         /// Hosts an F# workflow and binds its declared payloads. List extra F# call payload types together.
+        [<Obsolete("Durable await is removed in 0.2.0-beta.1. Use step workflows.")>]
         member builder.WithFSharpWorkflow
             (workflow: WorkflowType<'Input, 'Signal, 'Outcome>, ?callPayloads: Type array,
              ?sharding: ShardedHosting, ?options: EntityOptions) =

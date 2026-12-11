@@ -130,6 +130,6 @@ type FSharpWorkflow<'Input, 'Signal, 'Outcome when 'Input : not null and 'Signal
         this.Run(input, FSharpWorkflowContext(context))
 
     // Only this assembly can call the core factory through InternalsVisibleTo.
-    [<NoCompilerInlining>]
+    [<NoCompilerInlining; Obsolete("Durable await is removed in 0.2.0-beta.1. Use step workflows.")>]
     static member Define<'Workflow when 'Workflow :> FSharpWorkflow<'Input, 'Signal, 'Outcome>>(name: string) =
         WorkflowBase<'Input, 'Signal, 'Outcome>.DefineWorkflow<'Workflow>(name)

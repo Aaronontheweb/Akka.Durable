@@ -52,6 +52,8 @@ scenario.Given(new BookingStarted())
 
 Use `WhenAnswered(work)` for a handler that returns `Task` and maps completion to an outcome. Use `WhenWorkGaveUp(work, reason)` for give-up. If `OnOutcome` requests another attempt, check `RetryRequested`. Use `.Ask`, `.Signal` and `.Start` to check the target and payload of other kinds of work.
 
+For a step workflow, pass its definition, run ID and initial step record to `.Start`. See the [step start assertion](step-workflows.md#test-a-step). Pass `WhenAnswered(work, WorkflowSignalStatus.Closed)` to test the `notDelivered:` outcome of a signal to a closed run.
+
 `Given` creates a new scenario with the supplied events. You can use the original scenario for another test branch.
 
 Use `ThenIgnored`, `ThenUnhandled` or `ThenStashed` to check how the decider handles a message. Use `ThenPersisted` or `ThenNothingPersisted` to check events. Use `ThenNoWork` to check that it issues no durable work. `ThenEffects` checks the types of the remaining effects in order and excludes replies and failures sent to the asker. Use `ThenReplied` to check a reply value. Use `ThenFailed(reason)` or `ThenFailed(predicate)` to check an ask failure.

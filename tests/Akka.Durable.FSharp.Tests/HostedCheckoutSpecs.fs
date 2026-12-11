@@ -1,5 +1,7 @@
 module Akka.Durable.FSharp.Tests.HostedCheckoutSpecs
 
+#nowarn "44" // These tests exercise the durable-await compatibility API.
+
 open System
 open System.Collections.Concurrent
 open System.IO

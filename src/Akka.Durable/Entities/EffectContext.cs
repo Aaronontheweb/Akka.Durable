@@ -59,6 +59,7 @@ public sealed class EffectContext
     }
 
     /// <summary>Starts a durable workflow and waits for its recorded outcome.</summary>
+    [Obsolete("Durable await is removed in 0.2.0-beta.1. Use step workflows.")]
     public async Task<TOutcome> Start<TInput, TSignal, TOutcome>(
         WorkflowType<TInput, TSignal, TOutcome> workflow, WorkflowId id, TInput input)
         where TInput : notnull where TSignal : notnull where TOutcome : notnull
@@ -77,7 +78,9 @@ public sealed class EffectContext
             CancellationToken).ConfigureAwait(false);
         if (started.Finished is not { } finished)
             throw new WorkflowOutcomePending();
-        return WorkValues.Decode(finished.Outcome) is TOutcome outcome && outcome is not IUnion { Value: null } ? outcome :
+        var result = WorkValues.Decode(finished.Outcome);
+        if (result is not null && route.PackOutcome is { } pack) result = pack(result);
+        return result is TOutcome outcome && outcome is not IUnion { Value: null } ? outcome :
             throw new InvalidOperationException($"Workflow '{request.Type.Value}' returned an invalid {typeof(TOutcome)} outcome.");
     }
 

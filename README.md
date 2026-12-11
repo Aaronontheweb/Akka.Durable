@@ -101,7 +101,11 @@ The effect and the event commit together. The default policy retries until the h
 
 ## Run a durable workflow
 
-A workflow uses an `async Durable<TOutcome>` method. Its journal keeps the answers to service calls, entity asks, signals, deadlines and child workflows. A restart runs the method again from its input with those answers. A typed signal union lets the compiler check how a wait handles each outcome. See the [workflow tutorial](docs/workflow-tutorial.md).
+A step workflow keeps its current step as a record. On entry it can issue work or set a durable wait. Answers, outside signals and wakes can move the run to another step or finish it. See [Step workflows](docs/step-workflows.md).
+
+Use the same `Step<TCase>` method for one entry work item (`enter:`) or several (`enterAll:`). When an entity needs an outcome from a workflow signal, pass both `delivered:` and `notDelivered:`.
+
+In tests, use `.Start(workflow, id, initialStep)` to check an entity's start decision. Set the hosted test clock with `AdvanceClockTo` before starting a run to control its first wait.
 
 ## Feed a stream. Start a workflow per element.
 
@@ -173,6 +177,7 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 | [Sending commands](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/sending-commands.md) | Entity refs, `Ask` and `Tell`, and entity IDs inside messages. |
 | [Reading state](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md) | State-aware refs, and what a state read sees. |
 | [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it) | `WaitForStateAsync` and `WatchStateAsync`, and what a state subscription guarantees. |
+| [Step workflows](docs/step-workflows.md) | Define, start and test a workflow whose steps are records. |
 | [Workflows](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflows.md) | Start, signal and inspect a durable run. |
 | [Workflow tutorial](docs/workflow-tutorial.md) | Collect a card payment through a workflow. |
 | [Write an entity in F#](docs/entities-in-fsharp.md) | Define an entity and handle effect outcomes with F# unions. |

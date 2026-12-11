@@ -143,6 +143,12 @@ public record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.
     }
 
     internal virtual Type? OutcomeType => null;
+
+    internal StepEngine? StepWorkflow { get; init; }
+
+    internal virtual object ConvertSignalOutcome(object outcome, string argument) =>
+        throw new InvalidOperationException($"Entity [{TypeName.Value}] cannot use {argument}: on a signal. " +
+            $"Declare an outcome type and OnOutcome on EntityDefinition. Received [{outcome.GetType()}].");
     internal virtual MethodInfo? OutcomeMethod => null;
 
     internal virtual Decision<TCommand, TEvent> DecideOutcome(
@@ -181,7 +187,7 @@ public record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.
 }
 
 /// <summary>An entity with a separate protocol and decision function for effect outcomes.</summary>
-public sealed record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent, TOutcome>
+public sealed record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TOutcome>
     : EntityDefinition<TState, TCommand, TEvent>
     where TOutcome : notnull
 {
@@ -217,6 +223,21 @@ public sealed record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyC
     }
 
     internal override Type OutcomeType => typeof(TOutcome);
+
+    internal override object ConvertSignalOutcome(object outcome, string argument)
+    {
+        try
+        {
+            return ReplyCommand<TOutcome>.ConvertCase(outcome, "outcome type") is { } result and not IUnion { Value: null }
+                ? result
+                : throw new InvalidOperationException("The outcome was uninitialized.");
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new InvalidOperationException($"Entity [{TypeName.Value}] signal {argument}: requires a case of outcome type " +
+                $"[{typeof(TOutcome)}]. Received [{outcome.GetType()}].", error);
+        }
+    }
     internal override MethodInfo OutcomeMethod => OnOutcome?.Method ??
         throw new InvalidOperationException($"Entity [{TypeName.Value}] requires an OnOutcome function.");
 

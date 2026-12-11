@@ -208,6 +208,8 @@ public sealed class WorkContractSpecs
     }
 
     private const string CallRace = """
+        // slopwatch-ignore: SW002 This source sample tests the durable-await compatibility API.
+        #pragma warning disable CS0618
         using System;
         using System.Threading.Tasks;
         using Akka.Durable;
@@ -252,6 +254,57 @@ public sealed class WorkContractSpecs
         Assert.Contains(Problems(Compile(missing).Compilation), diagnostic => diagnostic.Id is "CS1503" or "CS7036");
     }
 
+    [Fact]
+    public void A_step_work_answer_cannot_be_sent_as_a_signal()
+    {
+        const string valid = """
+            using Akka.Durable;
+            public sealed record Initial;
+            public sealed record ExternalSignal;
+            public sealed record WorkAnswer;
+            public sealed record Outcome;
+            public readonly union Signals(ExternalSignal);
+            public readonly union Answers(WorkAnswer);
+            public static class Caller
+            {
+                private static readonly StepWorkflow<Initial, Signals, Answers, Outcome> Workflow =
+                    new(new WorkflowName("compile-step"), steps: steps => steps.Step<Initial>(
+                        on: on => on.Signal<ExternalSignal>((_, _, ctx) => ctx.Finish(new Outcome()))));
+
+                public static WorkItem Signal() => Workflow.Of(new WorkflowId("run")).Signal(new ExternalSignal());
+            }
+            """;
+        Assert.Empty(Problems(Compile(valid).Compilation));
+        var invalid = valid.Replace("Signal(new ExternalSignal())", "Signal(new WorkAnswer())", StringComparison.Ordinal);
+        var problem = Assert.Single(Problems(Compile(invalid).Compilation));
+        Assert.Equal("CS1503", problem.Id);
+        Assert.Contains("Signals", problem.GetMessage());
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(", delivered: new Delivered(), notDelivered: new NotDelivered()", true)]
+    [InlineData(", delivered: new Delivered()", false)]
+    [InlineData(", notDelivered: new NotDelivered()", false)]
+    public void Signal_outcome_arguments_are_required_together(string arguments, bool valid)
+    {
+        var source = $$"""
+            using Akka.Durable;
+            public sealed record Notice;
+            public sealed record Delivered;
+            public sealed record NotDelivered;
+            public static class Caller
+            {
+                public static WorkItem Signal(WorkflowTarget<Notice> target) => target.Signal(new Notice(){{arguments}});
+            }
+            """;
+        var problems = Problems(Compile(source).Compilation);
+        if (valid)
+            Assert.Empty(problems);
+        else
+            Assert.Contains(Assert.Single(problems).Id, new[] { "CS7036", "CS1739" });
+    }
+
     private static (CSharpCompilation Compilation, SyntaxTree Caller) Compile(string source)
     {
         var options = new CSharpParseOptions(LanguageVersion.Preview);
@@ -267,6 +320,8 @@ public sealed class WorkContractSpecs
         compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
     private const string Workflows = """
+        // slopwatch-ignore: SW002 This source sample tests the durable-await compatibility API.
+        #pragma warning disable CS0618
         using System;
         using System.Threading.Tasks;
         using Akka.Durable;

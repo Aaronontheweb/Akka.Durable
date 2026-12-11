@@ -2,6 +2,8 @@
 
 **Breaking changes from 0.2.0-alpha.8**
 
+* **Reminder write order.** The engine stores a new reminder before it writes the decision. It cancels an old reminder after the write. A failed write can leave an extra reminder. Entity commands from those reminders use the current state.
+* **Durable await is obsolete.** It keeps working in alpha.9 and is removed in 0.2.0-beta.1. Use step workflows for new runs.
 * **Askable command marker.** Keep `IReplies<TCommand, TReply>` on the case and remove `ToCommand`. The host checks how the case becomes a command at startup.
 * **Effect registration.** Pass handlers through the definition constructor's `effects:` argument. The definition no longer has `Effect` or `WorkflowEffect` methods.
 * **Decision return type.** Every factory on `ctx` returns `Decision<TCommand, TEvent>`.
@@ -11,6 +13,9 @@
 * **Effect guards.** Use `guard:` to pass a guard to an effect registration in C# or F#.
 * **Work observations.** Observers receive `RetryScheduled` between attempts. It carries the time when the next attempt becomes eligible. Use `work.Stage.IsSettled()` to identify terminal stages.
 
+* **Step workflows.** Define steps as records. Moves, entry work and finishes run on the entity engine. Use `WithStepWorkflow` to host a definition and `StepScenario` to test it. One `Step<TCase>` method takes `enter:` for one item or `enterAll:` for a list. F# can infer the handler parameter from the step type.
+* **Signal acknowledgements.** Pass both `delivered:` and `notDelivered:` to handle a signal acknowledgement. The entity gets `delivered:` for accepted, duplicate and parked signals. It gets `notDelivered:` for a closed run or an acknowledged missing run. Signal work uses the `durable-stored-signal-v4` manifest.
+* **Step workflow tests.** Use `.Start(workflow, id, initialStep)` to check a start from an entity. `AdvanceClockTo` sets the time used by the first wait even when called before the run starts.
 * **Fail the asker.** Use `Fail(request, reason)` to fail a waiting `Ask` from a decision or outcome. Use `ThenFailed` to check the reason in a scenario.
 * **Inspect registered effects.** Read `RegisteredEffects` for manifests, retry settings, guards, give-up mappers and deadlines.
 * **Find missing services at startup.** The startup error lists all missing effect services by entity. Pass a service provider to `DeciderScenario.For` for the same check.

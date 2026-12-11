@@ -132,6 +132,7 @@ public static class DurableEntityHostingExtensions
     {
         public Dictionary<string, EntitySurface> Entities { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (Type Implementation, bool HasExplicitName)> Workflows { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, (StepEngine Engine, Func<Type, string?> Manifest)> StepWorkflows { get; } = new(StringComparer.Ordinal);
         public HashSet<Type> Containers { get; } = [];
     }
 
@@ -168,7 +169,8 @@ public static class DurableEntityHostingExtensions
         Func<string, Props> EntityProps(ActorSystem system, IDependencyResolver resolver)
         {
             var services = resolver.GetService<IServiceProvider>();
-            ITimeProvider time = system.Scheduler;
+            ITimeProvider time = definition.StepWorkflow is null ? system.Scheduler :
+                services.GetService<ITimeProvider>() ?? system.Scheduler;
             return entityId =>
             {
                 var id = new EntityId(entityId);
@@ -199,7 +201,8 @@ public static class DurableEntityHostingExtensions
         // System.Object serializer: events, snapshots, reminders and remote commands all serialize.
         builder.WithActors((system, _) =>
         {
-            EnsureSerializable(system, "Durable entity", definition.TypeName, typeof(TState), typeof(TCommand), typeof(TEvent));
+            if (definition.StepWorkflow is null)
+                EnsureSerializable(system, "Durable entity", definition.TypeName, typeof(TState), typeof(TCommand), typeof(TEvent));
             foreach (var effect in definition.Effects.Values)
                 EnsureSerializable(system, "Durable entity effect", definition.TypeName, effect.EffectType);
             EntityMetrics.Initialize();

@@ -1,5 +1,7 @@
 # Workflow tutorial
 
+Durable await is obsolete and is removed in 0.2.0-beta.1. See [Step workflows](step-workflows.md).
+
 The [invoice tutorial](invoice-tutorial.md) shows how an invoice accepts payment. This page adds a short process that arranges card collection and waits for the payment intent to report a result. The payment intent still decides whether it can charge the card.
 
 ## Describe the process

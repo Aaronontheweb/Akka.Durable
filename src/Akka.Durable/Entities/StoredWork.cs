@@ -40,7 +40,7 @@ public sealed record StoredAsk(
 }
 
 /// <summary>A signal to a workflow.</summary>
-[AkkaSerializable(Manifest = "durable-stored-signal-v3")]
+[AkkaSerializable(Manifest = "durable-stored-signal-v4")]
 public sealed record StoredSignal(
     [property: AkkaField(0)] string WorkflowType,
     [property: AkkaField(1)] string WorkflowId,
@@ -48,6 +48,25 @@ public sealed record StoredSignal(
     [property: AkkaField(3)] StoredWorkOptions Options,
     [property: AkkaField(4)] SignalWhenNotStarted WhenNotStarted = SignalWhenNotStarted.Retry) : IStoredWork, IDurableEntityProtocol
 {
+    /// <summary>The application outcome for an accepted, duplicate or parked signal.</summary>
+    [AkkaField(5)]
+    public object? Delivered { get; init; }
+
+    /// <summary>The application outcome for a closed or acknowledged unstarted run.</summary>
+    [AkkaField(6)]
+    public object? NotDelivered { get; init; }
+
+    internal (object? Value, string Argument) OutcomeFor(WorkflowSignalStatus status) => status switch
+    {
+        WorkflowSignalStatus.Accepted or WorkflowSignalStatus.Duplicate or WorkflowSignalStatus.Parked =>
+            (WorkValues.Decode(Delivered), "delivered"),
+        WorkflowSignalStatus.NotStarted when WhenNotStarted == SignalWhenNotStarted.Retry =>
+            throw new InvalidOperationException($"Workflow '{WorkflowType}/{WorkflowId}' has not started."),
+        WorkflowSignalStatus.Closed or WorkflowSignalStatus.NotStarted =>
+            (WorkValues.Decode(NotDelivered), "notDelivered"),
+        _ => throw new ArgumentOutOfRangeException(nameof(status), status, "Unknown workflow signal status."),
+    };
+
     public string Operation => $"{WorkflowType}.Signal";
 }
 

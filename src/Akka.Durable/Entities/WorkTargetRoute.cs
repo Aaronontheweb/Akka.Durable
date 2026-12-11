@@ -7,7 +7,8 @@ using Akka.Cluster.Sharding;
 namespace Akka.Durable;
 
 internal sealed record WorkTargetRoute(IActorRef Actor, Type Protocol, Type? Input = null, Type? Outcome = null,
-    Action? ValidateStart = null, HeaderPropagation? Headers = null, bool IsTemporary = false)
+    Action? ValidateStart = null, HeaderPropagation? Headers = null, bool IsTemporary = false,
+    StepEngine? Step = null, Func<object, object>? PackOutcome = null)
 {
     private static readonly ConditionalWeakTable<ActorSystem, ConcurrentDictionary<(bool Workflow, string Type), WorkTargetRoute>>
         Routes = new();
@@ -22,7 +23,7 @@ internal sealed record WorkTargetRoute(IActorRef Actor, Type Protocol, Type? Inp
     {
         if (Routes.GetOrCreateValue(system).TryGetValue((workflow, name), out var route))
             return route;
-        var registration = workflow ? "WithDurableWorkflow" : "WithDurableEntity";
+        var registration = workflow ? "WithStepWorkflow or WithDurableWorkflow" : "WithDurableEntity";
         throw new InvalidOperationException($"Durable work target '{name}' is missing. Host it using {registration}.");
     }
 

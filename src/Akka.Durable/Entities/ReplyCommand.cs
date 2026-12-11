@@ -20,7 +20,8 @@ internal static class ReplyCommand
 
 internal static class ReplyCommand<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>
 {
-    private sealed record Conversion(Func<object, TCommand>? Apply, string? Error = null);
+    private const string CommandProtocol = "command protocol";
+    private sealed record Conversion(Func<object, TCommand>? Apply, int Matches = 0);
 
     private static readonly ConcurrentDictionary<Type, Lazy<Conversion>> Conversions = new();
     private static readonly Lazy<string[]> Problems = new(Scan);
@@ -28,9 +29,19 @@ internal static class ReplyCommand<[DynamicallyAccessedMembers(ReplyCommand.Conv
     internal static TCommand Convert<TReply>(IReplies<TCommand, TReply> command) where TReply : notnull
     {
         ArgumentNullException.ThrowIfNull(command);
-        var conversion = ForCase(command.GetType());
-        return conversion.Apply is { } apply ? apply(command) : throw new InvalidOperationException(conversion.Error);
+        return ConvertCase(command);
     }
+
+    internal static TCommand ConvertCase(object value) => ConvertCase(value, CommandProtocol);
+
+    internal static TCommand ConvertCase(object value, string typeDescription)
+    {
+        var conversion = ForCase(value.GetType());
+        return conversion.Apply is { } apply ? apply(value) :
+            throw new InvalidOperationException(DescribeError(value.GetType(), typeDescription, conversion.Matches));
+    }
+
+    internal static bool CanConvert(Type type) => ForCase(type).Apply is not null;
 
     internal static IReadOnlyList<string> FindProblems() => Problems.Value;
 
@@ -42,8 +53,9 @@ internal static class ReplyCommand<[DynamicallyAccessedMembers(ReplyCommand.Conv
     private static string[] Scan() =>
         typeof(TCommand).Assembly.GetTypes()
             .Where(IsReplyCase)
-            .Select(type => ForCase(type).Error)
-            .OfType<string>()
+            .Select(type => (Type: type, Conversion: ForCase(type)))
+            .Where(problem => problem.Conversion.Apply is null)
+            .Select(problem => DescribeError(problem.Type, CommandProtocol, problem.Conversion.Matches))
             .ToArray();
 
     // slopwatch-ignore: SW002 Startup checks retained marker interfaces. Conversion members are rooted independently.
@@ -72,11 +84,19 @@ internal static class ReplyCommand<[DynamicallyAccessedMembers(ReplyCommand.Conv
         if (constructors.Length == 0 && factories.Length == 1)
             return new(value => (TCommand)factories[0].Invoke(null, BindingFlags.DoNotWrapExceptions, null, [value], null)!);
 
-        var matches = constructors.Length + factories.Length;
-        return new(null, $"Case [{caseType}] cannot convert to command protocol [{protocol}]. " +
-            (matches == 0
-                ? "Make the case a command or add a public constructor or public static factory taking exactly that case type."
-                : "More than one conversion matches. Keep one public constructor or public static factory taking exactly that case type."));
+        return new(null, constructors.Length + factories.Length);
+    }
+
+    private static string DescribeError(Type type, string typeDescription, int matches)
+    {
+        var reason = matches switch
+        {
+            > 1 => "More than one conversion matches. Keep one public constructor or public static factory taking exactly that case type.",
+            _ when typeDescription == CommandProtocol =>
+                "Make the case a command or add a public constructor or public static factory taking exactly that case type.",
+            _ => "Add a public constructor or public static factory taking exactly that case type.",
+        };
+        return $"Case [{type}] cannot convert to {typeDescription} [{typeof(TCommand)}]. {reason}";
     }
 
     private static bool TakesCase(MethodBase member, Type caseType) =>
