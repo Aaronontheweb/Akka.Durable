@@ -148,7 +148,43 @@ public sealed record Handled<TCommand, TEvent>(
     public Decision<TCommand, TEvent> ToDecision() => this;
 }
 
-public readonly union Decision<TCommand, TEvent>(Handled<TCommand, TEvent>, Ignored, NotHandled, Stashed);
+public readonly union Decision<TCommand, TEvent>(Handled<TCommand, TEvent>, Ignored, NotHandled, Stashed)
+{
+    private Handled<TCommand, TEvent> RequireHandled() =>
+        Value as Handled<TCommand, TEvent> ?? throw new InvalidOperationException(
+            "Only a handled decision can add events or effects. Start it with ctx.None() or ctx.Persist(...).");
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Then"/>
+    public Decision<TCommand, TEvent> Then(params WorkItem[] work) => RequireHandled().Then(work);
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Persist"/>
+    public Decision<TCommand, TEvent> Persist(params TEvent[] events) => RequireHandled().Persist(events);
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Reply{TReply}"/>
+    public Decision<TCommand, TEvent> Reply<TReply>(IReplies<TCommand, TReply> request, TReply reply)
+        where TReply : notnull => RequireHandled().Reply(request, reply);
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Fail{TReply}"/>
+    public Decision<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
+        where TReply : notnull => RequireHandled().Fail(request, reason);
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Schedule(string, TimeSpan, TCommand)"/>
+    public Decision<TCommand, TEvent> Schedule(string key, TimeSpan delay, TCommand message) =>
+        RequireHandled().Schedule(key, delay, message);
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Schedule(string, TimeSpan, TimeSpan, TCommand)"/>
+    public Decision<TCommand, TEvent> Schedule(string key, TimeSpan initialDelay, TimeSpan interval, TCommand message) =>
+        RequireHandled().Schedule(key, initialDelay, interval, message);
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.CancelTimer"/>
+    public Decision<TCommand, TEvent> CancelTimer(string key) => RequireHandled().CancelTimer(key);
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.UnstashAll"/>
+    public Decision<TCommand, TEvent> UnstashAll() => RequireHandled().UnstashAll();
+
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Stop"/>
+    public Decision<TCommand, TEvent> Stop() => RequireHandled().Stop();
+}
 
 /// <summary>
 /// Explicitly typed decision factories. C# deciders normally use the equivalent methods on

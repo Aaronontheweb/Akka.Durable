@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Akka.Actor;
@@ -17,7 +18,7 @@ namespace Akka.Durable;
 /// <remarks>
 /// Runs under an entity activation in both local and sharded hosting.
 /// </remarks>
-internal sealed partial class EntityActor<TState, TCommand, TEvent> : DurablePersistentActor, IWithTimers
+internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent> : DurablePersistentActor, IWithTimers
 {
     public ITimerScheduler Timers { get; set; } = null!;
 

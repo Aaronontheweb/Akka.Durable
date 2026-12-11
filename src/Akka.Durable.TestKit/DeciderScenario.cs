@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Akka.Durable.TestKit;
 
@@ -15,17 +16,17 @@ namespace Akka.Durable.TestKit;
 public static class DeciderScenario
 {
     /// <summary>Checks the definition and starts a scenario.</summary>
-    public static DeciderScenario<TState, TCommand, TEvent> For<TState, TCommand, TEvent>(
+    public static DeciderScenario<TState, TCommand, TEvent> For<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>(
         EntityDefinition<TState, TCommand, TEvent> definition) =>
         new(definition);
 
     /// <summary>Checks the definition and starts a scenario. Optionally requires explicit effect manifests.</summary>
-    public static DeciderScenario<TState, TCommand, TEvent> For<TState, TCommand, TEvent>(
+    public static DeciderScenario<TState, TCommand, TEvent> For<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>(
         EntityDefinition<TState, TCommand, TEvent> definition, bool requireExplicitNames) =>
         new(definition, requireExplicitNames);
 
     /// <summary>Checks the definition and its service registrations before starting a scenario.</summary>
-    public static DeciderScenario<TState, TCommand, TEvent> For<TState, TCommand, TEvent>(
+    public static DeciderScenario<TState, TCommand, TEvent> For<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>(
         EntityDefinition<TState, TCommand, TEvent> definition, IServiceProvider services, bool requireExplicitNames = true)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -33,7 +34,7 @@ public static class DeciderScenario
     }
 }
 
-public sealed partial class DeciderScenario<TState, TCommand, TEvent>
+public sealed partial class DeciderScenario<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>
 {
     private readonly EntityDefinition<TState, TCommand, TEvent> _definition;
     private readonly ImmutableArray<TEvent> _history = [];
@@ -52,6 +53,7 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
 
     internal DeciderScenario(EntityDefinition<TState, TCommand, TEvent> definition, bool requireExplicitNames, IServiceProvider? services)
     {
+        ReplyCommand.Validate([ReplyCommand<TCommand>.FindProblems()]);
         definition.ValidateEffects(requireExplicitNames);
         DurableEntityHostingExtensions.CheckEffectRegistrations([(definition.TypeName.Value, definition.FindRegistrationProblems(services))]);
         _definition = definition;
@@ -102,7 +104,7 @@ public sealed partial class DeciderScenario<TState, TCommand, TEvent>
     }
 }
 
-public sealed partial class DeciderOutcome<TState, TCommand, TEvent>(
+public sealed partial class DeciderOutcome<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>(
     EntityDefinition<TState, TCommand, TEvent> definition,
     TState stateBefore,
     Decision<TCommand, TEvent> decision)

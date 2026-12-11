@@ -66,7 +66,7 @@ public abstract class StopWhileExecuteRunsSpec(ITestOutputHelper output) : Count
 
         // Sent past the host, right behind the stop. An entity that stops at once never answers it.
         entity.Tell(StopEntity.Instance);
-        entity.Tell(new GetCount().ToCommand(), TestActor);
+        entity.Tell(new GetCount(), TestActor);
 
         await ExpectTerminatedAsync(entity, cancellationToken: TestCancellation);
         await ExpectNoMsgAsync(NoMsgWindow, TestCancellation);

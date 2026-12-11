@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Akka.Durable.TestKit;
 
@@ -89,7 +90,7 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
     }
 
     /// <summary>Asserts that the decision asks the target this command.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> Ask<TTarget, TReply>(
+    public DeciderOutcome<TState, TCommand, TEvent> Ask<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TTarget, TReply>(
         EntityTarget<TTarget> target, IReplies<TTarget, TReply> command) where TReply : notnull
     {
         var expected = (StoredAsk)target.Ask(command).Inspect();

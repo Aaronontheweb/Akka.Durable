@@ -107,17 +107,17 @@ let definition =
     EntityDefinition<int, Command, Event, Outcome>(
         EntityTypeName("calc"),
         (fun _ -> 0),
-        (fun _ _ ctx -> ctx.None() |> handled),
+        (fun _ _ ctx -> ctx.None()),
         (fun _ outcome ctx ->
             match outcome with
-            | Computed value -> ctx.Persist(Added value) |> handled
-            | Failed _ -> ctx.None() |> handled),
-        (fun state (Added value) -> state + value))
-        .Effect(
+            | Computed value -> ctx.Persist(Added value)
+            | Failed _ -> ctx.None()),
+        (fun state (Added value) -> state + value),
+        effects = (fun effects -> effects.Effect(
             (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Amount)),
             answer = (fun _ result -> Computed result),
             gaveUp = (fun _ (failure: WorkGaveUp) -> Failed failure.Reason),
-            retry = Retry.Once)
+            retry = Retry.Once)))
 """
     let! baseline, diagnostics = compile source
     Assert.True((baseline = 0), diagnostics)
@@ -130,13 +130,13 @@ let definition =
 }
 
 [<Theory>]
-[<InlineData("result with bounded retries", true, "retry = Retry.Once")>]
-[<InlineData("result with a guard", true, "guard = (fun _ _ -> true)")>]
-[<InlineData("result with a deadline", true, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))")>]
-[<InlineData("completion with bounded retries", false, "retry = Retry.Once")>]
-[<InlineData("completion with a guard", false, "guard = (fun _ _ -> true)")>]
-[<InlineData("completion with a deadline", false, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))")>]
-let ``FSharp effects that can give up require a mapper`` (_caseName: string) withResult stop = task {
+[<InlineData("result with bounded retries", true, "retry = Retry.Once", "FS0041")>]
+[<InlineData("result with a guard", true, "guard = (fun _ _ -> true)", "FS0507")>]
+[<InlineData("result with a deadline", true, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))", "FS0507")>]
+[<InlineData("completion with bounded retries", false, "retry = Retry.Once", "FS0193")>]
+[<InlineData("completion with a guard", false, "guard = (fun _ _ -> true)", "FS0507")>]
+[<InlineData("completion with a deadline", false, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))", "FS0507")>]
+let ``FSharp effects that can give up require a mapper`` (_caseName: string) withResult (stop: string) (diagnostic: string) = task {
     let handler =
         if withResult then "Task.FromResult(1)), answer = (fun _ result -> result)"
         else "Task.CompletedTask)"
@@ -145,15 +145,22 @@ open System
 open System.Threading.Tasks
 open Akka.Durable
 type Send = {{ Value: int }}
-let register (definition: EntityDefinition<int, int, int, int>) =
-    definition.Effect((fun (_: EffectContext) (_: Send) -> {handler}, {stop}GIVE_UP)
+let definition =
+    EntityDefinition<int, int, int, int>(
+        EntityTypeName("result"), (fun _ -> 0), (fun _ _ ctx -> ctx.Ignore()),
+        (fun _ _ ctx -> ctx.Ignore()), (fun state _ -> state),
+        effects = (fun effects -> effects.Effect((fun (_: EffectContext) (_: Send) -> {handler}, {stop}GIVE_UP)))
 """
     let! baseline, diagnostics = compile (source.Replace("GIVE_UP", ", gaveUp = (fun effect failure -> effect.Value + failure.Delivery.Attempt)"))
     Assert.True((baseline = 0), diagnostics)
     let! code, output = compile (source.Replace("GIVE_UP", ""))
     Assert.NotEqual(0, code)
-    Assert.Contains("error FS", output)
-    Assert.Contains("Effect", output)
+    Assert.Contains(diagnostic, output)
+    if diagnostic = "FS0193" then
+        Assert.Contains("BoundedRetry", output)
+        Assert.Contains("UnboundedRetry", output)
+    else
+        Assert.Contains("Effect", output)
 }
 
 [<Fact>]
@@ -162,8 +169,10 @@ let ``FSharp ack only entities reject bounded effect retries`` () = task {
 open System
 open System.Threading.Tasks
 open Akka.Durable
-let register (definition: EntityDefinition<int, int, int>) =
-    definition.Effect((fun (_: EffectContext) (_: string) -> Task.CompletedTask), retry = POLICY)
+let definition =
+    EntityDefinition<int, int, int>(
+        EntityTypeName("ack"), (fun _ -> 0), (fun _ _ ctx -> ctx.Ignore()), (fun state _ -> state),
+        effects = (fun effects -> effects.Effect((fun (_: EffectContext) (_: string) -> Task.CompletedTask), retry = POLICY)))
 """
     let! baseline, diagnostics = compile (source.Replace("POLICY", "Retry.UntilAcknowledged(TimeSpan.FromSeconds(1.), TimeSpan.FromSeconds(1.))"))
     Assert.True((baseline = 0), diagnostics)

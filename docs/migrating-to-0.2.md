@@ -2,21 +2,28 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-## Move entity work from alpha.7 to alpha.8
+## Move entities from alpha.8 to alpha.9
 
-Replace an entity's `Work<…>.Call` with `Work.Issue(record)`. Move the business arguments and any data from `with:` into the effect record. Register one handler for that record on the definition.
+Remove `ToCommand` from askable cases. Keep `IReplies<TCommand, TReply>` on each case. Give an F# askable case its own payload record if two cases share the same payload type.
+
+Move effect registrations into the definition constructor's `effects:` argument. In F#, return the result from `ctx` directly from `Decide` and `OnOutcome`.
+
+## Move entity work from alpha.7
+
+Replace an entity's `Work<…>.Call` with `Work.Issue(record)`. Move the business arguments and any data from `with:` into the effect record. Register one handler for that record in the definition constructor with `effects:`.
 
 ```csharp
 // In Decide
 ctx.Persist(new ReceiptRequested(receipt.Id))
     .Then(Work.Issue(new SendReceipt(receipt.Id, receipt.Address)));
 
-// On the definition
-.Effect((IReceiptSender sender, SendReceipt effect) =>
-        sender.SendAsync(effect.Id, effect.Address, Durable.Token),
-    answer: effect => new ReceiptSent(effect.Id),
-    gaveUp: (effect, failure) => new ReceiptFailed(effect.Id, failure.Reason.ToString()),
-    retry: Retry.Every(TimeSpan.FromSeconds(5), 2))
+// In the entity constructor
+effects: e => e
+    .Effect((IReceiptSender sender, SendReceipt effect) =>
+            sender.SendAsync(effect.Id, effect.Address, Durable.Token),
+        answer: effect => new ReceiptSent(effect.Id),
+        gaveUp: (effect, failure) => new ReceiptFailed(effect.Id, failure.Reason.ToString()),
+        retry: Retry.Every(TimeSpan.FromSeconds(5), 2))
 ```
 
 Put answer and give-up records in a separate outcome type. Add the type to `EntityDefinition<TState, TCommand, TEvent, TOutcome>` and pass `OnOutcome` to handle its cases. Bind a serializer for the effect record. Move the retry policy, guard and deadline to the effect registration. Changing these settings applies to pending effects after a deploy.
@@ -27,7 +34,7 @@ Direct entity asks and workflow starts or signals still use `Then`. To handle a 
 
 ## Move entities from 0.1
 
-Keep the effect record. Replace `Execute` and `Run` with `Then(Work.Issue(record))`. Move `AddEffectHandler` registration to `Effect` on the entity definition. Use `WorkDelivery` and `Durable.Delivery` for delivery identity and `EntityOptions.WorkTimeout` for the attempt limit in time.
+Keep the effect record. Replace `Execute` and `Run` with `Then(Work.Issue(record))`. Move `AddEffectHandler` registration to the definition constructor with `effects:`. Use `WorkDelivery` and `Durable.Delivery` for delivery identity and `EntityOptions.WorkTimeout` for the attempt limit in time.
 
 ## Move an alpha.2 workflow to durable await
 
@@ -65,7 +72,7 @@ public sealed class AwaitPayment : Workflow<InvoiceInput, InvoiceSignal, Invoice
 }
 ```
 
-Pass the typed address to `WithDurableWorkflow`. Register call services with DI and remove `AddWorkflowEffectHandler` registrations. Move retry and give-up decisions to each `ctx.Call`. Use `WorkDelivery` with `Durable.Delivery` for a stable call ID. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use `WorkflowEffect` with `StartWithOutcome` when an entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
+Pass the typed address to `WithDurableWorkflow`. Register call services with DI and remove `AddWorkflowEffectHandler` registrations. Move retry and give-up decisions to each `ctx.Call`. Use `WorkDelivery` with `Durable.Delivery` for a stable call ID. Replace a ref from `IWorkflowRefs.Get(id)` with `Definition.Ref(system, id)`. Replace `Notify(fact)` with `Signal(signal, signalId)`. Use `WorkflowEffect` in the entity constructor’s `effects:` argument when the entity needs the workflow outcome. See the [workflow tutorial](workflow-tutorial.md) for a run that also performs calls.
 
 In F#, derive from `FSharpWorkflow` and write `Run` with `durable { }`. Keep the signal and outcome as F# discriminated unions. See [Write a workflow in F#](workflows-in-fsharp.md).
 

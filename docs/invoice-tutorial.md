@@ -6,7 +6,7 @@ An invoice starts in `Draft`. An `IssueInvoice` command starts a recipient check
 
 ## Record the check with the request
 
-Add the effect and its outcomes as records. Put the outcome cases in their own union.
+Add the effect and its outcomes as records. Put the outcome cases in their own union. Register the effect in the definition constructor with `effects:`.
 
 ```csharp
 public sealed record VerifyRecipient(IssueInvoice Request);
@@ -15,12 +15,13 @@ public sealed record RecipientCheckFailed(IssueInvoice Request, WorkGiveUpReason
 
 public readonly union InvoiceOutcome(RecipientChecked, RecipientCheckFailed);
 
-// On EntityDefinition<InvoiceState, InvoiceCommand, InvoiceEvent, InvoiceOutcome>
-.Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
-        directory.LookupAsync(effect.Request.Recipient, Durable.Token),
-    answer: (effect, result) => new RecipientChecked(effect.Request, result),
-    gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
-    retry: Retry.Once)
+// In the entity constructor
+effects: e => e
+    .Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
+            directory.LookupAsync(effect.Request.Recipient, Durable.Token),
+        answer: (effect, result) => new RecipientChecked(effect.Request, result),
+        gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
+        retry: Retry.Once)
 ```
 
 Register the service with DI and bind a serializer for the effect. Host the invoice with `WithDurableEntity` and configure Akka.Reminders.

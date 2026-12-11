@@ -23,7 +23,19 @@ public sealed class DecisionFailureSpecs(ITestOutputHelper output) : CounterHost
     }
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
-        (Counter.Definition with
+        Counter.CreateDefinition(effects: effects => effects
+            .Effect((IComputeService service, Compute effect) => service.Compute(effect.Request, Durable.Delivery, Durable.Token),
+                answer: (effect, answer) =>
+                {
+                    if (effect.Request.By == 8 && ++_answerCalls <= 2) throw new SwitchExpressionException();
+                    return new Computed(effect.Request, answer);
+                },
+                gaveUp: (effect, failure) =>
+                {
+                    if (effect.Request.By == 9 && ++_giveUpCalls <= 2) throw new SwitchExpressionException();
+                    return new ComputeGaveUp(effect.Request, failure.Reason.ToString(), failure.Delivery.Attempt);
+                },
+                retry: Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 3)), registerCompute: false) with
         {
             Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(5) },
             Decide = (state, command, ctx) => command is Increment { By: -1 }
@@ -37,19 +49,7 @@ public sealed class DecisionFailureSpecs(ITestOutputHelper output) : CounterHost
                 Computed { Request.By: 10 } when _deliveries.Count == 1 => throw new SwitchExpressionException(),
                 _ => Counter.OnOutcome(state, outcome, ctx),
             },
-            Effects = Counter.Definition.Effects.Remove(typeof(Compute)),
-        }).Effect((IComputeService service, Compute effect) => service.Compute(effect.Request, Durable.Delivery, Durable.Token),
-            answer: (effect, answer) =>
-            {
-                if (effect.Request.By == 8 && ++_answerCalls <= 2) throw new SwitchExpressionException();
-                return new Computed(effect.Request, answer);
-            },
-            gaveUp: (effect, failure) =>
-            {
-                if (effect.Request.By == 9 && ++_giveUpCalls <= 2) throw new SwitchExpressionException();
-                return new ComputeGaveUp(effect.Request, failure.Reason.ToString(), failure.Delivery.Attempt);
-            },
-            retry: Retry.Every(TimeSpan.FromMilliseconds(200), attempts: 3));
+        };
 
     [Theory]
     [InlineData("OnOutcome throws", 7)]

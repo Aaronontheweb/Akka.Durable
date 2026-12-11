@@ -24,7 +24,9 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
     }
 
     // The reminder's command issues work. Its continuation receives the time to wait and rearms the same key.
-    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => (Counter.Definition with
+    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => Counter.CreateDefinition(effects: effects => effects
+        .Effect((UnavailableMailer mailer, Noop _) => mailer.Send(Durable.Token),
+            answer: (_, delay) => new WakeMailSent(delay))) with
     {
         InitialState = id =>
         {
@@ -40,8 +42,7 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
         OnOutcome = (state, outcome, ctx) => outcome is WakeMailSent sent
             ? ctx.Schedule("reminder", sent.Delay, new Noop())
             : Counter.OnOutcome(state, outcome, ctx),
-    }).Effect((UnavailableMailer mailer, Noop _) => mailer.Send(Durable.Token),
-        answer: (_, delay) => new WakeMailSent(delay));
+    };
 
     [Fact]
     public async Task Re_arming_the_same_key_survives_the_old_delivery_ack_without_restarting_the_entity()

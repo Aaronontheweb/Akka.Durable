@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Akka.Cluster.Sharding;
 
@@ -7,7 +8,7 @@ namespace Akka.Durable;
 /// Logical reference to one entity. Messages go through the entity type's shard region or local host,
 /// which create the entity on demand and buffer messages while it passivates.
 /// </summary>
-internal sealed class EntityRef<TCommand>(EntityId id, IActorRef region, HeaderPropagation headers) : IEntityRef<TCommand>
+internal sealed class EntityRef<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>(EntityId id, IActorRef region, HeaderPropagation headers) : IEntityRef<TCommand>
 {
     public EntityId Id => id;
 
@@ -17,8 +18,7 @@ internal sealed class EntityRef<TCommand>(EntityId id, IActorRef region, HeaderP
     public Task<TReply> Ask<TReply>(IReplies<TCommand, TReply> command, CancellationToken cancellationToken = default)
         where TReply : notnull
     {
-        ArgumentNullException.ThrowIfNull(command);
-        return region.Ask<TReply>(new ShardingEnvelope(id.Value, headers.Wrap(command.ToCommand()!)), cancellationToken);
+        return region.Ask<TReply>(new ShardingEnvelope(id.Value, headers.Wrap(ReplyCommand<TCommand>.Convert(command)!)), cancellationToken);
     }
 }
 
@@ -29,7 +29,7 @@ internal sealed class EntityRef<TCommand>(EntityId id, IActorRef region, HeaderP
 /// <param name="region">The entity type's shard region or local host.</param>
 /// <param name="system">The actor system this ref is used in. State subscriptions run a watcher actor in it.</param>
 /// <param name="headers">Carries request headers with sent commands.</param>
-internal sealed class EntityRef<TCommand, TState, TEvent>(
+internal sealed class EntityRef<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TState, TEvent>(
     EntityId id, IActorRef region, ActorSystem system, HeaderPropagation headers)
     : IDurableEntityRef<TCommand, TState, TEvent>
 {

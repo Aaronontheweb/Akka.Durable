@@ -18,8 +18,9 @@ public sealed class NeutralKitSpecs
         new EntityDefinition<int, Add, Added>(new("neutral-counter"), _ => 0,
             (state, command, ctx) => ctx.Persist(new Added(command.Amount))
                 .Then(Work.Issue(new Notify(state + command.Amount))),
-            (state, added) => state + added.Amount)
-        .Effect((EffectContext _, Notify notice) => Task.CompletedTask);
+            (state, added) => state + added.Amount,
+        effects: effects => effects
+            .Effect((EffectContext _, Notify notice) => Task.CompletedTask));
 
     [Fact]
     public void A_scenario_checks_events_and_shows_both_values_when_an_assertion_fails()

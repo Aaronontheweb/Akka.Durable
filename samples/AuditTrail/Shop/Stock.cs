@@ -10,10 +10,7 @@ using StockContext = DecisionContext<StockState, StockCommand, StockEvent>;
 public sealed record StockState([property: AkkaField(0)] int Reserved) : IShopProtocol;
 
 [AkkaSerializable(Manifest = "shop-reserve-v1")]
-public sealed record Reserve([property: AkkaField(0)] string Order) : IShopProtocol, IReplies<StockCommand, StockReply>
-{
-    public StockCommand ToCommand() => new(this);
-}
+public sealed record Reserve([property: AkkaField(0)] string Order) : IShopProtocol, IReplies<StockCommand, StockReply>;
 
 [AkkaSerializable(Manifest = "shop-stock-command-v1")]
 public readonly union StockCommand(Reserve) : IShopProtocol;

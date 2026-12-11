@@ -109,7 +109,10 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
     [Fact]
     public async Task Standalone_enum_argument_and_context_survive_a_sqlite_restart()
     {
-        var definition = (Counter.Definition with
+        var definition = Counter.CreateDefinition(effects: effects => effects
+            .Effect((EnumService service, ReadEnum e) => service.Read(e.Mode, Durable.Token),
+                answer: (e, value) => new EnumRead(value + (int)e.Context),
+                retry: Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250)))) with
         {
             Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(3) },
             Decide = (state, command, ctx) => command switch
@@ -121,9 +124,7 @@ public sealed class SqlJournalRoundTripSpecs : IDisposable
             OnOutcome = (state, outcome, ctx) => outcome is EnumRead answer
                 ? ctx.Persist(new Incremented(answer.Value))
                 : Counter.OnOutcome(state, outcome, ctx),
-        }).Effect((EnumService service, ReadEnum e) => service.Read(e.Mode, Durable.Token),
-            answer: (e, value) => new EnumRead(value + (int)e.Context),
-            retry: Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250)));
+        };
         var first = new EnumService(block: true);
         using (var writer = await StartHost(definition, first))
         {

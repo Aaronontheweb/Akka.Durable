@@ -11,7 +11,11 @@ public sealed class WorkInspectionSpecs
     [Fact]
     public void A_pure_test_can_inspect_the_effect_and_drive_both_outcomes()
     {
-        var definition = (Counter.Definition with
+        var definition = Counter.CreateDefinition(effects: effects => effects
+            .Effect((Calculator service, Calculate e) => service.Add(e.Value, Durable.Token, Durable.Delivery, e.Label),
+                answer: (e, result) => new Computed(new IncrementViaService(e.Offset, false), result),
+                gaveUp: (e, failure) => new ComputeGaveUp(new IncrementViaService(e.Offset, false), failure.Reason.ToString(), failure.Delivery.Attempt),
+                retry: Retry.Once)) with
         {
             OnOutcome = (state, outcome, ctx) => outcome switch
             {
@@ -20,10 +24,7 @@ public sealed class WorkInspectionSpecs
                 ComputeGaveUp g => ctx.Persist(new GaveUpNoted($"{g.Reason}:{g.Request.By}", false)),
                 _ => Counter.OnOutcome(state, outcome, ctx),
             },
-        }).Effect((Calculator service, Calculate e) => service.Add(e.Value, Durable.Token, Durable.Delivery, e.Label),
-            answer: (e, result) => new Computed(new IncrementViaService(e.Offset, false), result),
-            gaveUp: (e, failure) => new ComputeGaveUp(new IncrementViaService(e.Offset, false), failure.Reason.ToString(), failure.Delivery.Attempt),
-            retry: Retry.Once);
+        };
 
         var payload = new Calculate(2, 5, null);
         var item = Work.Issue(payload).Describe("Update the counter.");

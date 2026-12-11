@@ -110,18 +110,18 @@ public static class ProbeEntity
     public static EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition(
         ProbeWorld world, EntityOptions? options = null, RetryPolicy? computePolicy = null)
     {
-        var definition = (Counter.Definition with
+        var definition = Counter.CreateDefinition(effects: effects => effects
+            .Effect((ProbeService service, Probe e) => service.Call(e, Durable.Delivery, Durable.Token),
+                answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.ProbePolicy)
+            .Effect((ProbeService service, ShortProbe e) => service.Call(e.Request, Durable.Delivery, Durable.Token),
+                answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Request.Name), retry: Retry.Once)
+            .Effect((NoteService service, Note e) => service.Call(e, Durable.Delivery, Durable.Token),
+                gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.NotePolicy)) with
         {
             Decide = (state, command, ctx) => Decide(world, state, command, ctx),
             OnOutcome = (state, outcome, ctx) => OnOutcome(world, state, outcome, ctx),
             Options = options ?? EntityOptions.Default,
-        })
-        .Effect((ProbeService service, Probe e) => service.Call(e, Durable.Delivery, Durable.Token),
-            answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.ProbePolicy)
-        .Effect((ProbeService service, ShortProbe e) => service.Call(e.Request, Durable.Delivery, Durable.Token),
-            answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Request.Name), retry: Retry.Once)
-        .Effect((NoteService service, Note e) => service.Call(e, Durable.Delivery, Durable.Token),
-            gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.NotePolicy);
+        };
         return definition.WithComputeRetry(computePolicy ?? Retry.Once);
     }
 

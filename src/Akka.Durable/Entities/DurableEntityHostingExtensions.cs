@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Cluster.Sharding;
@@ -68,7 +69,7 @@ public static class DurableEntityHostingExtensions
     /// Hosts a durable entity type: in a shard region when <paramref name="sharding"/> is given,
     /// otherwise in a local host actor in this process.
     /// </summary>
-    public static AkkaConfigurationBuilder WithDurableEntity<TState, TCommand, TEvent>(
+    public static AkkaConfigurationBuilder WithDurableEntity<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>(
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         ShardedHosting? sharding = null) =>
@@ -79,7 +80,7 @@ public static class DurableEntityHostingExtensions
     /// <param name="definition">The entity to host.</param>
     /// <param name="requireExplicitNames">Requires a manifest on each effect record at startup. Defaults to true.</param>
     /// <param name="sharding">The sharded hosting settings, if any.</param>
-    public static AkkaConfigurationBuilder WithDurableEntity<TState, TCommand, TEvent>(
+    public static AkkaConfigurationBuilder WithDurableEntity<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>(
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         bool requireExplicitNames,
@@ -90,6 +91,7 @@ public static class DurableEntityHostingExtensions
         if (sources.Entities.Count == 0)
             builder.WithActors((_, _, resolver) =>
             {
+                ReplyCommand.Validate(sources.Entities.Values.Select(entity => entity.CheckReplyCases()));
                 foreach (var entity in sources.Entities.Values)
                     entity.ValidateEffects();
                 var services = resolver.GetService<IServiceProvider>();
@@ -98,7 +100,7 @@ public static class DurableEntityHostingExtensions
             });
 
         sources.Entities.Add(definition.TypeName.Value, new(() => definition.ValidateEffects(requireExplicitNames),
-            definition.FindRegistrationProblems, definition.OutcomeType,
+            definition.FindRegistrationProblems, ReplyCommand<TCommand>.FindProblems, definition.OutcomeType,
             definition.Effects.Values
                 .Select(effect => new EffectSurface(effect.Inspect(), effect.Answer is not null)).ToArray()));
 
@@ -112,7 +114,7 @@ public static class DurableEntityHostingExtensions
 
     internal sealed record EffectSurface(RegisteredEffect Effect, bool HasAnswer);
     internal sealed record EntitySurface(Action ValidateEffects, Func<IServiceProvider?, IEnumerable<string>> CheckRegistrations,
-        Type? OutcomeType, EffectSurface[] Effects);
+        Func<IReadOnlyList<string>> CheckReplyCases, Type? OutcomeType, EffectSurface[] Effects);
 
     internal static void CheckEffectRegistrations(IEnumerable<(string Entity, IEnumerable<string> Problems)> entities)
     {
@@ -157,7 +159,7 @@ public static class DurableEntityHostingExtensions
     /// under <typeparamref name="TRegion"/>. Refs find the entity type by that key.
     /// Use <paramref name="alsoRegister"/> to register the same actor under more keys.
     /// </summary>
-    internal static AkkaConfigurationBuilder HostEntity<TState, TCommand, TEvent, TRegion>(
+    internal static AkkaConfigurationBuilder HostEntity<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent, TRegion>(
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         ShardedHosting? sharding,
@@ -330,13 +332,13 @@ public static class DurableEntityHostingExtensions
     }
 }
 
-internal sealed class EntityRefs<TCommand>(IRequiredActor<EntityRegion<TCommand>> region, HeaderPropagation headers)
+internal sealed class EntityRefs<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>(IRequiredActor<EntityRegion<TCommand>> region, HeaderPropagation headers)
     : IEntityRefs<TCommand>
 {
     public IEntityRef<TCommand> Get(EntityId id) => new EntityRef<TCommand>(id, region.ActorRef, headers);
 }
 
-internal sealed class DurableEntityRefs<TCommand, TState, TEvent>(
+internal sealed class DurableEntityRefs<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TState, TEvent>(
     IRequiredActor<EntityRegion<TCommand, TState, TEvent>> region, ActorSystem system, HeaderPropagation headers)
     : IDurableEntityRefs<TCommand, TState, TEvent>
 {

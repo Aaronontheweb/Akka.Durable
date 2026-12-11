@@ -1,6 +1,7 @@
 namespace Akka.Durable.FSharp
 
 open System
+open System.Diagnostics.CodeAnalysis
 open System.Linq.Expressions
 open System.Threading.Tasks
 open Akka
@@ -97,7 +98,8 @@ type FSharpWorkflowContext<'Signal when 'Signal : not null> internal (context: W
         let expression, identity = CallExpression.capture<Func<Task>, Task> call
         context.Start(expression, policy, gaveUp, identity)
 
-    member _.Entity(entity: EntityTarget<'Command>) = context.Entity(entity)
+    member _.Entity<[<DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)>] 'Command>(entity: EntityTarget<'Command>) =
+        context.Entity(entity)
 
     member _.Call([<ReflectedDefinition>] call: Expr<unit -> Task<'T>>, ?policy: UnboundedRetry) =
         let expression, identity = CallExpression.capture<Func<Task<'T>>, Task<'T>> call

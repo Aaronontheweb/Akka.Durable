@@ -9,28 +9,45 @@ namespace Akka.Durable;
 /// <summary>The reason, time and delivery when an effect ends without an answer.</summary>
 public readonly record struct WorkGaveUp(WorkGiveUpReason Reason, DateTimeOffset UtcNow, WorkDelivery Delivery);
 
-public static class EntityEffects
+/// <summary>Registers acknowledgement-only effects for an entity.</summary>
+public sealed class EffectBuilder<TState>
 {
+    private readonly EntityTypeName _entity;
+    internal ImmutableDictionary<Type, EffectRegistration<TState>> Effects { get; }
+
+    internal EffectBuilder(EntityTypeName entity) : this(entity, ImmutableDictionary<Type, EffectRegistration<TState>>.Empty) { }
+
+    private EffectBuilder(EntityTypeName entity, ImmutableDictionary<Type, EffectRegistration<TState>> effects) =>
+        (_entity, Effects) = (entity, effects);
+
     /// <summary>Registers work that acknowledges success when its handler completes.</summary>
-    public static EntityDefinition<TState, TCommand, TEvent> Effect<TState, TCommand, TEvent, TService, TEffect>(
-        this EntityDefinition<TState, TCommand, TEvent> definition,
+    public EffectBuilder<TState> Effect<TService, TEffect>(
         Func<TService, TEffect, Task> handle, UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
-        definition with { Effects = definition.Effects.Add(definition.TypeName,
-            EffectRegistration<TState>.Create(EffectHandlers.Box(handle), null, null, retry, null, null)) };
+        new(_entity, Effects.Add(_entity,
+            EffectRegistration<TState>.Create(EffectHandlers.Box(handle), null, null, retry, null, null)));
 }
 
-public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome>
+/// <summary>Registers effects for an entity that can decide their outcomes.</summary>
+public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
 {
+    private readonly EntityTypeName _entity;
+    internal ImmutableDictionary<Type, EffectRegistration<TState>> Effects { get; }
+
+    internal EffectBuilder(EntityTypeName entity) : this(entity, ImmutableDictionary<Type, EffectRegistration<TState>>.Empty) { }
+
+    private EffectBuilder(EntityTypeName entity, ImmutableDictionary<Type, EffectRegistration<TState>> effects) =>
+        (_entity, Effects) = (entity, effects);
+
     /// <summary>Registers a handler that returns a result and maps it to an outcome.</summary>
-    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect, TResult>(
+    public EffectBuilder<TState, TOutcome> Effect<TService, TEffect, TResult>(
         Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer, UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
         Register(EffectHandlers.Box(handle), Bind(answer), null, retry, null, null, typeof(TResult));
 
     // One overload per handler shape for all stop conditions lets F# infer the give-up lambda's parameter types.
     /// <summary>Registers a result handler that can give up on retry exhaustion, guard rejection or expiry.</summary>
-    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect, TResult>(
+    public EffectBuilder<TState, TOutcome> Effect<TService, TEffect, TResult>(
         Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer,
         Func<TEffect, WorkGaveUp, TOutcome> gaveUp, RetryPolicy? retry = null,
         Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
@@ -41,14 +58,14 @@ public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome
     }
 
     /// <summary>Registers a handler that completes without a result. The optional answer maps the effect to an outcome.</summary>
-    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect>(
+    public EffectBuilder<TState, TOutcome> Effect<TService, TEffect>(
         Func<TService, TEffect, Task> handle, Func<TEffect, TOutcome>? answer = null,
         UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
         Register(EffectHandlers.Box(handle), BindCompletion(answer), null, retry, null, null);
 
     /// <summary>Registers a handler without a result that can give up on retry exhaustion, guard rejection or expiry.</summary>
-    public EntityDefinition<TState, TCommand, TEvent, TOutcome> Effect<TService, TEffect>(
+    public EffectBuilder<TState, TOutcome> Effect<TService, TEffect>(
         Func<TService, TEffect, Task> handle, Func<TEffect, WorkGaveUp, TOutcome> gaveUp,
         Func<TEffect, TOutcome>? answer = null, RetryPolicy? retry = null,
         Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
@@ -59,7 +76,7 @@ public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome
     }
 
     /// <summary>Starts a workflow from an effect record and maps its eventual result to an outcome.</summary>
-    public EntityDefinition<TState, TCommand, TEvent, TOutcome> WorkflowEffect<TEffect, TResult>(
+    public EffectBuilder<TState, TOutcome> WorkflowEffect<TEffect, TResult>(
         Func<TEffect, WorkflowEffectStart<TResult>> start, Func<TEffect, TResult, TOutcome> answer)
         where TEffect : notnull where TResult : notnull
     {
@@ -100,7 +117,7 @@ public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome
             ? throw new InvalidOperationException($"The effect mapping returned an uninitialized {typeof(TOutcome)}.")
             : outcome;
 
-    private EntityDefinition<TState, TCommand, TEvent, TOutcome> Register<TService, TEffect>(
+    private EffectBuilder<TState, TOutcome> Register<TService, TEffect>(
         Func<TService, TEffect, Task<object?>> handle, Func<object, object?, object>? answer,
         Func<TEffect, WorkGaveUp, TOutcome>? gaveUp, RetryPolicy? retry,
         Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter, Type? resultType = null)
@@ -109,8 +126,8 @@ public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome
             gaveUp is null ? null : (effect, failure) => RequireOutcome(gaveUp((TEffect)effect, failure)),
             retry, guard, notAfter) with { ResultType = resultType });
 
-    private EntityDefinition<TState, TCommand, TEvent, TOutcome> Add(EffectRegistration<TState> registration) =>
-        this with { Effects = Effects.Add(TypeName, registration) };
+    private EffectBuilder<TState, TOutcome> Add(EffectRegistration<TState> registration) =>
+        new(_entity, Effects.Add(_entity, registration));
 }
 
 internal static class EffectHandlers

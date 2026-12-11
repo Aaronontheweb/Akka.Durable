@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Akka.Streams.Dsl;
 
@@ -58,7 +59,7 @@ public static class DurableFlow
     /// <param name="plan">The entity id and the command for an element. The command's type gives the reply type.</param>
     /// <param name="parallelism">The most elements in flight.</param>
     /// <param name="timeout">How long one command may take.</param>
-    public static Flow<TIn, (TIn Input, Answer<TReply> Answer), NotUsed> Ask<TIn, TCommand, TReply>(
+    public static Flow<TIn, (TIn Input, Answer<TReply> Answer), NotUsed> Ask<TIn, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TReply>(
         IEntityRefs<TCommand> entities,
         Func<TIn, (EntityId Id, IReplies<TCommand, TReply> Command)> plan,
         int parallelism,
@@ -119,7 +120,7 @@ public static class DurableFlow
     /// <param name="parallelism">The most elements in flight.</param>
     /// <param name="timeout">How long one wait may take.</param>
     public static Flow<TIn, (TIn Input, Answer<StateSnapshot<TState>> Answer), NotUsed> Until<
-        TIn, TCommand, TState, TEvent>(
+        TIn, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TState, TEvent>(
         IDurableEntityRefs<TCommand, TState, TEvent> entities,
         Func<TIn, EntityId> idOf,
         Func<TIn, TState, bool> until,

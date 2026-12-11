@@ -10,7 +10,7 @@ public sealed class WorkValueBindingSpecs
     [Fact]
     public async Task An_unbound_effect_refuses_host_start()
     {
-        var definition = Counter.Definition.Effect((Calculator service, UnboundEffect e) => service.Add(e.Amount));
+        var definition = Counter.CreateDefinition(effects: effects => effects.Effect((Calculator service, UnboundEffect e) => service.Add(e.Amount)));
         var failure = await StartupProbe.Start(services => services.AddCounterServices().AddSingleton<Calculator>(),
             builder => builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithDurableEntity(definition, requireExplicitNames: false));
 

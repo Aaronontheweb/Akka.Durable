@@ -51,17 +51,19 @@ public sealed class TypedContractSpecs
             Task<Accepted> accepted = entity.Ask(new Increment(1));
             Task<CountIs> count = entity.Ask(new GetCount());
             Decision<CounterCommand, CounterEvent> replied = ctx.Persist(new Incremented(1)).Reply(new Increment(1), new Accepted());
-            Handled<CounterCommand, CounterEvent> executed = ctx.None()
+            Decision<CounterCommand, CounterEvent> executed = ctx.None()
                 .Then(Counter.Compute(new IncrementViaService(1, false)))
                 .Reply(new Increment(1), new Accepted());
-            Handled<CounterCommand, CounterEvent> sent = ctx.Persist(new Incremented(1))
+            Decision<CounterCommand, CounterEvent> sent = ctx.Persist(new Incremented(1))
                 .Then(Counter.Definition.At(new EntityId("b")).Ask(new Increment(1)))
                 .Schedule("tick", TimeSpan.FromSeconds(1), new Increment(1));
-            Handled<CounterCommand, CounterEvent> ran = ctx.None()
+            Decision<CounterCommand, CounterEvent> ran = ctx.None()
                 .Then(Work.Issue(new WaitForGate()))
                 .Reply(new GetCount(), new CountIs(0))
                 .Stop();
-            Decision<CounterCommand, CounterEvent> explicitConversion = ctx.None().ToDecision();
+            Decision<CounterCommand, CounterEvent> ignored = ctx.Ignore();
+            Decision<CounterCommand, CounterEvent> stashed = ctx.Stash();
+            Decision<CounterCommand, CounterEvent> unhandled = ctx.Unhandled();
             """);
 
         Assert.True(errors.IsEmpty, string.Join(Environment.NewLine, errors));
@@ -93,9 +95,31 @@ public sealed class TypedContractSpecs
     [InlineData("ctx.None().Send(new EntityId(\"other\"), new Increment(1));", "CS1061")]
     [InlineData("ctx.None().Tell(new EntityId(\"other\"), new Increment(1));", "CS1501")]
     [InlineData("Counter.Definition.Uses(null);", "CS1061")]
+    [InlineData("Counter.Definition.Effect((Gate gate, Noop _) => Task.CompletedTask);", "CS1061")]
+    [InlineData("Counter.Definition.WorkflowEffect<Noop, int>(null, null);", "CS1061")]
     [InlineData("var old = Counter.Definition with { GaveUp = notice => new Noop() };", "CS0117")]
     public void Removed_entity_effect_members_are_not_callable(string body, string diagnosticId) =>
         Assert.Contains(Compile(body), diagnostic => diagnostic.Id == diagnosticId);
+
+    [Theory]
+    [InlineData("ignore")]
+    [InlineData("stash")]
+    [InlineData("unhandled")]
+    public void Non_handled_decisions_reject_fluent_changes(string choice)
+    {
+        var ctx = new DecisionContext<CounterState, CounterCommand, CounterEvent>(
+            new EntityId("entity"), Counter.TypeName, DateTimeOffset.UnixEpoch);
+        var decision = choice switch
+        {
+            "ignore" => ctx.Ignore(),
+            "stash" => ctx.Stash(),
+            "unhandled" => ctx.Unhandled(),
+            _ => throw new ArgumentOutOfRangeException(nameof(choice)),
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() => decision.Persist(new Incremented(1)));
+        Assert.Contains("Only a handled decision", error.Message);
+    }
 
     public static TheoryData<string, bool> StatusReaders => new()
     {

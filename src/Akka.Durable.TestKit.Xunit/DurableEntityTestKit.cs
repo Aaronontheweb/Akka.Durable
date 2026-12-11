@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Akka.Cluster.Sharding;
 using Akka.Hosting;
@@ -84,19 +85,19 @@ public abstract class DurableEntityTestKit(
     }
 
     /// <summary>The typed reference factory for an entity type, as application code would inject it.</summary>
-    protected IEntityRefs<TCommand> EntityRefs<TCommand>() =>
+    protected IEntityRefs<TCommand> EntityRefs<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>() =>
         Host.Services.GetRequiredService<IEntityRefs<TCommand>>();
 
     /// <summary>A logical reference to one entity.</summary>
-    protected IEntityRef<TCommand> EntityRef<TCommand>(string entityId) =>
+    protected IEntityRef<TCommand> EntityRef<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>(string entityId) =>
         EntityRefs<TCommand>().Get(new EntityId(entityId));
 
     /// <summary>The state-aware reference factory for an entity type, as application code would inject it.</summary>
-    protected IDurableEntityRefs<TCommand, TState, TEvent> DurableEntityRefs<TCommand, TState, TEvent>() =>
+    protected IDurableEntityRefs<TCommand, TState, TEvent> DurableEntityRefs<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TState, TEvent>() =>
         Host.Services.GetRequiredService<IDurableEntityRefs<TCommand, TState, TEvent>>();
 
     /// <summary>A reference to one entity that can also read its state.</summary>
-    protected IDurableEntityRef<TCommand, TState, TEvent> DurableEntityRef<TCommand, TState, TEvent>(string entityId) =>
+    protected IDurableEntityRef<TCommand, TState, TEvent> DurableEntityRef<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TState, TEvent>(string entityId) =>
         DurableEntityRefs<TCommand, TState, TEvent>().Get(new EntityId(entityId));
 
     /// <summary>A typed reference to a workflow run.</summary>
