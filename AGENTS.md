@@ -58,7 +58,7 @@ A timer is a row in the reminder store (Akka.Reminders). That row is its only du
 
 **What to do when a reminder cannot be stored.** Fail the operation and send a nack to the sender. Do not hide the failure, do not retry it in secret, and do not record it for later. There is no fallback: no timer in memory, no second system, and no heartbeat that keeps an actor alive to set the timer again. When the durable timers do not work, do nothing more.
 
-**Order.** What is already written when the failure comes depends on the order the developer gave. That is the developer's choice. The library does not add a record to make the two writes look like one.
+**Order.** Store a new reminder before writing the decision. If storing it fails, fail the decision before writing to the journal. Write the decision before cancelling a reminder. A failed journal write or cancel may leave an extra reminder. A step ignores a wake for an earlier entry. An entity decides a scheduled command in its current state. The reminder store is the sole durable record of a timer.
 
 **The gap that stays.** A process can stop between the journal write and the reminder write. That gap is known and accepted in the library. It is not a reason to journal timers. Do not build a journal record for it.
 
