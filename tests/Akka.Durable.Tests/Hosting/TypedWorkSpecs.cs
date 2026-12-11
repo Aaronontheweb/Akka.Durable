@@ -61,6 +61,17 @@ public sealed class TypedWorkSpecs : IDisposable
         };
 
     [Fact]
+    public void Finds_the_entity_effect_registration_by_exact_type()
+    {
+        var expected = Assert.Single(Counter.Definition.RegisteredEffects, effect => effect.EffectType == typeof(Compute));
+        var registration = Assert.IsType<RegisteredEffect>(Counter.Definition.FindRegisteredEffect<Compute>());
+        Assert.Equal(expected.EffectType, registration.EffectType);
+        Assert.Equal(expected.Manifest, registration.Manifest);
+        Assert.Equal(expected.Retry, registration.Retry);
+        Assert.Null(Counter.Definition.FindRegisteredEffect<Noop>());
+    }
+
+    [Fact]
     public void Definitions_expose_effect_manifests_and_the_settings_used_for_delivery()
     {
         var updated = Definition with { Options = EntityOptions.Default };

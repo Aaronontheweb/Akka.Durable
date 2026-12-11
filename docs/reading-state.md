@@ -65,6 +65,10 @@ What it is not:
 
 During a rolling upgrade, a subscription to an entity that runs on a node with an older version of the library does not connect until that node is upgraded. Until then, a wait runs to its token.
 
+## Read a step workflow run
+
+Use the run ref to read or watch step status and wait for an outcome. See [Read a run from outside](step-workflows.md#read-a-run-from-outside).
+
 ---
 
 Next: [Workflows](workflows.md)

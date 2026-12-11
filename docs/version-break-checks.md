@@ -4,6 +4,8 @@ Part of the [Akka.Durable guide](../README.md#guide).
 
 Add the `Aaron.Akka.Durable.TestKit` package to the application's test project. It works with any test framework. Keep the approval file and workflow histories with the test sources.
 
+The library pins its own stored records in `StoredRecords.approved.txt`. Its test checks their manifests and numbered field types, including reminder payloads. Applications pin only their own records.
+
 ## Approve effect records and workflow keys
 
 Reuse the application's Akka registration method. Pass the configured builder to TestKit. The check reads effect registrations and compiled workflow call sites.

@@ -43,7 +43,7 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
         var clock = new FrozenClock(Sys.Scheduler);
         var definition = Counter.CreateDefinition(effects: effects => effects
             .Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
-                gaveUp: (_, reason) => new EffectGaveUpNoted(reason.Reason.ToString()), retry: Retry.Once,
+                gaveUp: (_, failure) => new EffectGaveUpNoted($"{failure.Reason}:{failure.Error ?? "(null)"}"), retry: Retry.Once,
                 guard: (_, e) => e.Guard, notAfter: e => e.Deadline)) with
         {
             Decide = (state, command, ctx) => command.Value is IncrementViaService request
@@ -60,7 +60,8 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
         await AwaitAssertAsync(async () =>
         {
             var state = (CounterState)(await actor.Ask<EntityStateReply>(GetEntityState.Instance, ct)).State;
-            Assert.Equal(reason.ToString(), state.LastGaveUp);
+            var error = deliveries == 0 ? "(null)" : "Delivery failed.";
+            Assert.Equal($"{reason}:{error}", state.LastGaveUp);
         }, cancellationToken: ct);
         Assert.Equal(deliveries, services.GetRequiredService<Calculator>().Deliveries);
     }

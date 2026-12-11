@@ -7,7 +7,24 @@ namespace Akka.Durable;
 
 internal sealed partial class EntityActor<TState, TCommand, TEvent>
 {
+    // This is a cache of the current entry's reminder. Recovery reads the original due time from the store.
+    private DateTimeOffset? _stepWakeDue;
+
     private StepRunState StepState => (StepRunState)(object)State!;
+
+    private void RestoreStepWake()
+    {
+        if (StepState is not { Step: { } step, Finished: null } state || !_definition.StepWorkflow!.HasWait(step))
+            return;
+
+        RunWhileStashing(async () =>
+        {
+            var key = new ReminderKey(StepWake.Key(state.Entry));
+            var reminders = await Reminders.ListRemindersAsync(_lifetime.Token);
+            _stepWakeDue = reminders.Reminders.FirstOrDefault(reminder => reminder.Key == key)?.When;
+        });
+    }
+
 
     private void StartStepRun(RunStart request, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {

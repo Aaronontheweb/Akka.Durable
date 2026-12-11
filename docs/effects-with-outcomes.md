@@ -12,7 +12,7 @@ effects: e => e
     .Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
             directory.LookupAsync(effect.Request.Recipient, Durable.Token),
         answer: (effect, result) => new RecipientChecked(effect.Request, result),
-        gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
+        gaveUp: (effect, failure) => new RecipientCheckFailed(failure.Reason, failure.Error),
         retry: Retry.Once)
 ```
 
@@ -24,11 +24,19 @@ Use `guard: (state, effect) => ...` to check current state before an attempt. Us
 
 `OutcomeUnknown` means that the last allowed attempt started and its result never arrived. The attempt timed out, or the process stopped before the result was applied. The service may have done the work. Check with the service or record that the result is unknown.
 
-Read `definition.RegisteredEffects` to inspect the effect types, manifests, retry policies, guards and give-up mappers. Call `DeadlineFor(effect)` on a registration to get the deadline for that value. It returns null when the effect has no deadline.
+`failure.Error` holds the exception message when the last live attempt exhausts its retries. It is null for a timeout, a rejected guard or an expired deadline. If the actor stops before the give-up decision commits and recovery finds the last allowed attempt still pending, the mapper gets `OutcomeUnknown` and a null error. Include the message in an application event to keep it after a restart.
+
+Read `definition.RegisteredEffects` to inspect the effect types, manifests, retry policies, guards and give-up mappers. Use `definition.FindRegisteredEffect<VerifyRecipient>()` to find the registration for an exact effect type. It returns null when the type has no registration. Call `DeadlineFor(effect)` on a registration to get the deadline for that value. It returns null when the effect has no deadline.
 
 ## Answer the waiting caller
 
-Use `ctx.Fail(request, reason)` when the reply type has no failure case. The waiting `Ask` throws `EntityRequestFailedException` with the reason. Pass the original request from the outcome, as you do for `Reply`. The actor keeps the waiting asker in memory until it stops. The journal stores any events that the decision produces and the effect settlement.
+Use `ctx.Fail(reason)` when the reply type has no failure case. The waiting `Ask` throws `EntityRequestFailedException` with the reason. In `OnOutcome`, it fails the ask for the command that issued the work.
+
+```csharp
+RecipientCheckFailed failure => ctx.Fail(failure.Error ?? failure.Reason.ToString())
+```
+
+The actor keeps the sender in memory until it stops. Like `Reply`, the failure goes to dead letters when there is no sender or the asker has gone. The decision still applies its events and effects. The journal stores any events that the decision produces and the effect settlement.
 
 Use a failure case in your reply type when callers should handle a business result as part of the normal reply. For example, a rejected address can be a reply case. If the outcome is unknown, tell the caller that the result is unknown so it can check before repeating the request.
 

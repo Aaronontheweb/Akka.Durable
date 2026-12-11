@@ -170,12 +170,12 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
     }
 
-    private void FinishWork(PendingWork pending, WorkStage stage, object? answer, IActorRef origin, Action? then = null)
+    private void FinishWork(PendingWork pending, WorkStage stage, object? answer, IActorRef origin, Action? then = null, string? error = null)
     {
         if (!stage.IsSettled())
             throw new ArgumentOutOfRangeException(nameof(stage), stage, "Work can finish only at a settled stage.");
         ContinueOutcome(pending, origin,
-            new ContinueWork(_lifetime.Token, pending.Sequence, pending.Attempt, stage, answer, _timeProvider.Now), then);
+            new ContinueWork(_lifetime.Token, pending.Sequence, pending.Attempt, stage, answer, _timeProvider.Now, Error: error), then);
     }
 
     private void ContinueOutcome(PendingWork pending, IActorRef origin, ContinueWork continuation, Action? then = null)
@@ -192,7 +192,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             if (outcome is null && stage == WorkStage.Acknowledged && registration?.Answer is { } answer)
                 outcome = answer(EffectOf(work), continuation.Answer);
             if (outcome is null && stage != WorkStage.Acknowledged && registration?.GaveUp is { } gaveUp)
-                outcome = gaveUp(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), continuation.At, delivery));
+                outcome = gaveUp(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), continuation.At, delivery) { Error = continuation.Error });
 
             if (outcome is null && stage == WorkStage.Acknowledged && work is StoredSignal signal)
             {
@@ -276,7 +276,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 _log.Warning(failure, "Work {0} ({1}) gave up after {2} attempts.", work.Operation,
                     WorkIdText(pending.Sequence), pending.Attempt);
             // A timed-out attempt may still have done its work.
-            FinishWork(pending, failure is TimeoutException ? WorkStage.OutcomeUnknown : WorkStage.GaveUp, answer: null, origin);
+            var stage = failure is TimeoutException ? WorkStage.OutcomeUnknown : WorkStage.GaveUp;
+            FinishWork(pending, stage, answer: null, origin, error: stage == WorkStage.GaveUp ? failure?.Message : null);
             return;
         }
 
@@ -355,6 +356,6 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     private sealed record ContinueWork(CancellationToken Incarnation, long Sequence, int Attempt, WorkStage Stage,
         object? Answer, DateTimeOffset At,
-        object? Mapped = null, TimeSpan? NextDelay = null)
+        object? Mapped = null, TimeSpan? NextDelay = null, string? Error = null)
         : INoSerializationVerificationNeeded;
 }

@@ -48,9 +48,8 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     public Decision<TCommand, TEvent> Reply<TReply>(IReplies<TCommand, TReply> request, TReply reply)
         where TReply : notnull => None().Reply(request, reply);
 
-    /// <summary>Starts a decision that fails the command's waiting asker.</summary>
-    public Decision<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
-        where TReply : notnull => None().Fail(request, reason);
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Fail"/>
+    public Decision<TCommand, TEvent> Fail(string reason) => None().Fail(reason);
 
     public Decision<TCommand, TEvent> Ignore() => Decisions.Ignore();
     public Decision<TCommand, TEvent> Unhandled() => Decisions.Unhandled();
@@ -112,6 +111,10 @@ public record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.
 
     /// <summary>The effects registered on this definition.</summary>
     public IEnumerable<RegisteredEffect> RegisteredEffects => Effects.Values.Select(effect => effect.Inspect());
+
+    /// <summary>Finds the registration for the exact effect type, or returns null if it is absent.</summary>
+    public RegisteredEffect? FindRegisteredEffect<TEffect>() where TEffect : notnull =>
+        Effects.GetValueOrDefault(typeof(TEffect))?.Inspect();
 
     internal EffectRegistration<TState> EffectFor(Type type) =>
         Effects.TryGetValue(type, out var effect) ? effect : throw new InvalidOperationException(MissingHandler(type));

@@ -117,6 +117,23 @@ let ``giving up replies with the reason and keeps the total`` (_caseName: string
     |> ignore
 
 [<Fact>]
+let ``an outcome can fail the ask without a request value`` () =
+    let failDefinition =
+        EntityDefinition<State, Command, Event, Outcome>(
+            EntityTypeName "fsharp-fail", definition.InitialState, definition.Decide,
+            (fun _ _ ctx -> ctx.None().Fail("calculation failed")),
+            definition.Evolve,
+            effects = (fun effects ->
+                effects.Effect(
+                    (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, Durable.Token)),
+                    answer = (fun effect result -> Computed (effect.Request, result)),
+                    gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
+                    retry = Retry.Once)))
+    let scenario = DeciderScenario.For(failDefinition)
+    let work = scenario.When(Add { Amount = 3 }).SingleEffect<Compute>()
+    scenario.WhenWorkGaveUp(work).ThenFailed("calculation failed").ThenNothingPersisted() |> ignore
+
+[<Fact>]
 let ``clear removes a total and ignores an empty state`` () =
     DeciderScenario.For(definition).Given(Added 5).When(Clear)
         .ThenPersisted(Cleared).ThenState(fun state -> Assert.Equal(Empty, state))

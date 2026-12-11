@@ -12,6 +12,11 @@ public sealed class ShipmentDecisionTests
         new TheoryDataRow<string?>((string?)null) { TestDisplayName = "Courier gives up" },
     };
 
+    [Fact]
+    public void Booking_with_no_destination_fails_the_ask() =>
+        DeciderScenario.For(Shipment.Definition).When(new BookShipment(""))
+            .ThenFailed("Destination is required.").ThenNothingPersisted().ThenNoWork();
+
     [Theory]
     [MemberData(nameof(CourierOutcomes))]
     public void Booking_settles(string? tracking)

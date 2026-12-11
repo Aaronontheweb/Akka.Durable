@@ -109,6 +109,10 @@ Only recorded work can deliver an answer. The run ref accepts the signal union. 
 
 When a step issues a workflow signal on entry, use `delivered:` and `notDelivered:` to pass two cases of its answer type. Handle each with `Answer<T>` or `IgnoreAnswer<T>`. Use `WhenAnswer(work, status)` to test the acknowledgement.
 
+Use `definition.FindRegisteredEffect<StartCharge>()` to find the registration for an exact effect type. It returns null if the type has no registration. Use `RegisteredEffects` to inspect all effects.
+
+In a `gaveUp:` mapper, `failure.Error` holds the exception message when the last live attempt exhausts its retries. Pass it to the answer if a step needs it. Include it in the finished outcome if it needs to survive a restart. The engine keeps the message in memory until the decision commits. If the actor stops before that write and recovery finds the last allowed attempt still pending, the mapper gets `OutcomeUnknown` and a null error. The error is also null when an attempt times out, a guard rejects it or a deadline expires.
+
 ## Host and start
 
 Register the payload serializer with `WithCustomSerializer(PaymentSerializer.CreateSerializerDetails)`. Register the effect services and journal on the host. Add `WithStepWorkflow(CardPaymentWorkflow.Definition)`. Use `WithDurableEntityReminders` for local reminders.
@@ -120,7 +124,20 @@ await run.Signal(new ChargePaid(), "charge-receipt-42", ct);
 var outcome = await run.WaitForOutcome(ct);
 ```
 
-A run starts once. Starting an existing finished run returns its stored outcome. Use `DurableFlow.Start` and `DurableFlow.Notify` to start runs and send signals from a stream. Read the current step and outcome with `GetStatus`. An entity can record a start or a signal with its own events. See [Starting a workflow from an entity](starting-a-workflow-from-an-entity.md).
+A run starts once. Starting an existing finished run returns its stored outcome. Use `DurableFlow.Start` and `DurableFlow.Notify` to start runs and send signals from a stream. An entity can record a start or a signal with its own events. See [Starting a workflow from an entity](starting-a-workflow-from-an-entity.md).
+
+## Read a run from outside
+
+Use `GetStatusAsync(ct)` to read the current status once. The status reports `NotStarted`, `Running` or `Finished`. A running status gives the current step and its `NextWake` when it has a stored wake. The wake time comes from the reminder store. A finished status gives the outcome and `FinishedAt`.
+
+Start reading `WatchStatusAsync(ct)` before you start a run to see its `NotStarted` snapshot. The stream yields the current snapshot first and queues later changes in order. The finished snapshot ends the stream. The stream also ends when you cancel it or stop reading. After the run actor restarts, it resumes from the current status. The sequence number can stay the same when a wake ends without a journal write.
+
+```csharp
+await foreach (var snapshot in run.WatchStatusAsync(ct))
+    await WriteStatusAsync(snapshot.State, ct);
+```
+
+Use `WaitForStatusAsync(until, ct)` to wait for the first matching snapshot. The predicate runs in your process and sees the current status first. Use `WaitForOutcome(ct)` to wait for just the finished outcome. Both waits can start before the run exists.
 
 ## Waits
 

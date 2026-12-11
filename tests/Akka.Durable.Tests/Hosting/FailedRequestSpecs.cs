@@ -13,8 +13,11 @@ public sealed class FailedRequestSpecs(ITestOutputHelper output) : DurableEntity
         Counter.Definition with
         {
             Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(2) },
+            Decide = (state, command, ctx) => command is Increment { By: 0 }
+                ? ctx.Fail("increment must be nonzero")
+                : Counter.Decide(state, command, ctx),
             OnOutcome = (state, outcome, ctx) => outcome is ComputeGaveUp failure
-                ? ctx.Fail(failure.Request, failure.Reason)
+                ? ctx.Fail(failure.Error ?? failure.Reason)
                 : Counter.OnOutcome(state, outcome, ctx),
         };
 
@@ -37,9 +40,21 @@ public sealed class FailedRequestSpecs(ITestOutputHelper output) : DurableEntity
         var entity = DurableEntityRef<CounterCommand, CounterState, CounterEvent>(caseName);
 
         var failure = await Assert.ThrowsAsync<EntityRequestFailedException>(() => entity.Ask(request, AskCancellation()));
-        Assert.Equal(reason.ToString(), failure.Reason);
+        Assert.Equal(wait ? reason.ToString() : "calculation failed", failure.Reason);
         Assert.Empty(await entity.GetPendingWorkAsync(AskCancellation()));
         Assert.Null((await entity.GetStateAsync(AskCancellation())).State.LastGaveUp);
+    }
+
+    [Fact]
+    public async Task A_command_fails_its_ask_and_can_also_be_sent_with_tell()
+    {
+        var entity = DurableEntityRef<CounterCommand, CounterState, CounterEvent>("direct-failure");
+        var request = new Increment(0);
+        var failure = await Assert.ThrowsAsync<EntityRequestFailedException>(() => entity.Ask(request, AskCancellation()));
+        Assert.Equal("increment must be nonzero", failure.Reason);
+
+        entity.Tell(request);
+        Assert.Equal(new Accepted(), await entity.Ask(new Increment(1), AskCancellation()));
     }
 
     [Fact]

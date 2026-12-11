@@ -93,11 +93,15 @@ public sealed record Handled<TCommand, TEvent>(
         return Add(new ReplyEffect(reply));
     }
 
-    /// <summary>Fails the sender's ask with the given reason. The request fixes the reply contract and is never sent.</summary>
-    public Handled<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
-        where TReply : notnull
+    /// <summary>
+    /// Fails the current command's waiting Ask. In OnOutcome, fails the Ask for the command that issued the work.
+    /// </summary>
+    /// <remarks>
+    /// Like Reply, this sends to the remembered sender. With no sender, or after the asker has gone, the
+    /// message goes to dead letters. Events and other effects in the decision still apply.
+    /// </remarks>
+    public Handled<TCommand, TEvent> Fail(string reason)
     {
-        ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(reason);
         return Add(new FailEffect(reason));
     }
@@ -164,9 +168,8 @@ public readonly union Decision<TCommand, TEvent>(Handled<TCommand, TEvent>, Igno
     public Decision<TCommand, TEvent> Reply<TReply>(IReplies<TCommand, TReply> request, TReply reply)
         where TReply : notnull => RequireHandled().Reply(request, reply);
 
-    /// <inheritdoc cref="Handled{TCommand,TEvent}.Fail{TReply}"/>
-    public Decision<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
-        where TReply : notnull => RequireHandled().Fail(request, reason);
+    /// <inheritdoc cref="Handled{TCommand,TEvent}.Fail"/>
+    public Decision<TCommand, TEvent> Fail(string reason) => RequireHandled().Fail(reason);
 
     /// <inheritdoc cref="Handled{TCommand,TEvent}.Schedule(string, TimeSpan, TCommand)"/>
     public Decision<TCommand, TEvent> Schedule(string key, TimeSpan delay, TCommand message) =>

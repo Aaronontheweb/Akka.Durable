@@ -10,3 +10,6 @@ namespace Akka.Durable;
 /// <para>The public stored work records support read event adapters. Other records are internal.</para>
 /// </remarks>
 public interface IDurableJournalRecord;
+
+/// <summary>A library-owned payload stored by Akka.Reminders.</summary>
+internal interface IDurableReminderPayload : IDurableEntityProtocol;
