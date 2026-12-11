@@ -25,10 +25,7 @@ public readonly union BumpFact(BumpAdjusted, BumpRejected, BumpNoted) : IBumpPro
 public sealed record Ended([property: AkkaField(0)] BumpFact Last) : IBumpProtocol;
 
 [AkkaSerializer<IBumpProtocol>("bump-test", 22605)]
-public sealed partial class BumpSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class BumpSerializer : AkkaSerializer;
 
 public sealed class Bump : Workflow<BumpInput, BumpFact, Ended>
 {

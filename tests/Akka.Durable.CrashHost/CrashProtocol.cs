@@ -9,10 +9,7 @@ namespace Akka.Durable.CrashHost;
 public interface ICrashProtocol;
 
 [AkkaSerializer<ICrashProtocol>("durable-crash-test", 22942)]
-public sealed partial class CrashSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class CrashSerializer : AkkaSerializer;
 
 [AkkaSerializable(Manifest = "crash-test-approve-v1")]
 public sealed record Approve([property: AkkaField(0)] string Value) : ICrashProtocol;

@@ -1,6 +1,4 @@
-using Akka.Actor;
 using Akka.Durable;
-using Akka.Serialization;
 using Akka.Serialization.V2;
 using ShipmentContext = Akka.Durable.DecisionContext<FirstEntity.ShipmentState, FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
 using ShipmentDecision = Akka.Durable.Decision<FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
@@ -10,10 +8,7 @@ namespace FirstEntity;
 public interface IShipmentPayload;
 
 [AkkaSerializer<IShipmentPayload>("shipment", 7301)]
-public sealed partial class ShipmentSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class ShipmentSerializer : AkkaSerializer;
 
 [AkkaSerializable(Manifest = "shipment-state-v1")]
 public sealed record ShipmentState(

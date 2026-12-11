@@ -14,6 +14,7 @@
     <ProjectReference Include="../../src/Akka.Durable.FSharp/Akka.Durable.FSharp.fsproj" />
     <ProjectReference Include="../../src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />
     <ProjectReference Include="../Akka.Durable.CrashHost/Akka.Durable.CrashHost.csproj" />
+    <ProjectReference Include="../Akka.Durable.FSharp.Tests.Serialization/Akka.Durable.FSharp.Tests.Serialization.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FSharp.Core" />

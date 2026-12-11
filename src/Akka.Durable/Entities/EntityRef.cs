@@ -63,5 +63,5 @@ internal sealed class EntityRef<[DynamicallyAccessedMembers(ReplyCommand.Convers
     public IAsyncEnumerable<StateSnapshot<TState>> WatchStateAsync(CancellationToken cancellationToken = default) =>
         StateSubscription.WatchAsync<TState>(system, region, id, Read, last: null, cancellationToken);
 
-    private static StateSnapshot<TState> Read(EntityStateReply reply) => new((TState)reply.State, reply.SequenceNr);
+    private static StateSnapshot<TState> Read(EntityStateReply reply) => new((TState)reply.State!, reply.SequenceNr);
 }

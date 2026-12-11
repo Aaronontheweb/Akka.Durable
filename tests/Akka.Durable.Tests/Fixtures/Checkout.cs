@@ -80,10 +80,7 @@ public sealed record OrderCancelled([property: AkkaField(0)] string Reason) : IC
 public readonly union CheckoutOutcome(OrderPlaced, OrderFailed, OrderCancelled) : ICheckoutProtocol;
 
 [AkkaSerializer<ICheckoutProtocol>("checkout-test", 22601)]
-public sealed partial class CheckoutSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class CheckoutSerializer : AkkaSerializer;
 
 public interface ICheckoutServices
 {

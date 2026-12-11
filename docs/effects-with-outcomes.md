@@ -26,7 +26,7 @@ Use `guard: (state, effect) => ...` to check current state before an attempt. Us
 
 `failure.Error` holds the exception message when the last live attempt exhausts its retries. It is null for a timeout, a rejected guard or an expired deadline. If the actor stops before the give-up decision commits and recovery finds the last allowed attempt still pending, the mapper gets `OutcomeUnknown` and a null error. Include the message in an application event to keep it after a restart.
 
-Read `definition.RegisteredEffects` to inspect the effect types, manifests, retry policies, guards and give-up mappers. Use `definition.FindRegisteredEffect<VerifyRecipient>()` to find the registration for an exact effect type. It returns null when the type has no registration. Call `DeadlineFor(effect)` on a registration to get the deadline for that value. It returns null when the effect has no deadline.
+Read `definition.RegisteredEffects` to inspect the effect types, manifests, retry policies, guards and give-up mappers. Use `definition.FindRegisteredEffect<VerifyRecipient>()` to find the registration for an exact effect type. It returns null when the type has no registration. When the type is known only at run time, pass it: `definition.FindRegisteredEffect(effect.GetType())`. Call `DeadlineFor(effect)` on a registration to get the deadline for that value. It returns null when the effect has no deadline.
 
 ## Answer the waiting caller
 

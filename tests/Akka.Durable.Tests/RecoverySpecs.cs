@@ -118,6 +118,22 @@ public class RecoverySpecs(ITestOutputHelper output) : PersistenceTestKit(output
     }
 
     [Fact]
+    public async Task A_snapshot_with_null_state_replaces_the_initial_state_of_a_nullable_entity()
+    {
+        const string id = "null-state";
+        await PlantCore(id, new EntitySnapshot(null, []), []);
+
+        var definition = new EntityDefinition<CounterState?, CounterCommand, CounterEvent>(
+            Counter.Definition.TypeName, _ => new CounterState(5, false),
+            (_, _, ctx) => ctx.Ignore(), (state, _) => state);
+        var entity = Sys.ActorOf(Props.Create(() => new EntityActor<CounterState?, CounterCommand, CounterEvent>(
+            new EntityId(id), definition, Host.Services, Sys.Scheduler)));
+
+        var reply = await entity.Ask<EntityStateReply>(GetEntityState.Instance, Ct);
+        Assert.Null(reply.State);
+    }
+
+    [Fact]
     public async Task Unrecognized_entries_can_be_skipped_by_opting_in()
     {
         await Plant("r5", (CounterEvent)new Incremented(2), "not-an-event", (CounterEvent)new Incremented(3));

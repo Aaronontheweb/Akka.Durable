@@ -19,10 +19,7 @@ public sealed record SendMail([property: AkkaField(0)] string Name) : IMailEffec
 public sealed record MailCompleted([property: AkkaField(0)] string Line) : IMailEffect;
 
 [AkkaSerializer<IMailEffect>("outbox-effect-test", 22701)]
-public sealed partial class MailEffectsSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class MailEffectsSerializer : AkkaSerializer;
 
 public readonly union OutboxCommand(SendMail);
 public sealed record Logged(string Line);

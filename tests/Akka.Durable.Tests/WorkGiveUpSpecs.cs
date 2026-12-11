@@ -59,7 +59,7 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
 
         await AwaitAssertAsync(async () =>
         {
-            var state = (CounterState)(await actor.Ask<EntityStateReply>(GetEntityState.Instance, ct)).State;
+            var state = Assert.IsType<CounterState>((await actor.Ask<EntityStateReply>(GetEntityState.Instance, ct)).State);
             var error = deliveries == 0 ? "(null)" : "Delivery failed.";
             Assert.Equal($"{reason}:{error}", state.LastGaveUp);
         }, cancellationToken: ct);

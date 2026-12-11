@@ -1,3 +1,16 @@
+#### 0.2.0-alpha.11 December 11th 2026 ####
+
+**Breaking changes from 0.2.0-alpha.10**
+
+* Akka.Durable requires Akka.NET 1.6.0-beta9.
+* Serialization V2 writes generated payloads inline and omits empty manifests. The stored bytes change. Journals from earlier alphas are incompatible with this release. 0.2.0 is still undeployed, so there is no journal migration.
+
+**Changes**
+
+* Serialization V2 generates `CreateSerializerDetails`. Keep passing the factory to `WithCustomSerializer`.
+* F# entities and step workflows use Serialization V2 through a C# bridge project.
+* `FindRegisteredEffect(Type)` finds a registration when the effect type is known only at run time.
+
 #### 0.2.0-alpha.10 December 11th 2026 ####
 
 **Breaking changes from 0.2.0-alpha.9**

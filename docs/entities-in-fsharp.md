@@ -8,14 +8,77 @@ Put the marker interface on the payload record. In F#, write `interface IReplies
 
 Register the effect in the definition constructor. Pass a lambda with the named argument `effects =`. Type the service and effect parameters. F# then infers the answer and give-up mapper parameters.
 
+Put the protocol in a separate F# class library called `CalculatorProtocol`. Reference `Aaron.Akka.Durable` from it.
+
+```fsharp
+module CalculatorProtocol
+
+open Akka.Durable
+open Akka.Serialization.V2
+
+type ICalculatorPayload = interface end
+
+[<AkkaSerializable(Manifest = "calculator-reply-v1")>]
+type Reply =
+    | Accepted of int
+    | Rejected of WorkGiveUpReason
+    interface ICalculatorPayload
+
+[<AkkaSerializable(Manifest = "calculator-command-v1")>]
+type Command =
+    | Add of Request
+    | Check
+    interface ICalculatorPayload
+and [<AkkaSerializable>] Request =
+    { [<AkkaField(1)>] Amount: int }
+    interface IReplies<Command, Reply>
+
+[<AkkaSerializable(Manifest = "calculator-state-v1")>]
+type State =
+    { [<AkkaField(1)>] Total: int }
+    interface ICalculatorPayload
+
+[<AkkaSerializable(Manifest = "calculator-event-v1")>]
+type Event =
+    | Added of int
+    interface ICalculatorPayload
+
+type Outcome = Computed of Request * int | Failed of Request * WorkGiveUpReason
+
+[<AkkaSerializable(Manifest = "calculator-compute-v1")>]
+type Compute =
+    { [<AkkaField(1)>] Request: Request }
+    interface ICalculatorPayload
+```
+
+Create a C# bridge project. The generator in `Akka.Serialization.V2` reads the types from the F# assembly.
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CalculatorProtocol/CalculatorProtocol.fsproj" />
+    <PackageReference Include="Akka.Serialization.V2" Version="1.6.0-beta9" />
+  </ItemGroup>
+</Project>
+```
+
+```csharp
+using Akka.Serialization.V2;
+using static CalculatorProtocol;
+
+[AkkaSerializer<ICalculatorPayload>("calculator", 23002)]
+public sealed partial class CalculatorSerializer : AkkaSerializer;
+```
+
+Reference the bridge from the F# application. Register the generated factory when you configure the host.
+
 ```fsharp
 module CalculatorEntity
 
 open System
-open System.Collections.Immutable
-open System.Reflection
-open System.Text.Json
-open System.Text.Json.Serialization
 open System.Threading
 open System.Threading.Tasks
 open Akka.Actor
@@ -23,28 +86,9 @@ open Akka.Durable
 open Akka.Hosting
 open Akka.Persistence.Hosting
 open Akka.Serialization
-open Akka.Serialization.V2
 open Microsoft.Extensions.DependencyInjection
 open Microsoft.Extensions.Hosting
-
-[<AkkaSerializable(Manifest = "calculator-reply-v1")>]
-type Reply = Accepted of int | Rejected of WorkGiveUpReason
-
-[<AkkaSerializable(Manifest = "calculator-command-v1")>]
-type Command = Add of Request | Check
-and [<AkkaSerializable(Manifest = "calculator-request-v1")>] Request =
-    { Amount: int }
-    interface IReplies<Command, Reply>
-
-[<AkkaSerializable(Manifest = "calculator-state-v1")>]
-type State = { Total: int }
-
-[<AkkaSerializable(Manifest = "calculator-event-v1")>]
-type Event = Added of int
-type Outcome = Computed of Request * int | Failed of Request * WorkGiveUpReason
-
-[<AkkaSerializable(Manifest = "calculator-compute-v1")>]
-type Compute = { Request: Request }
+open CalculatorProtocol
 
 type Calculator =
     abstract Compute: int * string * CancellationToken -> Task<int>
@@ -72,36 +116,14 @@ let definition =
                 gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
                 retry = Retry.Once)))
 
-type private CalculatorSerializer(system: ExtendedActorSystem, payloads: Type array) =
-    inherit SerializerWithStringManifest(system)
-
-    let options = JsonSerializerOptions()
-    do options.Converters.Add(JsonFSharpConverter())
-
-    let manifests =
-        payloads |> Seq.map (fun payload ->
-            let attribute = nonNull (payload.GetCustomAttribute<AkkaSerializableAttribute>())
-            payload, nonNull attribute.Manifest) |> dict
-    let typesByManifest = manifests |> Seq.map (fun entry -> entry.Value, entry.Key) |> dict
-    let payloadType (value: obj) = payloads |> Array.find (fun payload -> payload.IsInstanceOfType(value))
-
-    override _.Identifier = 23002
-    override _.Manifest(value) = manifests[payloadType value]
-    override _.ToBinary(value) = JsonSerializer.SerializeToUtf8Bytes(value, payloadType value, options)
-    override _.FromBinary(bytes: byte array, manifest: string) =
-        JsonSerializer.Deserialize(bytes, typesByManifest[manifest], options)
-
 let createHost (calculator: Calculator) =
     let builder = Host.CreateApplicationBuilder()
-    let payloads = [| typeof<State>; typeof<Command>; typeof<Request>; typeof<Reply>; typeof<Event>; typeof<Compute> |]
     builder.Services.AddDurableEntities() |> ignore
     builder.Services.AddSingleton<Calculator>(calculator) |> ignore
     builder.Services.AddAkka("calculator", fun akka ->
         akka.WithInMemoryJournal()
             .WithDurableEntityReminders()
-            .WithCustomSerializer(Func<ExtendedActorSystem, SerializerDetails>(fun system ->
-                SerializerDetails.Create("calculator-json", CalculatorSerializer(system, payloads),
-                    ImmutableHashSet.CreateRange(payloads))))
+            .WithCustomSerializer(Func<ExtendedActorSystem, SerializerDetails>(CalculatorSerializer.CreateSerializerDetails))
             .WithDurableEntity(definition) |> ignore) |> ignore
     builder.Build()
 ```
@@ -110,7 +132,9 @@ Return the decision from `ctx` directly. Use `ctx.Ignore()` to acknowledge a com
 
 Use `Durable.Delivery.Id` as the idempotency key when you call the service. The key stays the same when the effect runs again.
 
-The journal stores effect records and events. Add `FSharp.SystemTextJson` for the union converter, `Microsoft.Extensions.Hosting` for the host and `Akka.Persistence.Hosting` for the journal. The serializer looks up each manifest from its attribute. It uses the binding list to find the union type of a case and reads only the types in that list. Start the host before resolving an entity ref.
+The journal stores effect records and events. Add `Microsoft.Extensions.Hosting` for the host and `Akka.Persistence.Hosting` for the journal. Start the host before resolving an entity ref.
+
+V2 supports public reference and struct unions, including recursive unions. Records and unions can nest. Supported field types include `option`, `voption`, `Result`, `unit`, tuples, lists, sets and maps. Union case names and field positions are part of the stored format. Keep both stable and append new case fields at the end. Keep each numbered record field at its original index. See [Serializing F# types](https://github.com/akkadotnet/akka.net/blob/1.6.0-beta9/docs/articles/serialization/fsharp.md).
 
 The host and `DeciderScenario.For` check askable cases in the command assembly. They also scan direct calls to `Work.Issue` for missing handlers. When the scan cannot find the effect type, the entity checks the actual value before it writes the effect.
 
@@ -119,6 +143,7 @@ Install `Aaron.Akka.Durable.TestKit` in your test project. Find the issued effec
 ```fsharp
 open Akka.Durable.TestKit
 open CalculatorEntity
+open CalculatorProtocol
 open Xunit
 
 [<Fact>]

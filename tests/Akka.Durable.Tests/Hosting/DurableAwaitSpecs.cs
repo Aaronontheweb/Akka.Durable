@@ -532,10 +532,7 @@ public sealed partial class DurableAwaitSpecs : IDisposable
 public interface IAwaitInvoiceProtocol;
 
 [AkkaSerializer<IAwaitInvoiceProtocol>("await-invoice", 22941)]
-internal sealed partial class AwaitInvoiceSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+internal sealed partial class AwaitInvoiceSerializer : AkkaSerializer;
 
 [AkkaSerializable(Manifest = "await-invoice-input-v1")]
 public sealed record AwaitInvoice([property: AkkaField(0)] string Id, [property: AkkaField(1)] int Version = 0,

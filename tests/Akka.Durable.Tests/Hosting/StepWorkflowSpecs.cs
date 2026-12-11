@@ -933,10 +933,7 @@ public sealed class StepCheckService
 public interface IStepCheckProtocol;
 
 [AkkaSerializer<IStepCheckProtocol>("step-check-test", 22741)]
-public sealed partial class StepCheckSerializer : Akka.Serialization.V2.AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class StepCheckSerializer : Akka.Serialization.V2.AkkaSerializer;
 
 public readonly union CheckStep(Checking, Pausing);
 [AkkaSerializable(Manifest = "check-signal-v1")]

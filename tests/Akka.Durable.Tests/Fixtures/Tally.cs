@@ -58,10 +58,7 @@ public readonly union TallyEvent(TallyStarted, TallyFinished) : ITallyProtocol;
 public sealed record TallyDone([property: AkkaField(0)] int Count) : ITallyProtocol;
 
 [AkkaSerializer<ITallyProtocol>("tally-test", 22598)]
-public sealed partial class TallySerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class TallySerializer : AkkaSerializer;
 
 public static class Tally
 {

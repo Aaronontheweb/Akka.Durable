@@ -6,10 +6,7 @@ using Akka.Serialization.V2;
 namespace Akka.Durable.Samples.AuditTrail.Shop;
 
 [AkkaSerializer<IShopProtocol>("shop", 22801)]
-public sealed partial class ShopSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class ShopSerializer : AkkaSerializer;
 
 public static class ShopHosting
 {

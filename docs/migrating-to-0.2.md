@@ -2,6 +2,12 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
+## Move from alpha.10 to alpha.11
+
+Update Akka.NET to 1.6.0-beta9. Start with a fresh journal. V2 writes generated payloads inline and omits empty manifests. 0.2.0 is still undeployed and has no migration for earlier alpha journals.
+
+Remove the `CreateSerializerDetails` declarations from your V2 serializer classes. Keep the calls to `WithCustomSerializer`. For F# protocols, use the C# bridge in [Write an entity with effects in F#](entities-in-fsharp.md) or [Write a workflow in F#](workflows-in-fsharp.md).
+
 ## Move from alpha.9 to alpha.10
 
 Replace `ctx.Fail(request, reason)` with `ctx.Fail(reason)`. Replace the step run's `GetStatus` with `GetStatusAsync`.

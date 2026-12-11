@@ -87,13 +87,13 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
     private async Task<CounterState> StateOf(IActorRef entity)
     {
         entity.Tell(GetEntityState.Instance, TestActor);
-        return (CounterState)(await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State;
+        return Assert.IsType<CounterState>((await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State);
     }
 
     private async Task<OutboxState> MailStateOf(IActorRef entity)
     {
         entity.Tell(GetEntityState.Instance, TestActor);
-        return (OutboxState)(await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State;
+        return Assert.IsType<OutboxState>((await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State);
     }
 
     private async Task<PendingWorkGroup[]> PendingOf(IActorRef entity)

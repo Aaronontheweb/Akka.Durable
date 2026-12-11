@@ -142,8 +142,9 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         {
             switch (offer.Snapshot)
             {
-                case EntitySnapshot { State: TState state } snapshot:
-                    State = state;
+                case EntitySnapshot snapshot when snapshot.State is TState ||
+                    (snapshot.State is null && default(TState) is null):
+                    State = (TState)snapshot.State!;
                     _pending.Clear();
                     foreach (var pending in snapshot.Pending.IsDefault ? [] : snapshot.Pending)
                         _pending[pending.Sequence] = pending;
@@ -1283,7 +1284,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     #region State subscriptions
 
-    private object StateForRead() => State is StepRunState run ? new StepRunView(run.Step, run.Finished, _stepWakeDue) : State!;
+    private object? StateForRead() => State is StepRunState run ? new StepRunView(run.Step, run.Finished, _stepWakeDue) : State;
 
     /// <summary>
     /// Adds a watcher to the subscribers, watches it, and sends it the current state. A second subscribe from the
@@ -1320,7 +1321,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
         _lastSnapshotSequenceNr = LastSequenceNr;
         // The pending effects go with the state: with events deleted on snapshot, their records can be gone from the journal.
-        SaveSnapshot(new EntitySnapshot(State!, [.. _pending.Values]));
+        SaveSnapshot(new EntitySnapshot(State, [.. _pending.Values]));
     }
 
     private void HandleSnapshotSaved(SaveSnapshotSuccess success)

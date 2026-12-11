@@ -77,7 +77,7 @@ public abstract class ObserverSpecsBase(ITestOutputHelper output) : PersistenceT
     protected async Task<CounterState> StateOf(IActorRef entity)
     {
         entity.Tell(GetEntityState.Instance, TestActor);
-        return (CounterState)(await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State;
+        return Assert.IsType<CounterState>((await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State);
     }
 
     protected async Task Kill(IActorRef entity)

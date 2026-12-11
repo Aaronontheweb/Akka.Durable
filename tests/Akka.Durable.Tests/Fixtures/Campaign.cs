@@ -105,10 +105,7 @@ public sealed record CampaignStopped([property: AkkaField(0)] string Reason) : I
 public readonly union CampaignOutcome(PaidInFull, SentToCollections, CampaignStopped) : ICampaignProtocol;
 
 [AkkaSerializer<ICampaignProtocol>("campaign-test", 22603)]
-public sealed partial class CampaignSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class CampaignSerializer : AkkaSerializer;
 
 /// <summary>The campaign slice used by entity delivery tests. Only a payment, a stop or the deadline ends it.</summary>
 public sealed class CampaignDelivery : Workflow<Invoice, CampaignFact, CampaignOutcome>

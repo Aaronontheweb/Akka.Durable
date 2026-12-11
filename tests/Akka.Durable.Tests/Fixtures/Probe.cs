@@ -31,10 +31,7 @@ public sealed record Note([property: AkkaField(0)] string Name) : IProbeProtocol
 public sealed record Unrouted : IProbeProtocol;
 
 [AkkaSerializer<IProbeProtocol>("probe-test", 22609)]
-public sealed partial class ProbeSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class ProbeSerializer : AkkaSerializer;
 
 [AkkaSerializable(Manifest = "probe-answered-v1")]
 public sealed record ProbeAnswered([property: AkkaField(0)] CounterCommand Command) : ICounterProtocol;

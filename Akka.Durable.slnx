@@ -17,6 +17,8 @@
   <Project Path="tests/Akka.Durable.AotSmoke/Akka.Durable.AotSmoke.csproj" />
   <Project Path="tests/Akka.Durable.CompileTests/Akka.Durable.CompileTests.csproj" />
   <Project Path="tests/Akka.Durable.CrashHost/Akka.Durable.CrashHost.csproj" />
+  <Project Path="tests/Akka.Durable.FSharp.Tests.Protocol/Akka.Durable.FSharp.Tests.Protocol.fsproj" />
+  <Project Path="tests/Akka.Durable.FSharp.Tests.Serialization/Akka.Durable.FSharp.Tests.Serialization.csproj" />
   <Project Path="tests/Akka.Durable.FSharp.Tests/Akka.Durable.FSharp.Tests.fsproj" />
   <Project Path="tests/Akka.Durable.Tests/Akka.Durable.Tests.csproj" />
 </Solution>

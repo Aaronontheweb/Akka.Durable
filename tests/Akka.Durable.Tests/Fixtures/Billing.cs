@@ -69,10 +69,7 @@ public readonly union BillingEvent(BillIssued, BillPaid, BillingTold) : IBilling
 public sealed record BillingAck : IBillingProtocol;
 
 [AkkaSerializer<IBillingProtocol>("billing-test", 22608)]
-public sealed partial class BillingSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class BillingSerializer : AkkaSerializer;
 
 public static class Billing
 {
