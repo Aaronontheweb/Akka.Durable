@@ -3,8 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 var command = new Calculate(3);
-if (command.ToCommand() is not Calculate { Value: 3 })
-    throw new InvalidOperationException("Command conversion failed.");
 
 var context = new DecisionContext<int, Command, Event>(
     new EntityId("smoke"), new EntityTypeName("aot"), DateTimeOffset.UnixEpoch);
@@ -22,19 +20,22 @@ var definition = new EntityDefinition<int, Command, Event, Outcome>(new EntityTy
     {
         Calculated completed => ctx.Persist(new Added(completed.Value)),
         CalculationFailed => ctx.Ignore(),
-    }, (_, evt) => evt is Added added ? added.Value : 0)
-    .Effect((Calculator service, Compute e) => service.CalculateAsync(e.Value, e.Mode, Durable.Token),
-        answer: (_, result) => new Calculated(result), gaveUp: (_, _) => new CalculationFailed(), retry: Retry.Once);
+    }, (_, evt) => evt is Added added ? added.Value : 0,
+    effects: effects => effects
+        .Effect((Calculator service, Compute e) => service.CalculateAsync(e.Value, e.Mode, Durable.Token),
+            answer: (_, result) => new Calculated(result), gaveUp: (_, _) => new CalculationFailed(), retry: Retry.Once));
 var issued = definition.Decide(0, command, context);
 var work = issued.WorkItems().Single();
 
 var target = new EntityDefinition<int, Command, Event>(new EntityTypeName("target"), _ => 0,
     (_, _, ctx) => ctx.Ignore(), (state, _) => state);
 Decision<Command, Event> asked = context.Then(target.At(new EntityId("other")).Ask(new Calculate(1)));
-if (asked is not Handled<Command, Event> { Effects: [WorkEffect] })
+ReplyCommand.Validate([ReplyCommand<Command>.FindProblems()]);
+if (asked.WorkItems().Single().Inspect() is not StoredAsk { Command: Command { Value: Calculate { Value: 1 } } })
     throw new InvalidOperationException("Durable ask construction failed.");
 
-var services = new ServiceCollection().AddLogging().AddSingleton<Calculator>().AddDurableEntityRecoveryHealthCheck();
+var services = new ServiceCollection().AddLogging().AddSingleton<Calculator>()
+    .AddDurableEntities().AddDurableEntityRecoveryHealthCheck();
 using var provider = services.BuildServiceProvider();
 var health = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync();
 if (health.Entries["akka-durable-entity-recovery"].Status != HealthStatus.Healthy)
@@ -89,12 +90,9 @@ if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWork
     || stoppedOutcome != -1)
     throw new InvalidOperationException("The handle did not replay the stopped call.");
 
-Console.WriteLine("Native AOT smoke passed: effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, and recovery health.");
+Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, and recovery health.");
 
-public sealed record Calculate(int Value) : IReplies<Command, Reply>
-{
-    public Command ToCommand() => new(this);
-}
+public sealed record Calculate(int Value) : IReplies<Command, Reply>;
 public readonly union Command(Calculate);
 public readonly union Outcome(Calculated, CalculationFailed);
 public sealed record Compute(int Value, SmokeMode Mode);

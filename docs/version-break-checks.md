@@ -16,7 +16,7 @@ public void Stored_work_is_compatible() =>
 
 Here `ConfigureExampleAkka()` returns the builder after it registers the entities and workflows. It needs no running host. Entity rows list the durable entity name, effect manifest, and the outcome protocol for each mapper that is present. Workflow rows list replay keys and signatures as before.
 
-An effect needs an explicit manifest by default. Add `[AkkaSerializable(Manifest = "name")]` to its record. If a decision still issues an effect with no handler, add its `.Effect` registration. Pass `requireExplicitNames: false` to allow names derived from CLR types.
+An effect needs an explicit manifest by default. Add `[AkkaSerializable(Manifest = "name")]` to its record. If a decision still issues an effect with no handler, add the handler to the definition constructor with `effects:`. Pass `requireExplicitNames: false` to allow names derived from CLR types.
 
 The first run writes `durable.approved.txt.received`. Review it, copy it over `durable.approved.txt`, and commit the approved file. A later change writes a new received file when the text differs. TestKit compares plain text and prints the breaking removals and additions. It uses no external snapshot package.
 

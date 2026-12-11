@@ -793,29 +793,17 @@ public readonly union AwaitEntityCommand(AwaitIssue, AwaitRead, AwaitStop, Await
 public readonly union AwaitEntityOutcome(AwaitFinished, AwaitStopDelivered);
 
 [AkkaSerializable(Manifest = "await-entity-issue-v1")]
-public sealed record AwaitIssue([property: AkkaField(0)] bool UsesPrice) : IAwaitInvoiceProtocol, IReplies<AwaitEntityCommand, AwaitEntityReply>
-{
-    public AwaitEntityCommand ToCommand() => this;
-}
+public sealed record AwaitIssue([property: AkkaField(0)] bool UsesPrice) : IAwaitInvoiceProtocol, IReplies<AwaitEntityCommand, AwaitEntityReply>;
 
 [AkkaSerializable(Manifest = "await-entity-read-v1")]
-public sealed record AwaitRead([property: AkkaField(0)] string DeliveryId) : IAwaitInvoiceProtocol, IReplies<AwaitEntityCommand, AwaitEntityReply>
-{
-    public AwaitEntityCommand ToCommand() => this;
-}
+public sealed record AwaitRead([property: AkkaField(0)] string DeliveryId) : IAwaitInvoiceProtocol, IReplies<AwaitEntityCommand, AwaitEntityReply>;
 
 [AkkaSerializable(Manifest = "await-entity-stop-v1")]
 public sealed record AwaitStop([property: AkkaField(0)] string Reason, [property: AkkaField(1)] string By) : IAwaitInvoiceProtocol,
-    IReplies<AwaitEntityCommand, AwaitEntityReply>
-{
-    public AwaitEntityCommand ToCommand() => this;
-}
+    IReplies<AwaitEntityCommand, AwaitEntityReply>;
 
 [AkkaSerializable(Manifest = "await-entity-stop-intent-v1", AllowEmpty = true)]
-public sealed record AwaitStopIntent : IAwaitInvoiceProtocol, IReplies<AwaitEntityCommand, AwaitEntityReply>
-{
-    public AwaitEntityCommand ToCommand() => this;
-}
+public sealed record AwaitStopIntent : IAwaitInvoiceProtocol, IReplies<AwaitEntityCommand, AwaitEntityReply>;
 
 [AkkaSerializable(Manifest = "await-entity-reply-v1")]
 public sealed record AwaitEntityReply([property: AkkaField(0)] string Value) : IAwaitInvoiceProtocol;
@@ -850,13 +838,14 @@ internal static class AwaitEntity
 {
     public static readonly EntityDefinition<AwaitEntityState, AwaitEntityCommand, AwaitEntityEvent, AwaitEntityOutcome> Definition =
         new EntityDefinition<AwaitEntityState, AwaitEntityCommand, AwaitEntityEvent, AwaitEntityOutcome>(
-            new EntityTypeName("await-entity"), _ => new(false, null, [], 0, null), Decide, OnOutcome, Evolve)
-        .WorkflowEffect((StartAwaitWorkflow e) => (e.UsesPrice ? AwaitPriceV1.Definition : AwaitEntityFlow.Definition)
-                .StartWithOutcome(new WorkflowId(e.Id), new AwaitInvoice(e.Id)),
-            answer: (_, outcome) => new AwaitFinished(outcome))
-        .Effect((EffectContext target, DeliverAwaitStop e) => target.Signal(AwaitDeadline.Definition.Of(new WorkflowId(e.Id)),
-                (AwaitInvoiceSignal)e.Signal, SignalWhenNotStarted.Acknowledge),
-            answer: (_, status) => new AwaitStopDelivered(status));
+            new EntityTypeName("await-entity"), _ => new(false, null, [], 0, null), Decide, OnOutcome, Evolve,
+        effects: effects => effects
+            .WorkflowEffect((StartAwaitWorkflow e) => (e.UsesPrice ? AwaitPriceV1.Definition : AwaitEntityFlow.Definition)
+                    .StartWithOutcome(new WorkflowId(e.Id), new AwaitInvoice(e.Id)),
+                answer: (_, outcome) => new AwaitFinished(outcome))
+            .Effect((EffectContext target, DeliverAwaitStop e) => target.Signal(AwaitDeadline.Definition.Of(new WorkflowId(e.Id)),
+                    (AwaitInvoiceSignal)e.Signal, SignalWhenNotStarted.Acknowledge),
+                answer: (_, status) => new AwaitStopDelivered(status)));
 
     private static AwaitDecision Decide(AwaitEntityState state, AwaitEntityCommand command, AwaitDecisionContext ctx) => command switch
     {

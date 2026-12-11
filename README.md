@@ -24,17 +24,18 @@ That's the caller API: choose an ID, send a command, get its declared reply type
 
 ## Define its behavior
 
-An invoice can check a recipient before it is issued. The decision records the request and the effect together. The effect registration maps the result to an outcome that goes to `OnOutcome`.
+An invoice can check a recipient before it is issued. The decision records the request and the effect together. Register effects only in the definition constructor with `effects:`. This registration maps the result to an outcome that goes to `OnOutcome`.
 
 ```csharp
 public sealed record VerifyRecipient(IssueInvoice Request);
 
-// On the entity definition
-.Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
-        directory.LookupAsync(effect.Request.Recipient, Durable.Token),
-    answer: (effect, result) => new RecipientChecked(effect.Request, result),
-    gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
-    retry: Retry.Once)
+// In the entity constructor
+effects: e => e
+    .Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
+            directory.LookupAsync(effect.Request.Recipient, Durable.Token),
+        answer: (effect, result) => new RecipientChecked(effect.Request, result),
+        gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
+        retry: Retry.Once)
 
 // In Decide
 ctx.Persist(new VerificationStarted(issue))
@@ -148,7 +149,7 @@ Upgrading an application from 0.1.0-alpha.11? See [Migrate to 0.2](docs/migratin
 | Package | Contents |
 |---|---|
 | `Aaron.Akka.Durable` | Durable entities, workflows, Akka.Hosting integration, and flows and sources in the `Akka.Durable.Streams` namespace. |
-| `Aaron.Akka.Durable.FSharp` | F# entity and workflow helpers and workflow payload serialization. |
+| `Aaron.Akka.Durable.FSharp` | F# workflow helpers and workflow payload serialization. |
 | `Aaron.Akka.Durable.TestKit` | Decision tests and stored work checks for any test framework |
 | `Aaron.Akka.Durable.TestKit.Xunit` | Hosted xUnit v3 tests and SQLite journal fixtures |
 

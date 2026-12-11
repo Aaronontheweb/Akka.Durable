@@ -38,7 +38,7 @@ public sealed class DurableSurfaceSpecs
         var error = Assert.Throws<DurableTestException>(() =>
             DurableSurface.Verify(Builder().WithDurableEntity(incomplete), approval));
 
-        Assert.Contains("Add .Effect((YourService service, Compute effect)", error.Message);
+        Assert.Contains("Add effects: e => e.Effect((YourService service, Compute effect)", error.Message);
         Assert.DoesNotContain("retired:", error.Message);
     }
 

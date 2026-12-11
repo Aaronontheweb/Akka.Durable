@@ -27,55 +27,83 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     /// <summary>The durable step ID of a workflow ask. Use it to recognize redelivery when a reply can be lost.</summary>
     public string? DeliveryId { get; init; }
 
-    public Handled<TCommand, TEvent> Persist(params TEvent[] events) =>
+    public Decision<TCommand, TEvent> Persist(params TEvent[] events) =>
         Decisions.Persist<TCommand, TEvent>(events);
 
-    public Handled<TCommand, TEvent> None() =>
+    public Decision<TCommand, TEvent> None() =>
         Decisions.None<TCommand, TEvent>();
 
     /// <summary>Starts a decision that records work.</summary>
-    public Handled<TCommand, TEvent> Then(params WorkItem[] work) => None().Then(work);
+    public Decision<TCommand, TEvent> Then(params WorkItem[] work) => None().Then(work);
 
     /// <summary>Starts a decision that schedules a command once.</summary>
-    public Handled<TCommand, TEvent> Schedule(string key, TimeSpan delay, TCommand message) =>
+    public Decision<TCommand, TEvent> Schedule(string key, TimeSpan delay, TCommand message) =>
         None().Schedule(key, delay, message);
 
     /// <summary>Starts a decision that schedules a recurring command.</summary>
-    public Handled<TCommand, TEvent> Schedule(string key, TimeSpan initialDelay, TimeSpan interval, TCommand message) =>
+    public Decision<TCommand, TEvent> Schedule(string key, TimeSpan initialDelay, TimeSpan interval, TCommand message) =>
         None().Schedule(key, initialDelay, interval, message);
 
     /// <summary>Starts a decision that sends the command's declared reply.</summary>
-    public Handled<TCommand, TEvent> Reply<TReply>(IReplies<TCommand, TReply> request, TReply reply)
+    public Decision<TCommand, TEvent> Reply<TReply>(IReplies<TCommand, TReply> request, TReply reply)
         where TReply : notnull => None().Reply(request, reply);
 
     /// <summary>Starts a decision that fails the command's waiting asker.</summary>
-    public Handled<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
+    public Decision<TCommand, TEvent> Fail<TReply>(IReplies<TCommand, TReply> request, string reason)
         where TReply : notnull => None().Fail(request, reason);
 
-    public Ignored Ignore() => Decisions.Ignore();
-    public NotHandled Unhandled() => Decisions.Unhandled();
-    public Stashed Stash() => Decisions.Stash();
+    public Decision<TCommand, TEvent> Ignore() => Decisions.Ignore();
+    public Decision<TCommand, TEvent> Unhandled() => Decisions.Unhandled();
+    public Decision<TCommand, TEvent> Stash() => Decisions.Stash();
 
     /// <summary>The delivery that produced this effect outcome.</summary>
     public WorkDelivery? Work { get; init; }
 
     /// <summary>Asks for another attempt of the same work when deciding its answer.</summary>
-    public Handled<TCommand, TEvent> RetryLater() => None() with { RetryRequested = true };
+    public Decision<TCommand, TEvent> RetryLater() => Decisions.None<TCommand, TEvent>() with { RetryRequested = true };
 }
 
 /// <summary>An entity type: its name, its first state, and the two functions that are its behavior.</summary>
-/// <param name="TypeName">The entity type's name. It names the shard region and starts every persistence id.</param>
-/// <param name="InitialState">The state of an entity that has no events yet.</param>
-/// <param name="Decide">What a command means in a state: the events to persist and the effects to run.</param>
-/// <param name="Evolve">The state after an event.</param>
-/// <param name="Options">Settings of the entity type: shards, passivation, snapshots, the time limit of an effect.</param>
-public record EntityDefinition<TState, TCommand, TEvent>(
-    EntityTypeName TypeName,
-    Func<EntityId, TState> InitialState,
-    Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
-    Func<TState, TEvent, TState> Evolve,
-    EntityOptions? Options = null)
+public record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent>
 {
+    /// <summary>Defines an entity and registers its acknowledgement-only effects.</summary>
+    public EntityDefinition(
+        EntityTypeName TypeName,
+        Func<EntityId, TState> InitialState,
+        Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
+        Func<TState, TEvent, TState> Evolve,
+        EntityOptions? Options = null,
+        Func<EffectBuilder<TState>, EffectBuilder<TState>>? effects = null)
+    {
+        (this.TypeName, this.InitialState, this.Decide, this.Evolve, this.Options) =
+            (TypeName, InitialState, Decide, Evolve, Options);
+        if (effects is not null)
+            Effects = effects(new EffectBuilder<TState>(TypeName)).Effects;
+    }
+
+    /// <summary>The entity type's name. It names the shard region and starts every persistence id.</summary>
+    public EntityTypeName TypeName { get; init; }
+
+    /// <summary>The state of an entity that has no events yet.</summary>
+    public Func<EntityId, TState> InitialState { get; init; }
+
+    /// <summary>What a command means in a state.</summary>
+    public Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide { get; init; }
+
+    /// <summary>The state after an event.</summary>
+    public Func<TState, TEvent, TState> Evolve { get; init; }
+
+    /// <summary>The entity type's settings.</summary>
+    public EntityOptions? Options { get; init; }
+
+    public void Deconstruct(
+        out EntityTypeName TypeName,
+        out Func<EntityId, TState> InitialState,
+        out Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
+        out Func<TState, TEvent, TState> Evolve,
+        out EntityOptions? Options) =>
+        (TypeName, InitialState, Decide, Evolve, Options) = (this.TypeName, this.InitialState, this.Decide, this.Evolve, this.Options);
+
     /// <summary>Addresses an entity of this type for durable work.</summary>
     public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
 
@@ -89,7 +117,7 @@ public record EntityDefinition<TState, TCommand, TEvent>(
         Effects.TryGetValue(type, out var effect) ? effect : throw new InvalidOperationException(MissingHandler(type));
 
     private string MissingHandler(Type type) => $"Entity [{TypeName.Value}] has no effect handler for {type}. " +
-        $"Add .Effect((YourService service, {type.Name} effect) => ...) to its definition.";
+        $"Add effects: e => e.Effect((YourService service, {type.Name} effect) => ...) to the entity constructor.";
 
     internal void ValidateEffects(bool requireExplicitNames)
     {
@@ -153,22 +181,41 @@ public record EntityDefinition<TState, TCommand, TEvent>(
 }
 
 /// <summary>An entity with a separate protocol and decision function for effect outcomes.</summary>
-/// <param name="TypeName">The entity type's stable name.</param>
-/// <param name="InitialState">The state of an entity that has no events yet.</param>
-/// <param name="Decide">Decides the events and effects for a command.</param>
-/// <param name="OnOutcome">Decides the events and effects for an effect answer or give-up.</param>
-/// <param name="Evolve">Returns the state after an event.</param>
-/// <param name="Options">Settings for this entity type.</param>
-public sealed partial record EntityDefinition<TState, TCommand, TEvent, TOutcome>(
-    EntityTypeName TypeName,
-    Func<EntityId, TState> InitialState,
-    Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
-    Func<TState, TOutcome, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> OnOutcome,
-    Func<TState, TEvent, TState> Evolve,
-    EntityOptions? Options = null)
-    : EntityDefinition<TState, TCommand, TEvent>(TypeName, InitialState, Decide, Evolve, Options)
+public sealed record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TEvent, TOutcome>
+    : EntityDefinition<TState, TCommand, TEvent>
     where TOutcome : notnull
 {
+    /// <summary>Defines an entity and registers the effects that produce its outcomes.</summary>
+    public EntityDefinition(
+        EntityTypeName TypeName,
+        Func<EntityId, TState> InitialState,
+        Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
+        Func<TState, TOutcome, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> OnOutcome,
+        Func<TState, TEvent, TState> Evolve,
+        EntityOptions? Options = null,
+        Func<EffectBuilder<TState, TOutcome>, EffectBuilder<TState, TOutcome>>? effects = null)
+        : base(TypeName, InitialState, Decide, Evolve, Options)
+    {
+        this.OnOutcome = OnOutcome;
+        if (effects is not null)
+            Effects = effects(new EffectBuilder<TState, TOutcome>(TypeName)).Effects;
+    }
+
+    /// <summary>Decides the events and effects for an effect answer or give-up.</summary>
+    public Func<TState, TOutcome, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> OnOutcome { get; init; }
+
+    public void Deconstruct(
+        out EntityTypeName TypeName,
+        out Func<EntityId, TState> InitialState,
+        out Func<TState, TCommand, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> Decide,
+        out Func<TState, TOutcome, DecisionContext<TState, TCommand, TEvent>, Decision<TCommand, TEvent>> OnOutcome,
+        out Func<TState, TEvent, TState> Evolve,
+        out EntityOptions? Options)
+    {
+        Deconstruct(out TypeName, out InitialState, out Decide, out Evolve, out Options);
+        OnOutcome = this.OnOutcome;
+    }
+
     internal override Type OutcomeType => typeof(TOutcome);
     internal override MethodInfo OutcomeMethod => OnOutcome?.Method ??
         throw new InvalidOperationException($"Entity [{TypeName.Value}] requires an OnOutcome function.");

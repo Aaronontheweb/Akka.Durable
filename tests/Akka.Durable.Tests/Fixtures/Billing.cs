@@ -25,24 +25,15 @@ public sealed record BillingState(
 
 /// <summary>Issues the bill and starts its campaign. The library completes the start; no answer is delivered.</summary>
 [AkkaSerializable(Manifest = "billing-issue-v1")]
-public sealed record IssueBill([property: AkkaField(0)] DateTimeOffset DueAt) : IBillingProtocol, IReplies<BillingCommand, BillingAck>
-{
-    public BillingCommand ToCommand() => new(this);
-}
+public sealed record IssueBill([property: AkkaField(0)] DateTimeOffset DueAt) : IBillingProtocol, IReplies<BillingCommand, BillingAck>;
 
 /// <summary>Records a payment and tells the campaign.</summary>
 [AkkaSerializable(Manifest = "billing-pay-v1", AllowEmpty = true)]
-public sealed record PayBill : IBillingProtocol, IReplies<BillingCommand, BillingAck>
-{
-    public BillingCommand ToCommand() => new(this);
-}
+public sealed record PayBill : IBillingProtocol, IReplies<BillingCommand, BillingAck>;
 
 /// <summary>Asks the campaign to stop.</summary>
 [AkkaSerializable(Manifest = "billing-stop-campaign-v1")]
-public sealed record StopCampaign([property: AkkaField(0)] string Reason) : IBillingProtocol, IReplies<BillingCommand, BillingAck>
-{
-    public BillingCommand ToCommand() => new(this);
-}
+public sealed record StopCampaign([property: AkkaField(0)] string Reason) : IBillingProtocol, IReplies<BillingCommand, BillingAck>;
 
 /// <summary>Decide throws, so the entity restarts.</summary>
 [AkkaSerializable(Manifest = "billing-crash-v1", AllowEmpty = true)]

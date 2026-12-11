@@ -50,10 +50,11 @@ public static class Outbox
 
     public static readonly EntityDefinition<OutboxState, OutboxCommand, OutboxEvent, MailCompleted> Definition =
         new EntityDefinition<OutboxState, OutboxCommand, OutboxEvent, MailCompleted>(
-            new EntityTypeName("outbox"), _ => new OutboxState([]), Decide, OnOutcome, Evolve)
-        .Effect((MailService service, SendMail e) => service.Deliver(e.Name, Durable.Delivery, Durable.Token),
-            answer: (e, attempt) => new MailCompleted($"delivered:{e.Name}:{attempt}"),
-            gaveUp: (e, _) => new MailCompleted($"gaveup:{e.Name}"), retry: Policy);
+            new EntityTypeName("outbox"), _ => new OutboxState([]), Decide, OnOutcome, Evolve,
+        effects: effects => effects
+            .Effect((MailService service, SendMail e) => service.Deliver(e.Name, Durable.Delivery, Durable.Token),
+                answer: (e, attempt) => new MailCompleted($"delivered:{e.Name}:{attempt}"),
+                gaveUp: (e, _) => new MailCompleted($"gaveup:{e.Name}"), retry: Policy));
 
     private static OutboxDecision OnOutcome(
         OutboxState state, MailCompleted done, OutboxContext ctx) =>

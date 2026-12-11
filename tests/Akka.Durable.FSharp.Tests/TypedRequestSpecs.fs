@@ -3,7 +3,6 @@ module Akka.Durable.FSharp.Tests.TypedRequestSpecs
 open System.Threading
 open System.Threading.Tasks
 open Akka.Durable
-open Akka.Durable.FSharp
 open Akka.Durable.TestKit
 open Akka.Serialization.V2
 open Xunit
@@ -14,13 +13,14 @@ type Reply =
 
 type Command =
     | Add of Request
-    | AddAfterFirst of Request
+    | AddAfterFirst of DeferredRequest
     | Clear
     | Check
 and Request =
     { Amount: int }
-    interface IReplies<Command, Reply> with
-        member this.ToCommand() = Add this
+    interface IReplies<Command, Reply>
+and DeferredRequest =
+    { DeferredAmount: int }
 
 type Event = Added of int | Cleared
 type State = Empty | Total of int
@@ -40,11 +40,12 @@ type Notifier =
 
 let decide state command (ctx: DecisionContext<State, Command, Event>) =
     match state, command with
-    | Empty, AddAfterFirst _ -> stash ctx
-    | _, (Add request | AddAfterFirst request) -> ctx.Then(Work.Issue({ Request = request })) |> handled
-    | Empty, Clear -> ignored ctx
-    | Total _, Clear -> ctx.Persist(Cleared) |> handled
-    | _, Check -> unhandled ctx
+    | Empty, AddAfterFirst _ -> ctx.Stash()
+    | _, Add request -> ctx.Then(Work.Issue({ Request = request }))
+    | _, AddAfterFirst request -> ctx.Then(Work.Issue({ Request = { Amount = request.DeferredAmount } }))
+    | Empty, Clear -> ctx.Ignore()
+    | Total _, Clear -> ctx.Persist(Cleared)
+    | _, Check -> ctx.Unhandled()
 
 let evolve state event =
     match event with
@@ -63,18 +64,20 @@ let onOutcome state outcome (ctx: DecisionContext<State, Command, Event>) =
             .Then(Work.Issue({ Total = total }))
             .Reply(request, Accepted value)
             .UnstashAll()
-        |> handled
-    | Failed (request, reason) -> ctx.Reply(request, Rejected reason) |> handled
+    | Failed (request, reason) -> ctx.Reply(request, Rejected reason)
 
 let definition =
     EntityDefinition<State, Command, Event, Outcome>(
-        EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve)
-        .Effect(
-            (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, Durable.Token)),
-            answer = (fun effect result -> Computed (effect.Request, result)),
-            gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
-            retry = Retry.Once)
-        .Effect(fun (service: Notifier) (effect: NotifyTotal) -> service.Send(effect.Total, Durable.Token))
+        EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve,
+        effects = (fun effects ->
+            effects
+                .Effect(
+                    (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, Durable.Token)),
+                    answer = (fun effect result -> Computed (effect.Request, result)),
+                    gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
+                    retry = Retry.Once)
+                .Effect(fun (service: Notifier) (effect: NotifyTotal) -> service.Send(effect.Total, Durable.Token))))
+
 
 [<Theory>]
 [<InlineData("positive amount", 3)>]
@@ -123,7 +126,7 @@ let ``clear removes a total and ignores an empty state`` () =
 [<Fact>]
 let ``add after first is stashed until the first total`` () =
     let scenario = DeciderScenario.For(definition)
-    let command = AddAfterFirst { Amount = 4 }
+    let command = AddAfterFirst { DeferredAmount = 4 }
     scenario.When(command).ThenStashed()
     scenario.Given(Added 2).When(command).Issue({ Request = { Amount = 4 } }) |> ignore
 
@@ -153,13 +156,13 @@ let ``assertions show the values in FSharp records and unions`` kind =
 [<InlineData("onOutcome")>]
 let ``the scenario finds missing effect registrations in FSharp functions`` origin =
     let incomplete =
-        let baseDefinition =
-            EntityDefinition<State, Command, Event, Outcome>(
-                EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve)
-        if origin = "decide" then
-            baseDefinition.Effect(fun (_: Notifier) (_: NotifyTotal) -> Task.CompletedTask)
-        else
-            baseDefinition.Effect(fun (_: Calculator) (_: Compute) -> Task.CompletedTask)
+        EntityDefinition<State, Command, Event, Outcome>(
+            EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve,
+            effects = (fun effects ->
+                if origin = "decide" then
+                    effects.Effect(fun (_: Notifier) (_: NotifyTotal) -> Task.CompletedTask)
+                else
+                    effects.Effect(fun (_: Calculator) (_: Compute) -> Task.CompletedTask)))
     let error = Assert.Throws<System.InvalidOperationException>(fun () -> DeciderScenario.For(incomplete) |> ignore)
     let expected = if origin = "decide" then "Compute" else "NotifyTotal"
     Assert.Contains("no effect handler", error.Message)
@@ -169,5 +172,34 @@ let ``the scenario finds missing effect registrations in FSharp functions`` orig
 let ``registration rejects an inferred object effect parameter`` () =
     let error =
         Assert.Throws<System.InvalidOperationException>(fun () ->
-            definition.Effect(fun (_: Notifier) _ -> Task.CompletedTask) |> ignore)
+            EntityDefinition<State, Command, Event, Outcome>(
+                EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve,
+                effects = (fun effects -> effects.Effect(fun (_: Notifier) _ -> Task.CompletedTask)))
+            |> ignore)
     Assert.Contains("Type the effect parameter", error.Message)
+
+[<Theory>]
+[<InlineData("positive amount", 3)>]
+[<InlineData("negative amount", -3)>]
+let ``an ask wraps the FSharp payload in its union case`` (_caseName: string) amount =
+    let request = { Amount = amount }
+    let target = definition.At(EntityId("calculator"))
+    let stored = Assert.IsType<StoredAsk>(target.Ask(request).Inspect())
+    Assert.Equal(Add request, Assert.IsAssignableFrom<Command>(stored.Command))
+
+type AmbiguousCommand = First of SharedRequest | Second of SharedRequest
+and SharedRequest =
+    { Value: int }
+    interface IReplies<AmbiguousCommand, int>
+
+[<Fact>]
+let ``scenario setup rejects two FSharp constructors for one ask payload`` () =
+    let ambiguous =
+        EntityDefinition<int, AmbiguousCommand, Event>(
+            EntityTypeName("ambiguous"), (fun _ -> 0), (fun _ _ ctx -> ctx.Ignore()),
+            (fun total _ -> total))
+    let error =
+        Assert.Throws<System.InvalidOperationException>(fun () -> DeciderScenario.For(ambiguous) |> ignore)
+    Assert.Contains(typeof<SharedRequest>.Name, error.Message)
+    Assert.Contains(typeof<AmbiguousCommand>.Name, error.Message)
+    Assert.Contains("More than one conversion matches", error.Message)

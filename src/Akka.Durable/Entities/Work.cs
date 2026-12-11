@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Akka.Durable;
 
 /// <summary>Work that a decision can record and send after its events commit.</summary>
@@ -29,7 +31,7 @@ public static class Work
 }
 
 /// <summary>A typed address for building an ask from a decision.</summary>
-public sealed class EntityTarget<TCommand>
+public sealed class EntityTarget<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>
 {
     internal EntityTarget(EntityTypeName type, EntityId id) => (Type, Id) = (type, id);
 
@@ -41,8 +43,7 @@ public sealed class EntityTarget<TCommand>
 
     internal AskRequest Request<TReply>(IReplies<TCommand, TReply> command) where TReply : notnull
     {
-        ArgumentNullException.ThrowIfNull(command);
-        return new AskRequest(Type, Id, command.ToCommand()!, typeof(TCommand), typeof(TReply));
+        return new AskRequest(Type, Id, ReplyCommand<TCommand>.Convert(command)!, typeof(TCommand), typeof(TReply));
     }
 }
 

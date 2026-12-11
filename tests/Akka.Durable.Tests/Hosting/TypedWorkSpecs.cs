@@ -39,22 +39,32 @@ public sealed class TypedWorkSpecs : IDisposable
     private readonly string _journal = Path.Combine(Path.GetTempPath(), $"durable-work-{Guid.NewGuid():N}.db");
     private static readonly TimeSpan Wait = TimeSpan.FromMilliseconds(100);
     private static readonly BoundedRetry Policy = Retry.Backoff(Wait, Wait, 3);
-    private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> Definition =
-        (Counter.Definition with
+    private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> Definition = CreateDefinition();
+
+    private static EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> CreateDefinition(
+        bool includeUnregisteredGate = false) =>
+        Counter.CreateDefinition(effects: effects =>
+        {
+            var registered = effects
+                .Effect((ICalculator calculator, DoubleRequest e) => calculator.Double(e.Request.By, e.Request, Durable.Delivery, Durable.Token),
+                    answer: (e, value) => new Doubled(e, value),
+                    gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
+                    guard: (state, _) => !state.Locked, notAfter: e => e.Deadline);
+            return includeUnregisteredGate
+                ? registered.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token))
+                : registered;
+        }) with
         {
             Decide = Decide,
             OnOutcome = OnOutcome,
             Options = EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(2), SnapshotEvery = 0 },
-        })
-        .Effect((ICalculator calculator, DoubleRequest e) => calculator.Double(e.Request.By, e.Request, Durable.Delivery, Durable.Token),
-            answer: (e, value) => new Doubled(e, value),
-            gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
-            guard: (state, _) => !state.Locked, notAfter: e => e.Deadline);
+        };
 
     [Fact]
     public void Definitions_expose_effect_manifests_and_the_settings_used_for_delivery()
     {
-        var effects = Definition.RegisteredEffects.ToDictionary(effect => effect.EffectType);
+        var updated = Definition with { Options = EntityOptions.Default };
+        var effects = updated.RegisteredEffects.ToDictionary(effect => effect.EffectType);
         var guarded = effects[typeof(DoubleRequest)];
         Assert.Equal("typed-double-v1", guarded.Manifest);
         Assert.Equal(Policy, guarded.Retry);
@@ -142,7 +152,7 @@ public sealed class TypedWorkSpecs : IDisposable
 
         var failure = await StartupProbe.Start(_ => { }, builder => StartupProbe.HostCounter(builder, definition));
         Assert.Contains(StartupProbe.Messages(failure), message =>
-            message.Contains("no effect handler for") && message.Contains($"Add .Effect((YourService service, {effect} effect)"));
+            message.Contains("no effect handler for") && message.Contains($"Add effects: e => e.Effect((YourService service, {effect} effect)"));
     }
 
     [Fact]
@@ -252,7 +262,7 @@ public sealed class TypedWorkSpecs : IDisposable
     {
         Assert.Contains("cannot recover", error.Message.ToString());
         Assert.Contains(nameof(DoubleRequest), error.Message.ToString());
-        Assert.Contains("Add .Effect", error.Cause!.Message);
+        Assert.Contains("Add effects:", error.Cause!.Message);
     }
 
     private sealed class RecoveryErrors : ReceiveActor
@@ -366,10 +376,11 @@ public sealed class TypedWorkSpecs : IDisposable
     [Fact]
     public async Task Host_start_groups_all_missing_services_and_a_scenario_reports_the_same_group()
     {
-        var counter = Definition.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token));
+        var counter = CreateDefinition(includeUnregisteredGate: true);
         var second = new EntityDefinition<CounterState, Noop, CounterEvent>(
-                new("second-counter"), counter.InitialState, (_, _, ctx) => ctx.Ignore(), counter.Evolve)
-            .Effect((ScopedRecorder recorder, Announcement _) => Task.CompletedTask);
+            new("second-counter"), counter.InitialState, (_, _, ctx) => ctx.Ignore(), counter.Evolve,
+            effects: effects => effects
+                .Effect((ScopedRecorder recorder, Announcement _) => Task.CompletedTask));
 
         var registered = new ServiceCollection();
         AddPartialServices(registered);
@@ -426,15 +437,16 @@ public sealed class TypedWorkSpecs : IDisposable
     private static class RenamedEntity
     {
         public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> Definition =
-            (TypedWorkSpecs.Definition with
+            Counter.CreateDefinition(effects: effects => effects
+                .Effect((IRenamedCalculator calculator, DoubleRequest e) => calculator.Calculate(e.Request, Durable.Delivery, Durable.Token),
+                    answer: (e, value) => new Doubled(e, value),
+                    gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
+                    guard: (state, _) => !state.Locked, notAfter: e => e.Deadline)) with
             {
                 Decide = Handle,
-                Effects = TypedWorkSpecs.Definition.Effects.Remove(typeof(DoubleRequest)),
-            })
-            .Effect((IRenamedCalculator calculator, DoubleRequest e) => calculator.Calculate(e.Request, Durable.Delivery, Durable.Token),
-                answer: (e, value) => new Doubled(e, value),
-                gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
-                guard: (state, _) => !state.Locked, notAfter: e => e.Deadline);
+                OnOutcome = TypedWorkSpecs.Definition.OnOutcome,
+                Options = TypedWorkSpecs.Definition.Options,
+            };
 
         private static CounterDecision Handle(CounterState state, CounterCommand command, CounterContext ctx) =>
             command switch

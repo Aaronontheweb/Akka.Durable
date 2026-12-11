@@ -20,11 +20,11 @@ public sealed record GiveUpMailFailed([property: AkkaField(0)] string? Recipient
 public sealed class GiveUpCommandWithEffectSpecs(ITestOutputHelper output) : CounterHostingSpec(output)
 {
     private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> WithMail =
-        (Counter.Definition with { Decide = Decide, OnOutcome = OnOutcome })
-        .Effect((Mail mail, PublishMail _) => mail.Publish(),
-            gaveUp: (_, _) => new GiveUpMailFailed(null), retry: Retry.Once)
-        .Effect((Mail mail, NoHandler e) => mail.Send(e.Note),
-            gaveUp: (e, _) => new GiveUpMailFailed(e.Note), retry: Retry.Once);
+        Counter.CreateDefinition(effects: effects => effects
+            .Effect((Mail mail, PublishMail _) => mail.Publish(),
+                gaveUp: (_, _) => new GiveUpMailFailed(null), retry: Retry.Once)
+            .Effect((Mail mail, NoHandler e) => mail.Send(e.Note),
+                gaveUp: (e, _) => new GiveUpMailFailed(e.Note), retry: Retry.Once)) with { Decide = Decide, OnOutcome = OnOutcome };
 
     protected override ShardedHosting? Sharding => null;
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => WithMail;

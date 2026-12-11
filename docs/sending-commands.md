@@ -8,7 +8,9 @@ Use the same ID for later commands to the same invoice, and a different ID for a
 
 `Ask` infers its return type from `IReplies<TCommand, TReply>`. Tell-only commands have no interface and cannot be asked. `IEntityRef<TCommand>` does not implement `ICanTell`, so Akka.NET's unchecked Ask extension methods cannot bypass the contract.
 
-`ToCommand()` constructs the command union. In C# it calls the union constructor. In F# it constructs a case of the discriminated union.
+Use `IReplies<TCommand, TReply>` as a marker on the case. Akka.Durable sends a case directly if it already is a command. Otherwise it looks for one public constructor or one public static factory on the command type. The member must take exactly the case type. A factory must return the command type. C# unions supply the constructor. F# discriminated unions supply the factory.
+
+The host and `DeciderScenario.For` check the command assembly for askable cases. The error lists cases with a missing or ambiguous conversion. A trimmed build can check the types and interfaces it keeps. Each ask also checks its case when it first uses it.
 
 A ref's identity is the entity type plus the entity ID. It doesn't change when the entity moves between processes or nodes. Messages always go through the shard region or local host, so a command sent while an entity is stopping is delivered to its next incarnation.
 

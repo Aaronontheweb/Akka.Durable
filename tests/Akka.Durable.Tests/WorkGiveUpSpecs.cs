@@ -41,14 +41,15 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
         int deadlineTicks, bool guard, WorkGiveUpReason reason, int deliveries)
     {
         var clock = new FrozenClock(Sys.Scheduler);
-        var definition = (Counter.Definition with
+        var definition = Counter.CreateDefinition(effects: effects => effects
+            .Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
+                gaveUp: (_, reason) => new EffectGaveUpNoted(reason.Reason.ToString()), retry: Retry.Once,
+                guard: (_, e) => e.Guard, notAfter: e => e.Deadline)) with
         {
             Decide = (state, command, ctx) => command.Value is IncrementViaService request
                 ? ctx.Then(Work.Issue(new FailBefore(guard, ctx.UtcNow.AddTicks(deadlineTicks)))).Reply(request, new Accepted())
                 : Counter.Decide(state, command, ctx),
-        }).Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
-            gaveUp: (_, reason) => new EffectGaveUpNoted(reason.Reason.ToString()), retry: Retry.Once,
-            guard: (_, e) => e.Guard, notAfter: e => e.Deadline);
+        };
         var services = Host.Services;
         const string id = "deadline";
         var actor = _resolver.Spawn(Sys, id, Props.Create(() =>

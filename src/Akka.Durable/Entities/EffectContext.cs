@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Akka.Actor;
@@ -48,7 +49,7 @@ public sealed class EffectContext
     public CancellationToken CancellationToken { get; }
 
     /// <summary>Asks the target entity and returns its declared reply.</summary>
-    public async Task<TReply> Ask<TCommand, TReply>(EntityTarget<TCommand> target, IReplies<TCommand, TReply> command)
+    public async Task<TReply> Ask<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TReply>(EntityTarget<TCommand> target, IReplies<TCommand, TReply> command)
         where TReply : notnull
     {
         var request = target.Request(command);

@@ -29,10 +29,7 @@ public sealed record OrderState(
     [property: AkkaField(2)] int Notified) : IOrderProtocol;
 
 [AkkaSerializable(Manifest = "ownership-open-order-v1", AllowEmpty = true)]
-public sealed record OpenOrder : IOrderProtocol, IReplies<OrderCommand, OrderAck>
-{
-    public OrderCommand ToCommand() => new(this);
-}
+public sealed record OpenOrder : IOrderProtocol, IReplies<OrderCommand, OrderAck>;
 
 /// <summary>Issues a <see cref="StockReservation"/>, whose handler returns a <see cref="StockReserved"/>.</summary>
 [AkkaSerializable(Manifest = "ownership-reserve-stock-v1", AllowEmpty = true)]
@@ -103,10 +100,7 @@ public sealed record ShipmentState(
     [property: AkkaField(2)] int Announced) : IShipmentProtocol;
 
 [AkkaSerializable(Manifest = "ownership-create-shipment-v1", AllowEmpty = true)]
-public sealed record CreateShipment : IShipmentProtocol, IReplies<ShipmentCommand, ShipmentAck>
-{
-    public ShipmentCommand ToCommand() => new(this);
-}
+public sealed record CreateShipment : IShipmentProtocol, IReplies<ShipmentCommand, ShipmentAck>;
 
 /// <summary>Issues a <see cref="CarrierBooking"/>, whose handler answers with a <see cref="ShipmentCommand"/>.</summary>
 [AkkaSerializable(Manifest = "ownership-book-carrier-v1", AllowEmpty = true)]
@@ -262,18 +256,26 @@ public sealed class PlainDispatchNoticeService(HandlerCalls calls)
 
 public static class Orders
 {
-    public static readonly EntityDefinition<OrderState, OrderCommand, OrderEvent, StockReserved> Definition = new EntityDefinition<OrderState, OrderCommand, OrderEvent, StockReserved>(
+    public static readonly EntityDefinition<OrderState, OrderCommand, OrderEvent, StockReserved> Definition = CreateDefinition();
+
+    private static EntityDefinition<OrderState, OrderCommand, OrderEvent, StockReserved> CreateDefinition(
+        Func<EffectBuilder<OrderState, StockReserved>, EffectBuilder<OrderState, StockReserved>>? extra = null) => new(
         new EntityTypeName("orders"),
         _ => new OrderState(false, 0, 0),
         Decide,
         OnOutcome,
-        Evolve)
-        .Effect((IStockService service, StockReservation e) => service.Send(e, Durable.Token),
-            answer: (_, result) => result)
-        .Effect((BuyerNoticeService service, BuyerNotice e) => service.Send(e, Durable.Token));
+        Evolve,
+        effects: effects =>
+        {
+            var registered = effects
+                .Effect((IStockService service, StockReservation e) => service.Send(e, Durable.Token),
+                    answer: (_, result) => result)
+                .Effect((BuyerNoticeService service, BuyerNotice e) => service.Send(e, Durable.Token));
+            return extra is null ? registered : extra(registered);
+        });
 
     public static EntityDefinition<OrderState, OrderCommand, OrderEvent, StockReserved> WithPlainNotice =>
-        Definition.Effect((PlainBuyerNoticeService service, PlainBuyerNotice e) => service.Send(e, Durable.Token));
+        CreateDefinition(effects => effects.Effect((PlainBuyerNoticeService service, PlainBuyerNotice e) => service.Send(e, Durable.Token)));
 
     private static Decision<OrderCommand, OrderEvent> Decide(OrderState state, OrderCommand command, OrderContext ctx) =>
         command switch
@@ -301,22 +303,30 @@ public static class Orders
 
 public static class Shipments
 {
-    public static readonly EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked> Definition = new EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked>(
+    public static readonly EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked> Definition = CreateDefinition();
+
+    private static EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked> CreateDefinition(
+        Func<EffectBuilder<ShipmentState, CarrierBooked>, EffectBuilder<ShipmentState, CarrierBooked>>? extra = null) => new(
         new EntityTypeName("shipments"),
         _ => new ShipmentState(false, 0, 0),
         Decide,
         OnOutcome,
-        Evolve)
-        .Effect((CarrierBookingService service, CarrierBooking e) => service.Send(e, Durable.Token),
-            answer: (_, result) => result)
-        .Effect((DispatchNoticeService service, DispatchNotice e) => service.Send(e, Durable.Token));
+        Evolve,
+        effects: effects =>
+        {
+            var registered = effects
+                .Effect((CarrierBookingService service, CarrierBooking e) => service.Send(e, Durable.Token),
+                    answer: (_, result) => result)
+                .Effect((DispatchNoticeService service, DispatchNotice e) => service.Send(e, Durable.Token));
+            return extra is null ? registered : extra(registered);
+        });
 
     public static EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked> WithPlainBooking =>
-        Definition.Effect((PlainCarrierBookingService service, PlainCarrierBooking e) => service.Send(e, Durable.Token),
-            answer: (_, result) => result);
+        CreateDefinition(effects => effects.Effect((PlainCarrierBookingService service, PlainCarrierBooking e) => service.Send(e, Durable.Token),
+            answer: (_, result) => result));
 
     public static EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked> WithPlainDispatch =>
-        Definition.Effect((PlainDispatchNoticeService service, PlainDispatchNotice e) => service.Send(e, Durable.Token));
+        CreateDefinition(effects => effects.Effect((PlainDispatchNoticeService service, PlainDispatchNotice e) => service.Send(e, Durable.Token)));
 
     private static Decision<ShipmentCommand, ShipmentEvent> Decide(
         ShipmentState state, ShipmentCommand command, ShipmentContext ctx) =>

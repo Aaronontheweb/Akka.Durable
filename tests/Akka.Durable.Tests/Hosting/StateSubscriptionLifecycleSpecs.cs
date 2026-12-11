@@ -168,7 +168,9 @@ public abstract class StateSubscriptionGatedRunSpecs(ITestOutputHelper output) :
     private const int Slow = 99;
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
-        (Counter.Definition with
+        Counter.CreateDefinition(effects: effects => effects
+            .Effect((Gate gate, Increment _) => gate.WaitAsync(Durable.Token),
+                answer: e => new GateFinished(e))) with
         {
             Decide = (state, command, ctx) => command switch
             {
@@ -178,8 +180,7 @@ public abstract class StateSubscriptionGatedRunSpecs(ITestOutputHelper output) :
             OnOutcome = (state, outcome, ctx) => outcome is GateFinished done
                 ? ctx.Reply(done.Request, new Accepted())
                 : Counter.OnOutcome(state, outcome, ctx),
-        }).Effect((Gate gate, Increment _) => gate.WaitAsync(Durable.Token),
-            answer: e => new GateFinished(e));
+        };
 
     [Fact]
     public async Task A_committed_snapshot_is_visible_while_work_is_pending_and_its_reply_waits()

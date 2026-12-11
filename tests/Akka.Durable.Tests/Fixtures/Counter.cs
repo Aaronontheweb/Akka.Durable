@@ -25,16 +25,10 @@ public sealed record CounterState(
 
 // Commands
 [AkkaSerializable(Manifest = "counter-increment-v1")]
-public sealed record Increment([property: AkkaField(0)] int By) : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record Increment([property: AkkaField(0)] int By) : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-get-count-v1", AllowEmpty = true)]
-public sealed record GetCount : ICounterProtocol, IReplies<CounterCommand, CountIs>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record GetCount : ICounterProtocol, IReplies<CounterCommand, CountIs>;
 
 [AkkaSerializable(Manifest = "counter-noop-v1", AllowEmpty = true)]
 public sealed record Noop : ICounterProtocol;
@@ -43,67 +37,40 @@ public sealed record Noop : ICounterProtocol;
 public sealed record Unsupported : ICounterProtocol;
 
 [AkkaSerializable(Manifest = "counter-lock-v1", AllowEmpty = true)]
-public sealed record LockCounter : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record LockCounter : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-unlock-v1", AllowEmpty = true)]
-public sealed record UnlockCounter : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record UnlockCounter : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-increment-and-record-v1")]
-public sealed record IncrementAndRecord([property: AkkaField(0)] int By) : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record IncrementAndRecord([property: AkkaField(0)] int By) : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-increment-then-fail-v1")]
-public sealed record IncrementThenFail([property: AkkaField(0)] int By) : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record IncrementThenFail([property: AkkaField(0)] int By) : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-wait-for-gate-v1", AllowEmpty = true)]
-public sealed record WaitForGate : ICounterProtocol, IReplies<CounterCommand, GateOpened>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record WaitForGate : ICounterProtocol, IReplies<CounterCommand, GateOpened>;
 
 [AkkaSerializable(Manifest = "counter-wait-for-gate-timeout-v1")]
-public sealed record WaitForGateWithTimeout([property: AkkaField(0)] TimeSpan Timeout) : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record WaitForGateWithTimeout([property: AkkaField(0)] TimeSpan Timeout) : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-remind-later-v1")]
 public sealed record RemindLater([property: AkkaField(0)] TimeSpan Delay) : ICounterProtocol;
 
 [AkkaSerializable(Manifest = "counter-shutdown-v1", AllowEmpty = true)]
-public sealed record Shutdown : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record Shutdown : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 /// <summary>Doubles <see cref="By"/> through a service. The request is kept in state until the outcome lands.</summary>
 [AkkaSerializable(Manifest = "counter-increment-via-service-v1")]
 public sealed record IncrementViaService([property: AkkaField(0)] int By, [property: AkkaField(1)] bool Wait)
-    : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+    : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 /// <summary>Outcome of <see cref="Compute"/>: decided by the entity.</summary>
 [AkkaSerializable(Manifest = "counter-computed-v1")]
 public sealed record Computed([property: AkkaField(0)] IncrementViaService Request, [property: AkkaField(1)] int Value) : ICounterProtocol;
 
 [AkkaSerializable(Manifest = "counter-explode-later-v1", AllowEmpty = true)]
-public sealed record ExplodeLater : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record ExplodeLater : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-no-handler-v1", AllowEmpty = true)]
 public sealed record NoHandler([property: AkkaField(0)] string Note = "") : ICounterProtocol;
@@ -121,10 +88,7 @@ public sealed record EffectGaveUpNoted([property: AkkaField(0)] string What) : I
 
 /// <summary>Issues an <see cref="Announcement"/>, whose handler has no answer, and replies at once.</summary>
 [AkkaSerializable(Manifest = "counter-announce-v1")]
-public sealed record Announce([property: AkkaField(0)] string Text) : ICounterProtocol, IReplies<CounterCommand, Accepted>
-{
-    public CounterCommand ToCommand() => new(this);
-}
+public sealed record Announce([property: AkkaField(0)] string Text) : ICounterProtocol, IReplies<CounterCommand, Accepted>;
 
 [AkkaSerializable(Manifest = "counter-command-v1")]
 public readonly union CounterCommand(
@@ -204,20 +168,32 @@ public static class Counter
     public static readonly EntityTypeName TypeName = new("counter");
 
     public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> Definition =
-        new EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome>(TypeName, _ => new CounterState(0, false), Decide, OnOutcome, Evolve)
-        .Effect((IComputeService service, Compute e) => service.Compute(e.Request, Durable.Delivery, Durable.Token),
-            answer: (e, result) => new Computed(e.Request, result),
-            gaveUp: (e, failure) => new ComputeGaveUp(e.Request, failure.Reason.ToString(), failure.Delivery.Attempt), retry: Retry.Once)
-        .Effect((ScopedRecorder recorder, IncrementAndRecord e) => recorder.RecordAsync($"run:{e.By}", Durable.Token),
-            answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
-        .Effect((ComputeService service, IncrementThenFail _) => service.Fail(),
-            answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
-        .Effect((Gate gate, WaitForGate _) => gate.WaitAsync(Durable.Token), answer: e => new CounterWorkFinished(e))
-        .Effect((Gate gate, WaitForGateWithTimeout _) => gate.WaitAsync(Durable.Token),
-            answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
-        .Effect((ComputeService service, Explode _) => service.Fail(),
-            gaveUp: (_, _) => new EffectGaveUpNoted("explode:gave up"), retry: Retry.Once)
-        .Effect((ComputeService service, Announcement e) => service.Announce(e.Text, Durable.Delivery, Durable.Token));
+        CreateDefinition();
+
+    internal static EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> CreateDefinition(
+        Func<EffectBuilder<CounterState, CounterOutcome>, EffectBuilder<CounterState, CounterOutcome>>? effects = null,
+        bool registerCompute = true) =>
+        new(TypeName, _ => new CounterState(0, false), Decide, OnOutcome, Evolve,
+            effects: builder =>
+            {
+                if (registerCompute)
+                    builder = builder
+                        .Effect((IComputeService service, Compute e) => service.Compute(e.Request, Durable.Delivery, Durable.Token),
+                            answer: (e, result) => new Computed(e.Request, result),
+                            gaveUp: (e, failure) => new ComputeGaveUp(e.Request, failure.Reason.ToString(), failure.Delivery.Attempt), retry: Retry.Once);
+                builder = builder
+                    .Effect((ScopedRecorder recorder, IncrementAndRecord e) => recorder.RecordAsync($"run:{e.By}", Durable.Token),
+                        answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
+                    .Effect((ComputeService service, IncrementThenFail _) => service.Fail(),
+                        answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
+                    .Effect((Gate gate, WaitForGate _) => gate.WaitAsync(Durable.Token), answer: e => new CounterWorkFinished(e))
+                    .Effect((Gate gate, WaitForGateWithTimeout _) => gate.WaitAsync(Durable.Token),
+                        answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
+                    .Effect((ComputeService service, Explode _) => service.Fail(),
+                        gaveUp: (_, _) => new EffectGaveUpNoted("explode:gave up"), retry: Retry.Once)
+                    .Effect((ComputeService service, Announcement e) => service.Announce(e.Text, Durable.Delivery, Durable.Token));
+                return effects is null ? builder : effects(builder);
+            });
 
     internal static EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> WithComputeRetry(
         this EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> definition, RetryPolicy policy) =>

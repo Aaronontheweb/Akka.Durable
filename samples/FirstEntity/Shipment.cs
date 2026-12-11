@@ -2,6 +2,8 @@ using Akka.Actor;
 using Akka.Durable;
 using Akka.Serialization;
 using Akka.Serialization.V2;
+using ShipmentContext = Akka.Durable.DecisionContext<FirstEntity.ShipmentState, FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
+using ShipmentDecision = Akka.Durable.Decision<FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
 
 namespace FirstEntity;
 
@@ -20,10 +22,7 @@ public sealed record ShipmentState(
 
 [AkkaSerializable(Manifest = "shipment-book-v1")]
 public sealed record BookShipment([property: AkkaField(0)] string Destination)
-    : IShipmentPayload, IReplies<ShipmentCommand, BookingReply>
-{
-    public ShipmentCommand ToCommand() => this;
-}
+    : IShipmentPayload, IReplies<ShipmentCommand, BookingReply>;
 
 [AkkaSerializable(Manifest = "shipment-clear-booking-v1", AllowEmpty = true)]
 public sealed record ClearBooking : IShipmentPayload;
@@ -76,18 +75,18 @@ public readonly union BookingOutcome(CourierBooked, CourierGaveUp);
 public static class Shipment
 {
     public static readonly EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, BookingOutcome> Definition =
-        new EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, BookingOutcome>(
-            new EntityTypeName("shipment"), _ => new ShipmentState(), Decide, OnOutcome, Evolve)
-        .Effect((ICourier courier, BookCourier effect) =>
-                courier.Book(effect.Request.Destination, Durable.Delivery.Id, Durable.Token),
-            answer: (effect, tracking) => new CourierBooked(effect.Request, tracking),
-            gaveUp: (effect, failure) => new CourierGaveUp(effect.Request, failure.Reason),
-            retry: Retry.Every(TimeSpan.FromSeconds(1), attempts: 3))
-        .Effect((INotifier notifier, NotifyBooking effect) =>
-            notifier.Send(effect.Destination, effect.Tracking, Durable.Token));
+        new(new EntityTypeName("shipment"), _ => new ShipmentState(), Decide, OnOutcome, Evolve,
+            effects: e => e
+                .Effect((ICourier courier, BookCourier effect) =>
+                        courier.Book(effect.Request.Destination, Durable.Delivery.Id, Durable.Token),
+                    answer: (effect, tracking) => new CourierBooked(effect.Request, tracking),
+                    gaveUp: (effect, failure) => new CourierGaveUp(effect.Request, failure.Reason),
+                    retry: Retry.Every(TimeSpan.FromSeconds(1), attempts: 3))
+                .Effect((INotifier notifier, NotifyBooking effect) =>
+                    notifier.Send(effect.Destination, effect.Tracking, Durable.Token)));
 
-    private static Decision<ShipmentCommand, ShipmentEvent> Decide(ShipmentState state, ShipmentCommand command,
-        DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent> ctx) =>
+    private static ShipmentDecision Decide(ShipmentState state, ShipmentCommand command,
+        ShipmentContext ctx) =>
         (state, command) switch
         {
             ({ BookingInFlight: true }, BookShipment request) => ctx.Reply(request, new BookingReply(Error: "Booking is in progress")),
@@ -97,8 +96,8 @@ public static class Shipment
             (_, ClearBooking) => ctx.Ignore(),
         };
 
-    private static Decision<ShipmentCommand, ShipmentEvent> OnOutcome(ShipmentState state, BookingOutcome outcome,
-        DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent> ctx) =>
+    private static ShipmentDecision OnOutcome(ShipmentState state, BookingOutcome outcome,
+        ShipmentContext ctx) =>
         outcome switch
         {
             CourierBooked booked => ctx.Persist(new BookingSucceeded(booked.Tracking))

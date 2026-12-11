@@ -22,10 +22,7 @@ public readonly union CrashSignal(Approve) : ICrashProtocol;
 public readonly union CrashCommand(Confirm) : ICrashProtocol;
 
 [AkkaSerializable(Manifest = "crash-test-confirm-v1")]
-public sealed record Confirm([property: AkkaField(0)] string Value) : IReplies<CrashCommand, Confirmed>, ICrashProtocol
-{
-    public CrashCommand ToCommand() => this;
-}
+public sealed record Confirm([property: AkkaField(0)] string Value) : IReplies<CrashCommand, Confirmed>, ICrashProtocol;
 
 [AkkaSerializable(Manifest = "crash-test-confirmed-v1")]
 public sealed record Confirmed([property: AkkaField(0)] string Value) : ICrashProtocol;

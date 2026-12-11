@@ -13,10 +13,7 @@ public interface IInvoiceProtocol;
 
 [AkkaSerializable(Manifest = "invoice-record-payment-v1")]
 public sealed record RecordPayment([property: AkkaField(0)] decimal Amount)
-    : IInvoiceProtocol, IReplies<InvoiceCommand, PaymentReply>
-{
-    public InvoiceCommand ToCommand() => new(this);
-}
+    : IInvoiceProtocol, IReplies<InvoiceCommand, PaymentReply>;
 
 [AkkaSerializable(Manifest = "invoice-payment-recorded-v1")]
 public sealed record PaymentRecorded([property: AkkaField(0)] decimal Amount) : IInvoiceProtocol;
@@ -31,7 +28,7 @@ public sealed record PaymentRejected([property: AkkaField(0)] string Reason) : I
 public readonly union PaymentReply(PaymentAccepted, PaymentRejected) : IInvoiceProtocol;
 ```
 
-Include `RecordPayment` in `InvoiceCommand` and `PaymentRecorded` in `InvoiceEvent`. Give the command, event and state unions their own manifests. Register a serializer for `IInvoiceProtocol`.
+`IReplies<InvoiceCommand, PaymentReply>` declares the reply type for `RecordPayment`. Include `RecordPayment` in `InvoiceCommand` and `PaymentRecorded` in `InvoiceEvent`. Give the command, event and state unions their own manifests. Register a serializer for `IInvoiceProtocol`.
 
 ## Decide and apply
 

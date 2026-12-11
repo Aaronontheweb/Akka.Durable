@@ -2,6 +2,11 @@
 
 **Breaking changes from 0.2.0-alpha.8**
 
+* **Askable command marker.** Keep `IReplies<TCommand, TReply>` on the case and remove `ToCommand`. The host checks how the case becomes a command at startup.
+* **Effect registration.** Pass handlers through the definition constructor's `effects:` argument. The definition no longer has `Effect` or `WorkflowEffect` methods.
+* **Decision return type.** Every factory on `ctx` returns `Decision<TCommand, TEvent>`.
+* **F# decision helpers.** Remove `handled`, `ignored`, `stash` and `unhandled`. Return the decision from `ctx` directly.
+
 * **TestKit packages.** Keep `Aaron.Akka.Durable.TestKit` for decision tests and stored work checks with any test framework. Use `Aaron.Akka.Durable.TestKit.Xunit` for hosted fixtures and SQLite journal tests. Both packages use the `Akka.Durable.TestKit` namespace. TestKit assertions now throw `DurableTestException`.
 * **Effect guards.** Use `guard:` to pass a guard to an effect registration in C# or F#.
 * **Work observations.** Observers receive `RetryScheduled` between attempts. It carries the time when the next attempt becomes eligible. Use `work.Stage.IsSettled()` to identify terminal stages.

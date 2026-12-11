@@ -13,7 +13,7 @@ public sealed class DeciderDiagnosticsSpecs
     [Fact]
     public async Task A_bounded_effect_without_a_give_up_has_the_same_startup_and_scenario_error()
     {
-        var definition = Counter.Definition.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token));
+        var definition = Counter.CreateDefinition(effects: effects => effects.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token)));
         definition = definition with { Effects = definition.Effects.SetItem(typeof(Noop),
             definition.Effects[typeof(Noop)] with { Retry = Retry.Once }) };
 
@@ -38,7 +38,7 @@ public sealed class DeciderDiagnosticsSpecs
             };
         var error = Assert.Throws<InvalidOperationException>(() => DeciderScenario.For(definition));
         Assert.Contains("Entity [counter] has no effect handler for", error.Message);
-        Assert.Contains("Add .Effect((YourService service, Unregistered effect)", error.Message);
+        Assert.Contains("Add effects: e => e.Effect((YourService service, Unregistered effect)", error.Message);
     }
 
     [Fact]
@@ -46,14 +46,13 @@ public sealed class DeciderDiagnosticsSpecs
     {
         var scenario = DeciderScenario.For(Counter.Definition);
         var error = Assert.Throws<InvalidOperationException>(() => scenario.When(new NoHandler()));
-        Assert.Contains("Add .Effect((YourService service, Unregistered effect)", error.Message);
+        Assert.Contains("Add effects: e => e.Effect((YourService service, Unregistered effect)", error.Message);
     }
 
     [Fact]
     public void An_untyped_effect_parameter_is_rejected_at_definition_time()
     {
-        var error = Assert.Throws<InvalidOperationException>(() => Counter.Definition
-            .Effect<ComputeService, object>((service, effect) => service.Fail()));
+        var error = Assert.Throws<InvalidOperationException>(() => Counter.CreateDefinition(effects: effects => effects.Effect<ComputeService, object>((service, effect) => service.Fail())));
 
         Assert.Contains("Type the effect parameter in the handler lambda", error.Message);
     }
@@ -72,7 +71,7 @@ public sealed class DeciderDiagnosticsSpecs
     [Fact]
     public async Task Strict_names_require_a_manifest_even_when_the_CLR_name_is_approved()
     {
-        var definition = Counter.Definition.Effect((Gate gate, UnnamedEffect _) => gate.WaitAsync(Durable.Token));
+        var definition = Counter.CreateDefinition(effects: effects => effects.Effect((Gate gate, UnnamedEffect _) => gate.WaitAsync(Durable.Token)));
         var scenarioError = Assert.Throws<InvalidOperationException>(() => DeciderScenario.For(definition));
         Assert.Contains(typeof(UnnamedEffect).ToString(), scenarioError.Message);
         Assert.Contains("[AkkaSerializable(Manifest = \"name\")]", scenarioError.Message);

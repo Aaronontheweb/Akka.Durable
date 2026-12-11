@@ -16,10 +16,7 @@ public sealed record OrderMessage(string Order, int Total);
 /// <summary>A change of price for one product.</summary>
 public sealed record PriceChange(string Sku, int Cents);
 
-public sealed record ChangePrice(int Cents) : IReplies<ProductCommand, PriceChanged>
-{
-    public ProductCommand ToCommand() => new(this);
-}
+public sealed record ChangePrice(int Cents) : IReplies<ProductCommand, PriceChanged>;
 
 public sealed record PriceChanged(int OldCents, int NewCents);
 

@@ -15,16 +15,10 @@ public sealed record OrderState([property: AkkaField(0)] string Status) : IShopP
 
 // Commands
 [AkkaSerializable(Manifest = "shop-place-order-v1")]
-public sealed record PlaceOrder([property: AkkaField(0)] string Item) : IShopProtocol, IReplies<OrderCommand, OrderReply>
-{
-    public OrderCommand ToCommand() => new(this);
-}
+public sealed record PlaceOrder([property: AkkaField(0)] string Item) : IShopProtocol, IReplies<OrderCommand, OrderReply>;
 
 [AkkaSerializable(Manifest = "shop-pay-order-v1", AllowEmpty = true)]
-public sealed record PayOrder : IShopProtocol, IReplies<OrderCommand, OrderReply>
-{
-    public OrderCommand ToCommand() => new(this);
-}
+public sealed record PayOrder : IShopProtocol, IReplies<OrderCommand, OrderReply>;
 
 /// <summary>The command of the timer.</summary>
 [AkkaSerializable(Manifest = "shop-expire-v1", AllowEmpty = true)]
@@ -64,11 +58,12 @@ public static class Order
         _ => new OrderState("new"),
         (state, command, ctx) => Decide(state, command, ctx, expireAfter),
         (_, answer, ctx) => ctx.Persist(new StockConfirmed(answer.Reserved)),
-        Evolve)
-        .Effect((EffectContext target, ReserveStock effect) =>
-                target.Ask(Stock.Definition.At(new EntityId(effect.Item)), new Reserve(effect.OrderId)),
-            answer: (_, _) => new ReservationAnswered(true),
-            gaveUp: (_, _) => new ReservationAnswered(false), retry: Retry.Once);
+        Evolve,
+        effects: effects => effects
+            .Effect((EffectContext target, ReserveStock effect) =>
+                    target.Ask(Stock.Definition.At(new EntityId(effect.Item)), new Reserve(effect.OrderId)),
+                answer: (_, _) => new ReservationAnswered(true),
+                gaveUp: (_, _) => new ReservationAnswered(false), retry: Retry.Once));
 
     private static Decision<OrderCommand, OrderEvent> Decide(
         OrderState state, OrderCommand command, OrderContext ctx, TimeSpan expireAfter) =>

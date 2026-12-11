@@ -2,14 +2,15 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-An effect is a record with the data needed to do the work. Register one handler for each effect type on the entity definition.
+An effect is a record with the data needed to do the work. Register one handler for each effect type. Pass the registrations in the definition constructor with `effects:`.
 
 ```csharp
 public sealed record PublishPayment(string PaymentId);
 
-// On the entity definition
-.Effect((IBillingEvents events, PublishPayment effect) =>
-    events.PublishAsync(effect.PaymentId, Durable.Delivery.Id, Durable.Token))
+// In the entity constructor
+effects: e => e
+    .Effect((IBillingEvents events, PublishPayment effect) =>
+        events.PublishAsync(effect.PaymentId, Durable.Delivery.Id, Durable.Token))
 
 // In Decide
 ctx.Persist(new PaymentRecorded(payment.Id))

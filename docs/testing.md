@@ -30,7 +30,7 @@ The examples below use the shipment entity from [Build your first C# entity](fir
 
 ## Test a decision
 
-A scenario applies prior events to the initial state and runs one decision. `DeciderScenario.For` uses the same compiled-code scan as the host to check for missing effect registrations. Pass your service provider to `DeciderScenario.For(definition, services)` to check the services too. The host reports all missing effect services grouped by entity. The scenario checks for explicit effect manifests by default. Pass `requireExplicitNames: false` to allow names derived from CLR types.
+A scenario applies prior events to the initial state and runs one decision. `DeciderScenario.For` checks askable command cases and missing effect registrations the same way the host does. Pass your service provider to `DeciderScenario.For(definition, services)` to check the services too. The host reports all missing effect services grouped by entity. The scenario checks for explicit effect manifests by default. Pass `requireExplicitNames: false` to allow names derived from CLR types.
 
 ```csharp
 var request = new BookShipment("Oslo");

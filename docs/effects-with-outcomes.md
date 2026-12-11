@@ -2,17 +2,18 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Give your entity a separate type for effect outcomes. Pass `OnOutcome` to `EntityDefinition<TState, TCommand, TEvent, TOutcome>`. Both mappers must return `TOutcome`.
+Give your entity a separate type for effect outcomes. Pass `OnOutcome` to `EntityDefinition<TState, TCommand, TEvent, TOutcome>`. Register effects only in the constructor with `effects:`. Both mappers must return `TOutcome`.
 
 ```csharp
 public readonly union InvoiceOutcome(RecipientChecked, RecipientCheckFailed);
 
-// On the entity definition
-.Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
-        directory.LookupAsync(effect.Request.Recipient, Durable.Token),
-    answer: (effect, result) => new RecipientChecked(effect.Request, result),
-    gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
-    retry: Retry.Once)
+// In the entity constructor
+effects: e => e
+    .Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
+            directory.LookupAsync(effect.Request.Recipient, Durable.Token),
+        answer: (effect, result) => new RecipientChecked(effect.Request, result),
+        gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
+        retry: Retry.Once)
 ```
 
 The runtime checks the work ID and attempt before it maps the outcome. It then calls `OnOutcome` with the current state. Read the arrival time from `ctx.UtcNow` and the work ID and attempt from `ctx.Work`. The outcome stays in memory. The journal stores the effect and any events that the decision produces.

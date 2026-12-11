@@ -126,7 +126,7 @@ public sealed partial class WorkflowContext<TSignal> where TSignal : notnull
         }, new WorkflowWait(until));
 
     /// <summary>Binds a typed entity address to the current workflow.</summary>
-    public WorkflowEntityTarget<TCommand> Entity<TCommand>(EntityTarget<TCommand> entity) => new(entity, Replay);
+    public WorkflowEntityTarget<TCommand> Entity<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>(EntityTarget<TCommand> entity) => new(entity, Replay);
 
     public WorkflowCall<TResult> Call<TResult>(Expression<Func<Task<TResult>>> call, UnboundedRetry? policy = null,
         [CallerArgumentExpression(nameof(call))] string? expression = null) =>
@@ -195,7 +195,7 @@ public sealed class WorkflowCall<TResult>
 }
 
 /// <summary>A typed entity address that can be asked from a workflow.</summary>
-public sealed class WorkflowEntityTarget<TCommand>
+public sealed class WorkflowEntityTarget<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand>
 {
     private readonly EntityTarget<TCommand> _entity;
     private readonly WorkflowReplay _replay;

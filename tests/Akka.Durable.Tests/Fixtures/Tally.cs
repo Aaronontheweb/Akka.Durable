@@ -17,10 +17,7 @@ public sealed record TallyState(
 
 [AkkaSerializable(Manifest = "tally-start-v1")]
 public sealed record StartTally([property: AkkaField(0)] string Counter, [property: AkkaField(1)] int By)
-    : ITallyProtocol, IReplies<TallyCommand, TallyDone>
-{
-    public TallyCommand ToCommand() => new(this);
-}
+    : ITallyProtocol, IReplies<TallyCommand, TallyDone>;
 
 /// <summary>The counter accepted the increment. Wraps the counter's <see cref="Accepted"/> reply.</summary>
 [AkkaSerializable(Manifest = "tally-counter-accepted-v1", AllowEmpty = true)]
@@ -71,14 +68,15 @@ public static class Tally
     public static readonly EntityTypeName TypeName = new("tally");
 
     public static readonly EntityDefinition<TallyState, TallyCommand, TallyEvent, TallyOutcome> Definition =
-        new EntityDefinition<TallyState, TallyCommand, TallyEvent, TallyOutcome>(TypeName, _ => new TallyState(null, null), Decide, OnOutcome, Evolve)
+        new EntityDefinition<TallyState, TallyCommand, TallyEvent, TallyOutcome>(TypeName, _ => new TallyState(null, null), Decide, OnOutcome, Evolve,
+            effects: effects => effects
+                .Effect((EffectContext target, IncrementCounter e) =>
+                        target.Ask(Counter.Definition.At(new EntityId(e.Counter)), new Increment(e.By)),
+                    answer: (_, _) => new CounterIncremented(), gaveUp: (_, _) => new CounterUnavailable(), retry: Retry.Once)
+                .Effect((EffectContext target, ReadCounter e) => target.Ask(Counter.Definition.At(new EntityId(e.Counter)), new GetCount()),
+                    answer: (_, count) => new CounterRead(count.Count)))
         .Accepts<Accepted>(_ => new CounterAccepted())
-        .Accepts<CountIs>(count => new CounterCounted(count.Count))
-        .Effect((EffectContext target, IncrementCounter e) =>
-                target.Ask(Counter.Definition.At(new EntityId(e.Counter)), new Increment(e.By)),
-            answer: (_, _) => new CounterIncremented(), gaveUp: (_, _) => new CounterUnavailable(), retry: Retry.Once)
-        .Effect((EffectContext target, ReadCounter e) => target.Ask(Counter.Definition.At(new EntityId(e.Counter)), new GetCount()),
-            answer: (_, count) => new CounterRead(count.Count));
+        .Accepts<CountIs>(count => new CounterCounted(count.Count));
 
     public static Decision<TallyCommand, TallyEvent> Decide(TallyState state, TallyCommand command, TallyContext ctx) =>
         (state, command) switch

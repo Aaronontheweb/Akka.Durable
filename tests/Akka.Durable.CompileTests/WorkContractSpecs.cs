@@ -61,13 +61,13 @@ public sealed class WorkContractSpecs
                     {
                         ChargeAnswered => ctx.Ignore(),
                         ChargeFailed => ctx.Ignore(),
-                    }, (state, _) => state)
-                .Effect((ICharges service, ConfirmCharge effect) =>
+                    }, (state, _) => state,
+                    effects: effects => effects.Effect((ICharges service, ConfirmCharge effect) =>
                         service.Confirm(effect.Request.Payment, effect.Card, effect.Request.Attempt, Durable.Token),
                     answer: OnConfirmed, gaveUp: OnConfirmGaveUp,
                     retry: ChargePolicy,
                     guard: (_, e) => e.Request.Attempt > 0,
-                    notAfter: e => e.Request.ChosenAt + ChargeKeyTrustedFor);
+                    notAfter: e => e.Request.ChosenAt + ChargeKeyTrustedFor));
 
             public static IntentOutcome OnConfirmed(ConfirmCharge effect, ConfirmAnswer answer) =>
                 answer switch
@@ -115,8 +115,9 @@ public sealed class WorkContractSpecs
             sealed record Send;
             static class Setup
             {
-                static object Register(EntityDefinition<int, int, int, int> definition) =>
-                    definition.Effect((EffectContext ctx, Send effect) => {{handler}}, {{stop}}{{mapper}});
+                static object Register() => new EntityDefinition<int, int, int, int>(
+                    new("result"), _ => 0, (_, _, ctx) => ctx.Ignore(), (_, _, ctx) => ctx.Ignore(), (state, _) => state,
+                    effects: effects => effects.Effect((EffectContext ctx, Send effect) => {{handler}}, {{stop}}{{mapper}}));
             }
             """;
         var valid = Source(", gaveUp: (_, failure) => failure.Delivery.Attempt");
@@ -138,8 +139,9 @@ public sealed class WorkContractSpecs
             sealed record Send;
             static class Setup
             {
-                static object Register(EntityDefinition<int, int, int> definition) =>
-                    definition.Effect((EffectContext ctx, Send effect) => Task.CompletedTask, {{stop}});
+                static object Register() => new EntityDefinition<int, int, int>(
+                    new("ack"), _ => 0, (_, _, ctx) => ctx.Ignore(), (state, _) => state,
+                    effects: effects => effects.Effect((EffectContext ctx, Send effect) => Task.CompletedTask, {{stop}}));
             }
             """;
         Assert.Empty(Problems(Compile(source.Replace(stop,
@@ -156,10 +158,7 @@ public sealed class WorkContractSpecs
     public void Short_decisions_preserve_the_command_and_reply_types(string expression, string? error)
     {
         var source = Caller.Replace("public static class PaymentIntent", """
-            public sealed class AskIntent : IReplies<IntentCommand, Confirmed>
-            {
-                public IntentCommand ToCommand() => new();
-            }
+            public sealed record AskIntent : IntentCommand, IReplies<IntentCommand, Confirmed>;
 
             public static class PaymentIntent
             """, StringComparison.Ordinal).Replace("private static readonly BoundedRetry", $$"""

@@ -9,7 +9,7 @@ Use .NET 11. Create a console project and add the core package.
 ```sh
 dotnet new console -n FirstEntity -f net11.0
 cd FirstEntity
-dotnet add package Aaron.Akka.Durable --version 0.2.0-alpha.8
+dotnet add package Aaron.Akka.Durable --version 0.2.0-alpha.9
 dotnet add package Akka.Serialization.V2 --version 1.6.0-beta8
 dotnet add package Akka.Persistence.Hosting --version 1.6.0-beta8
 dotnet add package Microsoft.Extensions.Hosting --version 10.0.14
@@ -19,13 +19,15 @@ Set `<LangVersion>preview</LangVersion>` in the project file to use C# unions.
 
 ## Define the stored records
 
-Put the protocol and the definition below in `Shipment.cs`. Give each stored type an explicit manifest. Keep the manifest and field numbers when you rename a type or field.
+Put the protocol and the definition below in `Shipment.cs`. Give each stored type an explicit manifest. Keep the manifest and field numbers when you rename a type or field. The two `using` aliases are optional C# syntax for shorter decision signatures.
 
 ```csharp
 using Akka.Actor;
 using Akka.Durable;
 using Akka.Serialization;
 using Akka.Serialization.V2;
+using ShipmentContext = Akka.Durable.DecisionContext<FirstEntity.ShipmentState, FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
+using ShipmentDecision = Akka.Durable.Decision<FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
 
 namespace FirstEntity;
 
@@ -44,10 +46,7 @@ public sealed record ShipmentState(
 
 [AkkaSerializable(Manifest = "shipment-book-v1")]
 public sealed record BookShipment([property: AkkaField(0)] string Destination)
-    : IShipmentPayload, IReplies<ShipmentCommand, BookingReply>
-{
-    public ShipmentCommand ToCommand() => this;
-}
+    : IShipmentPayload, IReplies<ShipmentCommand, BookingReply>;
 
 [AkkaSerializable(Manifest = "shipment-clear-booking-v1", AllowEmpty = true)]
 public sealed record ClearBooking : IShipmentPayload;
@@ -88,7 +87,7 @@ public sealed record NotifyBooking(
 
 Append the code below to `Shipment.cs`. The first request writes `BookingStarted` and the courier effect in one batch. A second request while the courier runs gets a reply that says the booking is in progress. It issues no work. `ClearBooking` uses `Tell` and has no reply. It clears a saved booking and leaves an in-flight booking alone.
 
-The courier gets the same delivery ID on each attempt. Use that ID as an idempotency key when you call a real courier. After three total attempts, the entity clears the in-flight state and replies with the reason. A successful answer writes the tracking number and issues the notification. The notifier needs no outcome mapping.
+The courier gets the same delivery ID on each attempt. Use that ID as an idempotency key when you call a real courier. After three total attempts, the entity clears the in-flight state and replies with the reason. A successful answer writes the tracking number and issues the notification. The notifier needs no outcome mapping. Register both handlers in the definition constructor with `effects:`.
 
 ```csharp
 public interface ICourier
@@ -108,18 +107,18 @@ public readonly union BookingOutcome(CourierBooked, CourierGaveUp);
 public static class Shipment
 {
     public static readonly EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, BookingOutcome> Definition =
-        new EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, BookingOutcome>(
-            new EntityTypeName("shipment"), _ => new ShipmentState(), Decide, OnOutcome, Evolve)
-        .Effect((ICourier courier, BookCourier effect) =>
-                courier.Book(effect.Request.Destination, Durable.Delivery.Id, Durable.Token),
-            answer: (effect, tracking) => new CourierBooked(effect.Request, tracking),
-            gaveUp: (effect, failure) => new CourierGaveUp(effect.Request, failure.Reason),
-            retry: Retry.Every(TimeSpan.FromSeconds(1), attempts: 3))
-        .Effect((INotifier notifier, NotifyBooking effect) =>
-            notifier.Send(effect.Destination, effect.Tracking, Durable.Token));
+        new(new EntityTypeName("shipment"), _ => new ShipmentState(), Decide, OnOutcome, Evolve,
+            effects: e => e
+                .Effect((ICourier courier, BookCourier effect) =>
+                        courier.Book(effect.Request.Destination, Durable.Delivery.Id, Durable.Token),
+                    answer: (effect, tracking) => new CourierBooked(effect.Request, tracking),
+                    gaveUp: (effect, failure) => new CourierGaveUp(effect.Request, failure.Reason),
+                    retry: Retry.Every(TimeSpan.FromSeconds(1), attempts: 3))
+                .Effect((INotifier notifier, NotifyBooking effect) =>
+                    notifier.Send(effect.Destination, effect.Tracking, Durable.Token)));
 
-    private static Decision<ShipmentCommand, ShipmentEvent> Decide(ShipmentState state, ShipmentCommand command,
-        DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent> ctx) =>
+    private static ShipmentDecision Decide(ShipmentState state, ShipmentCommand command,
+        ShipmentContext ctx) =>
         (state, command) switch
         {
             ({ BookingInFlight: true }, BookShipment request) => ctx.Reply(request, new BookingReply(Error: "Booking is in progress")),
@@ -129,8 +128,8 @@ public static class Shipment
             (_, ClearBooking) => ctx.Ignore(),
         };
 
-    private static Decision<ShipmentCommand, ShipmentEvent> OnOutcome(ShipmentState state, BookingOutcome outcome,
-        DecisionContext<ShipmentState, ShipmentCommand, ShipmentEvent> ctx) =>
+    private static ShipmentDecision OnOutcome(ShipmentState state, BookingOutcome outcome,
+        ShipmentContext ctx) =>
         outcome switch
         {
             CourierBooked booked => ctx.Persist(new BookingSucceeded(booked.Tracking))

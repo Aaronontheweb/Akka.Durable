@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Akka.Serialization.V2;
 
@@ -39,7 +40,7 @@ public interface IEntityRef<in TCommand>
 /// </para>
 /// </remarks>
 /// <typeparam name="TCommand">The command protocol of the entity type.</typeparam>
-public interface IEntityRefs<in TCommand>
+public interface IEntityRefs<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] in TCommand>
 {
     IEntityRef<TCommand> Get(EntityId id);
 }
@@ -125,7 +126,7 @@ public interface IDurableEntityRef<in TCommand, TState, TEvent> : IEntityRef<TCo
 /// <typeparam name="TCommand">The command protocol of the entity type.</typeparam>
 /// <typeparam name="TState">The state type of the entity type.</typeparam>
 /// <typeparam name="TEvent">The event type of the entity type.</typeparam>
-public interface IDurableEntityRefs<in TCommand, TState, TEvent>
+public interface IDurableEntityRefs<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] in TCommand, TState, TEvent>
 {
     IDurableEntityRef<TCommand, TState, TEvent> Get(EntityId id);
 }
