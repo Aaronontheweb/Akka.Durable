@@ -37,13 +37,29 @@ public static class DurableFlow
         where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflows);
-        ArgumentNullException.ThrowIfNull(plan);
+        return StartRuns<TIn, TInput, TOutcome>((id, input, token) => workflows(id).Start(input, token), plan, parallelism, timeout);
+    }
 
+    /// <summary>Starts one step workflow per input element.</summary>
+    public static Flow<TIn, (TIn Input, Answer<StartResult<TOutcome>> Answer), NotUsed> Start<TIn, TStep, TSignal, TOutcome>(
+        Func<WorkflowId, StepWorkflowRunRef<TStep, TSignal, TOutcome>> workflows,
+        Func<TIn, (WorkflowId Id, TStep Input)> plan, int parallelism, TimeSpan timeout)
+        where TStep : notnull where TSignal : notnull where TOutcome : notnull
+    {
+        ArgumentNullException.ThrowIfNull(workflows);
+        return StartRuns<TIn, TStep, TOutcome>((id, input, token) => workflows(id).Start(input, token), plan, parallelism, timeout);
+    }
+
+    private static Flow<TIn, (TIn Input, Answer<StartResult<TOutcome>> Answer), NotUsed> StartRuns<TIn, TInput, TOutcome>(
+        Func<WorkflowId, TInput, CancellationToken, Task<StartResult<TOutcome>>> start,
+        Func<TIn, (WorkflowId Id, TInput Input)> plan, int parallelism, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
         return Flow.Create<TIn>().Via(new DurableStage<TIn, StartResult<TOutcome>>(
             (element, token) =>
             {
                 var (id, input) = plan(element);
-                return workflows(id).Start(input, token);
+                return start(id, input, token);
             },
             parallelism, timeout, ordered: true));
     }
@@ -95,13 +111,29 @@ public static class DurableFlow
         where TInput : notnull where TSignal : notnull where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(workflows);
-        ArgumentNullException.ThrowIfNull(plan);
+        return NotifyRuns<TIn, TSignal>((id, signal, signalId, token) => workflows(id).Signal(signal, signalId, token), plan, parallelism, timeout);
+    }
 
+    /// <summary>Sends one signal per element to a step workflow.</summary>
+    public static Flow<TIn, (TIn Input, Answer<WorkflowSignalStatus> Answer), NotUsed> Notify<TIn, TStep, TSignal, TOutcome>(
+        Func<WorkflowId, StepWorkflowRunRef<TStep, TSignal, TOutcome>> workflows,
+        Func<TIn, (WorkflowId Id, TSignal Signal, string SignalId)> plan, int parallelism, TimeSpan timeout)
+        where TStep : notnull where TSignal : notnull where TOutcome : notnull
+    {
+        ArgumentNullException.ThrowIfNull(workflows);
+        return NotifyRuns<TIn, TSignal>((id, signal, signalId, token) => workflows(id).Signal(signal, signalId, token), plan, parallelism, timeout);
+    }
+
+    private static Flow<TIn, (TIn Input, Answer<WorkflowSignalStatus> Answer), NotUsed> NotifyRuns<TIn, TSignal>(
+        Func<WorkflowId, TSignal, string, CancellationToken, Task<WorkflowSignalStatus>> signalRun,
+        Func<TIn, (WorkflowId Id, TSignal Signal, string SignalId)> plan, int parallelism, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
         return Flow.Create<TIn>().Via(new DurableStage<TIn, WorkflowSignalStatus>(
             (element, token) =>
             {
                 var (id, signal, signalId) = plan(element);
-                return workflows(id).Signal(signal, signalId, token);
+                return signalRun(id, signal, signalId, token);
             },
             parallelism, timeout, ordered: true));
     }

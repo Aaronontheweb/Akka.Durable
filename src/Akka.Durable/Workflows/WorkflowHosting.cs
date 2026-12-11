@@ -19,6 +19,7 @@ public static class WorkflowHosting
 {
     private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, HashSet<string>> Names = new();
 
+    [Obsolete("Durable await is removed in 0.2.0-beta.1. Use step workflows.")]
     public static AkkaConfigurationBuilder WithDurableWorkflow<TInput, TSignal, TOutcome>(
         this AkkaConfigurationBuilder builder, WorkflowType<TInput, TSignal, TOutcome> workflow,
         ShardedHosting? sharding = null, EntityOptions? options = null)
@@ -26,6 +27,7 @@ public static class WorkflowHosting
         Host(builder, workflow, sharding, options, static signal => typeof(IUnion).IsAssignableFrom(signal));
 
     /// <summary>Preserves methods on a container of durable-await workflow pins when trimming.</summary>
+    [Obsolete("Durable await is removed in 0.2.0-beta.1. Use step workflows.")]
     public static AkkaConfigurationBuilder WithDurableMethodContainer(this AkkaConfigurationBuilder builder,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods |
                                     DynamicallyAccessedMemberTypes.NonPublicMethods)] Type type)
@@ -48,8 +50,7 @@ public static class WorkflowHosting
             throw new ArgumentOutOfRangeException(nameof(options), settings.WorkTimeout,
                 $"Workflow [{name.Value}] requires a positive work timeout.");
         if (sharding is not null) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.NumberOfShards);
-        if (!Names.GetOrCreateValue(builder).Add(name.Value))
-            throw new InvalidOperationException($"Workflow [{name.Value}] is registered twice. Choose a unique workflow name.");
+        ClaimName(builder, name.Value);
         var sources = DurableEntityHostingExtensions.SurfaceSourcesFor(builder);
         if (sources.Workflows.Count == 0)
             builder.WithActors((_, _, resolver) => WorkflowMethodPins.Validate(
@@ -92,6 +93,12 @@ public static class WorkflowHosting
                 props, StopEntity.Instance, settings.PassivateIdleAfter)), LocalEntityHost.ActorName(name));
             Register(system, host, services);
         });
+    }
+
+    internal static void ClaimName(AkkaConfigurationBuilder builder, string name)
+    {
+        if (!Names.GetOrCreateValue(builder).Add(name))
+            throw new InvalidOperationException($"Workflow [{name}] is registered twice. Choose a unique workflow name.");
     }
 
     private static void ValidateDependencies<TInput, TSignal, TOutcome>(

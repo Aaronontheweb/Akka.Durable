@@ -87,3 +87,27 @@ Alpha.3 removes the alpha.2 workflow engine and its `durable-wf-*` serializers. 
 Alpha.8 has a new entity work format. Use clean entity storage when moving from alpha.7 or earlier. Stop writers before switching versions. Workflow replay keys keep their alpha.7 format.
 
 Draining completes delivery. It does not remove the old records from the journal. Recovery must start from data the new version can read. With test data, reset the affected journals, snapshots and reminder rows together. To keep domain history, export the domain data you need and rebuild the entity in a new store before cutting over. Check that the rebuilt state matches the old state. Keep application event manifests stable when reusing the events.
+
+## Move from durable await to steps
+
+Finish existing runs on durable await. Use a step workflow for new runs. Store the data that the next handler needs in its step record.
+
+Before, a method could wait for a signal and make the decision when it resumed.
+
+```csharp
+protected override async Durable<PaymentOutcome> Run(Payment input, WorkflowContext<PaymentSignal> ctx)
+{
+    var signal = await ctx.Wait();
+    return signal is ChargePaid ? new CardPaid() : new CardPaymentStopped(input.Id);
+}
+```
+
+Now the signal handler decides from the current step record.
+
+```csharp
+steps: s => s.Step<Charging>(on: o => o
+    .Signal<ChargePaid>((_, _, ctx) => ctx.Finish(new CardPaid()))
+    .Signal<CancelRequested>((step, _, ctx) => ctx.Finish(new CardPaymentStopped(step.Payment))))
+```
+
+Pass the first step record to `Start`. Use `enter:` and the same `effects:` registrations as entities for I/O. See [Step workflows](step-workflows.md).

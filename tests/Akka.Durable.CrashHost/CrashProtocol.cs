@@ -1,3 +1,5 @@
+// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
+#pragma warning disable CS0618
 using Akka.Actor;
 using Akka.Serialization;
 using Akka.Serialization.V2;

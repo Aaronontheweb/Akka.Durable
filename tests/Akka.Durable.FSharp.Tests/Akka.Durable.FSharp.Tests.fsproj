@@ -10,6 +10,7 @@
     <Compile Include="CheckoutWorkflowSpecs.fs" />
     <Compile Include="HostedCheckoutSpecs.fs" />
     <Compile Include="CompileSpecs.fs" />
+    <Compile Include="StepWorkflowSpecs.fs" />
     <ProjectReference Include="../../src/Akka.Durable.FSharp/Akka.Durable.FSharp.fsproj" />
     <ProjectReference Include="../../src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />
     <ProjectReference Include="../Akka.Durable.CrashHost/Akka.Durable.CrashHost.csproj" />

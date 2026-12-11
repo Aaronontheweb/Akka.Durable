@@ -1,5 +1,7 @@
 # Version a workflow
 
+Durable await is obsolete and is removed in 0.2.0-beta.1. See [Step workflows](step-workflows.md).
+
 This page follows [Entity versioning](entity-versioning.md). It uses the same Akka.Persistence read adapters and old-writer/new-reader tests.
 
 ## Keep the old path

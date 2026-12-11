@@ -48,6 +48,10 @@ public sealed record StoredSignal(
     [property: AkkaField(3)] StoredWorkOptions Options,
     [property: AkkaField(4)] SignalWhenNotStarted WhenNotStarted = SignalWhenNotStarted.Retry) : IStoredWork, IDurableEntityProtocol
 {
+    /// <summary>The application outcome delivered after acknowledgement, when requested.</summary>
+    [AkkaField(5)]
+    public object? Then { get; init; }
+
     public string Operation => $"{WorkflowType}.Signal";
 }
 

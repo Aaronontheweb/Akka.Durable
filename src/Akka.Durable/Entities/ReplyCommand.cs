@@ -28,9 +28,16 @@ internal static class ReplyCommand<[DynamicallyAccessedMembers(ReplyCommand.Conv
     internal static TCommand Convert<TReply>(IReplies<TCommand, TReply> command) where TReply : notnull
     {
         ArgumentNullException.ThrowIfNull(command);
-        var conversion = ForCase(command.GetType());
-        return conversion.Apply is { } apply ? apply(command) : throw new InvalidOperationException(conversion.Error);
+        return ConvertCase(command);
     }
+
+    internal static TCommand ConvertCase(object value)
+    {
+        var conversion = ForCase(value.GetType());
+        return conversion.Apply is { } apply ? apply(value) : throw new InvalidOperationException(conversion.Error);
+    }
+
+    internal static bool CanConvert(Type type) => ForCase(type).Apply is not null;
 
     internal static IReadOnlyList<string> FindProblems() => Problems.Value;
 

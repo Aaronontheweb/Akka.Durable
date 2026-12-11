@@ -48,6 +48,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             case StoredSignal signal:
                 ValidateTarget(signal.WorkflowType, workflow: true, signal.Signal, isInput: false);
                 if (!recovering) EnsureWorkValueSerializer(work, signal.Signal);
+                if (WorkValues.Decode(signal.Then) is { } outcome)
+                {
+                    _definition.ConvertSignalOutcome(outcome);
+                    if (!recovering) EnsureWorkValueSerializer(work, outcome);
+                }
                 break;
             case StoredStart start:
                 ValidateStart(work, start.WorkflowType, start.Input, recovering);
@@ -64,6 +69,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         if (!recovering)
         {
             EnsureWorkValueSerializer(work, input);
+            workflow.Step?.RequireInitial(input);
             workflow.ValidateStart?.Invoke();
         }
     }
@@ -72,7 +78,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     {
         var route = WorkTargetRoute.Get(Context.System, workflow, name);
         var type = isInput ? route.Input! : route.Protocol;
-        if (!type.IsInstanceOfType(payload) || payload is System.Runtime.CompilerServices.IUnion { Value: null })
+        var valid = route.Step is { } step
+            ? isInput ? step.AcceptsStart(payload) : step.AcceptsSignal(payload)
+            : type.IsInstanceOfType(payload) && payload is not System.Runtime.CompilerServices.IUnion { Value: null };
+        if (!valid)
             throw new InvalidOperationException($"Work addressed to '{name}' must carry a valid {type}.");
     }
 
@@ -176,9 +185,24 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             if (outcome is null && stage != WorkStage.Acknowledged && registration?.GaveUp is { } gaveUp)
                 outcome = gaveUp(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), continuation.At, delivery));
 
+            if (outcome is null && stage == WorkStage.Acknowledged &&
+                work is StoredSignal signal && WorkValues.Decode(signal.Then) is { } acknowledged)
+                outcome = _definition.ConvertSignalOutcome(acknowledged);
+
             if (outcome is not null)
             {
                 function = "OnOutcome";
+                if (_definition.StepWorkflow is { } workflow)
+                {
+                    var state = (StepRunState)(object)State!;
+                    var result = workflow.Answer(state.Step!, outcome, new StepContext(continuation.At));
+                    var settled = new WorkSettled(pending.Sequence, (int)stage);
+                    var plan = PlanStep(result, signalId: null, state, continuation.At, [settled], pending.Sequence);
+                    Commit(plan.Decision, origin, reminder: null, Trigger.FromWork(pending.Sequence, pending.Headers),
+                        plan.Records, then, continuation with { Mapped = outcome }, then);
+                    return;
+                }
+
                 decision = _definition.DecideOutcome(State, outcome,
                     NewContext() with { UtcNow = continuation.At, Work = delivery });
                 if (decision is Handled<TCommand, TEvent> { RetryRequested: true } retry &&
@@ -191,16 +215,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             var failure = FailDecision(function, origin, error);
             _log.Error(failure, "Entity [{0}] could not decide the outcome of effect {1} ({2}).",
                 PersistenceId, work.Operation, delivery.Id);
-            _origins.Remove(pending.Sequence);
-
-            // The attempt already completed. Keep its result for the next decision in this incarnation.
-            var delay = continuation.NextDelay ?? TimeSpan.FromSeconds(1);
-            var next = continuation with
-            {
-                Mapped = null,
-                NextDelay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 60)),
-            };
-            Timers.StartSingleTimer(pending.Sequence, next, delay);
+            HoldOutcome(continuation with { Mapped = null });
             StopIfRequested();
             then?.Invoke();
             return;
@@ -224,7 +239,17 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             _ => throw new InvalidOperationException($"{EntityType.Value}.OnOutcome returned an uninitialized decision for work '{work.Operation}'."),
         };
         Commit(handled, origin, reminder: null, Trigger.FromWork(pending.Sequence, pending.Headers),
-            [new WorkSettled(pending.Sequence, (int)stage)], then);
+            [new WorkSettled(pending.Sequence, (int)stage)], then, continuation with { Mapped = outcome }, then);
+
+    }
+
+    private void HoldOutcome(ContinueWork continuation)
+    {
+        _origins.Remove(continuation.Sequence);
+        // The attempt already completed. Keep its answer and retry only the decision.
+        var delay = continuation.NextDelay ?? TimeSpan.FromSeconds(1);
+        var next = continuation with { NextDelay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 60)) };
+        Timers.StartSingleTimer(continuation.Sequence, next, delay);
     }
 
     private void RetryWork(PendingWork pending, IStoredWork work, IActorRef origin, Exception? failure, bool awaitingOutcome = false)

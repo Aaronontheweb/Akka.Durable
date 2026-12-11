@@ -43,7 +43,7 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
     public EffectBuilder<TState, TOutcome> Effect<TService, TEffect, TResult>(
         Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer, UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
-        Register(EffectHandlers.Box(handle), Bind(answer), null, retry, null, null, typeof(TResult));
+        Register(EffectHandlers.Box(handle), Bind(answer), null, retry, null, null, typeof(TResult), answer.Method);
 
     // One overload per handler shape for all stop conditions lets F# infer the give-up lambda's parameter types.
     /// <summary>Registers a result handler that can give up on retry exhaustion, guard rejection or expiry.</summary>
@@ -54,7 +54,7 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
         where TService : notnull where TEffect : notnull
     {
         ArgumentNullException.ThrowIfNull(gaveUp);
-        return Register(EffectHandlers.Box(handle), Bind(answer), gaveUp, retry, guard, notAfter, typeof(TResult));
+        return Register(EffectHandlers.Box(handle), Bind(answer), gaveUp, retry, guard, notAfter, typeof(TResult), answer.Method);
     }
 
     /// <summary>Registers a handler that completes without a result. The optional answer maps the effect to an outcome.</summary>
@@ -62,7 +62,7 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
         Func<TService, TEffect, Task> handle, Func<TEffect, TOutcome>? answer = null,
         UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
-        Register(EffectHandlers.Box(handle), BindCompletion(answer), null, retry, null, null);
+        Register(EffectHandlers.Box(handle), BindCompletion(answer), null, retry, null, null, answerMethod: answer?.Method);
 
     /// <summary>Registers a handler without a result that can give up on retry exhaustion, guard rejection or expiry.</summary>
     public EffectBuilder<TState, TOutcome> Effect<TService, TEffect>(
@@ -72,7 +72,7 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
         where TService : notnull where TEffect : notnull
     {
         ArgumentNullException.ThrowIfNull(gaveUp);
-        return Register(EffectHandlers.Box(handle), BindCompletion(answer), gaveUp, retry, guard, notAfter);
+        return Register(EffectHandlers.Box(handle), BindCompletion(answer), gaveUp, retry, guard, notAfter, answerMethod: answer?.Method);
     }
 
     /// <summary>Starts a workflow from an effect record and maps its eventual result to an outcome.</summary>
@@ -88,6 +88,7 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
         {
             Start = effect => start((TEffect)effect).Request,
             ResultType = typeof(TResult),
+            OutcomeMappers = [answer.Method],
         });
     }
 
@@ -120,11 +121,15 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
     private EffectBuilder<TState, TOutcome> Register<TService, TEffect>(
         Func<TService, TEffect, Task<object?>> handle, Func<object, object?, object>? answer,
         Func<TEffect, WorkGaveUp, TOutcome>? gaveUp, RetryPolicy? retry,
-        Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter, Type? resultType = null)
+        Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter, Type? resultType = null, MethodInfo? answerMethod = null)
         where TService : notnull where TEffect : notnull =>
         Add(EffectRegistration<TState>.Create(handle, answer,
             gaveUp is null ? null : (effect, failure) => RequireOutcome(gaveUp((TEffect)effect, failure)),
-            retry, guard, notAfter) with { ResultType = resultType });
+            retry, guard, notAfter) with
+        {
+            ResultType = resultType,
+            OutcomeMappers = [.. new[] { answerMethod, gaveUp?.Method }.OfType<MethodInfo>()],
+        });
 
     private EffectBuilder<TState, TOutcome> Add(EffectRegistration<TState> registration) =>
         new(_entity, Effects.Add(_entity, registration));
@@ -228,6 +233,7 @@ internal sealed record EffectRegistration<TState>(
 {
     internal Func<object, StartRequest>? Start { get; init; }
     internal Type? ResultType { get; init; }
+    internal ImmutableArray<MethodInfo> OutcomeMappers { get; init; } = [];
 
     internal RegisteredEffect Inspect() => new(EffectType, Retry, GaveUp is not null, Guard is not null, Deadline);
 

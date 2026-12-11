@@ -207,6 +207,19 @@ public static class DurableSurface
                 $"answer={answer?.FullName ?? "-"}; gaveUp={gaveUp?.FullName ?? "-"}"));
         }
 
+        foreach (var (name, (engine, manifestFor)) in sources.StepWorkflows)
+        {
+            rows.Add(Row("step workflow", name, "explicit", "-", "-"));
+            foreach (var (kind, payload) in engine.Surface)
+            {
+                var manifest = manifestFor(payload);
+                if (manifest is null || !manifest.EndsWith("-v1", StringComparison.Ordinal))
+                    namingProblems.Add($"Step workflow [{name}] {kind} {payload.Name} needs an explicit manifest ending in -v1.");
+                rows.Add(Row($"step workflow {JsonSerializer.Serialize(name, Names)} {kind}",
+                    manifest ?? payload.FullName!, manifest is null ? "CLR" : "explicit", payload.FullName!, "-"));
+            }
+        }
+
         foreach (var (name, (implementation, hasExplicitName)) in sources.Workflows)
         {
             if (!hasExplicitName)

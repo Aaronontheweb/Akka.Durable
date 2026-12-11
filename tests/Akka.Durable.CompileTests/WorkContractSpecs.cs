@@ -208,6 +208,8 @@ public sealed class WorkContractSpecs
     }
 
     private const string CallRace = """
+        // slopwatch-ignore: SW002 This source sample tests the durable-await compatibility API.
+        #pragma warning disable CS0618
         using System;
         using System.Threading.Tasks;
         using Akka.Durable;
@@ -252,6 +254,33 @@ public sealed class WorkContractSpecs
         Assert.Contains(Problems(Compile(missing).Compilation), diagnostic => diagnostic.Id is "CS1503" or "CS7036");
     }
 
+    [Fact]
+    public void A_step_work_answer_cannot_be_sent_as_a_signal()
+    {
+        const string valid = """
+            using Akka.Durable;
+            public sealed record Initial;
+            public sealed record ExternalSignal;
+            public sealed record WorkAnswer;
+            public sealed record Outcome;
+            public readonly union Signals(ExternalSignal);
+            public readonly union Answers(WorkAnswer);
+            public static class Caller
+            {
+                private static readonly StepWorkflow<Initial, Signals, Answers, Outcome> Workflow =
+                    new(new WorkflowName("compile-step"), steps: steps => steps.Step<Initial>(
+                        on: on => on.Signal<ExternalSignal>((_, _, ctx) => ctx.Finish(new Outcome()))));
+
+                public static WorkItem Signal() => Workflow.Of(new WorkflowId("run")).Signal(new ExternalSignal());
+            }
+            """;
+        Assert.Empty(Problems(Compile(valid).Compilation));
+        var invalid = valid.Replace("Signal(new ExternalSignal())", "Signal(new WorkAnswer())", StringComparison.Ordinal);
+        var problem = Assert.Single(Problems(Compile(invalid).Compilation));
+        Assert.Equal("CS1503", problem.Id);
+        Assert.Contains("Signals", problem.GetMessage());
+    }
+
     private static (CSharpCompilation Compilation, SyntaxTree Caller) Compile(string source)
     {
         var options = new CSharpParseOptions(LanguageVersion.Preview);
@@ -267,6 +296,8 @@ public sealed class WorkContractSpecs
         compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
     private const string Workflows = """
+        // slopwatch-ignore: SW002 This source sample tests the durable-await compatibility API.
+        #pragma warning disable CS0618
         using System;
         using System.Threading.Tasks;
         using Akka.Durable;

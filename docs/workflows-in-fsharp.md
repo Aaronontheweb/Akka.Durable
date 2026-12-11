@@ -1,8 +1,10 @@
 # Write a workflow in F#
 
+Durable await is obsolete and is removed in 0.2.0-beta.1. New F# step workflows use the core package. [Define a step workflow in F#](#define-a-step-workflow-in-f).
+
 Part of the [Akka.Durable guide](../README.md#guide).
 
-Reference the `Aaron.Akka.Durable.FSharp` package and open `Akka.Durable.FSharp`. Derive from `FSharpWorkflow` and write `Run` with `durable { }`. Use ordinary F# records and discriminated unions for the workflow protocol.
+The durable await example uses the `Aaron.Akka.Durable.FSharp` package, which is removed in 0.2.0-beta.1. Open `Akka.Durable.FSharp`. Derive from `FSharpWorkflow` and write `Run` with `durable { }`. Use ordinary F# records and discriminated unions for the workflow protocol.
 
 ```fsharp
 open System
@@ -64,3 +66,64 @@ akka.WithFSharpWorkflow(Checkout.Definition,
 The host validates the registered types and their data fields at startup. Use records, unions, tuples, arrays, F# lists, maps, sets and scalar fields. A type the host cannot store is named in the error. If a call reaches an unregistered F# payload, the workflow fails at that step before it invokes the service. A call's request is still derived from replay. The journal stores its answer.
 
 The F# package uses System.Text.Json with the F# record and union converter. The serializer reads only types registered with the host. The stored format uses assembly simple names, type names, union cases and record fields. Keep those names and shapes readable by the next version. The F# package uses reflection on the standard .NET runtime.
+
+## Define a step workflow in F#
+
+Reference `Aaron.Akka.Durable` and open `Akka.Durable`. Use a discriminated union with one record per case. Each case uses a different record type. Give each record its own manifest. Use `NoMessage` when the workflow has no signals or no work answers.
+
+```fsharp
+open System
+open System.Threading.Tasks
+open Akka.Durable
+open Akka.Serialization.V2
+
+[<AkkaSerializable(Manifest = "payment-waiting-v1")>]
+type Waiting = { Payment: string }
+
+[<AkkaSerializable(Manifest = "payment-paid-v1")>]
+type Paid = { Receipt: string }
+
+[<AkkaSerializable(Manifest = "payment-confirming-v1")>]
+type Confirming = { Receipt: string }
+
+[<AkkaSerializable(Manifest = "payment-confirm-v1")>]
+type ConfirmPayment = { Receipt: string }
+
+[<AkkaSerializable(Manifest = "payment-confirmed-v1")>]
+type Confirmed = { Confirmation: string }
+
+[<AkkaSerializable(Manifest = "payment-result-v1")>]
+type PaymentResult = { Confirmation: string }
+
+type Step = WaitingForPayment of Waiting | ConfirmingPayment of Confirming
+type Signal = PaymentReceived of Paid
+type Answer = PaymentConfirmed of Confirmed
+type Outcome = PaymentFinished of PaymentResult
+
+type IReceipts =
+    abstract Confirm: receipt: string -> Task<string>
+
+let definition =
+    StepWorkflow<Step, Signal, Answer, Outcome>(
+        WorkflowName "payment",
+        steps = (fun steps ->
+            steps.Step<Waiting>(
+                wait = (fun _ -> TimeSpan.FromHours 1.),
+                on = (fun on ->
+                    on.Signal<Paid>(fun _ paid ctx -> ctx.Go ({ Receipt = paid.Receipt }: Confirming))
+                      .Wake(fun waiting ctx -> ctx.Finish ({ Confirmation = waiting.Payment }: PaymentResult))))
+                .Step<Confirming>(
+                    enter = (fun (step: Confirming) -> Work.Issue ({ Receipt = step.Receipt }: ConfirmPayment)),
+                    on = (fun (on: StepHandlers<Confirming>) ->
+                        on.Answer<Confirmed>(fun _ answer ctx ->
+                            ctx.Finish ({ Confirmation = answer.Confirmation }: PaymentResult))
+                          .Ignore<Paid>()))),
+        effects = (fun effects ->
+            effects.Effect(
+                (fun (receipts: IReceipts) (effect: ConfirmPayment) -> receipts.Confirm(effect.Receipt)),
+                answer = (fun _ receipt -> PaymentConfirmed { Confirmation = receipt }))))
+```
+
+Register the service in DI and host the definition with `builder.WithStepWorkflow(definition)`. Bind the payload records with `WithCustomSerializer`, as shown for [F# entities](entities-in-fsharp.md). Pass the first case as the input, for example `run.Start(WaitingForPayment { Payment = "payment-42" }, ct)`.
+
+F# union protocols use compiler metadata on the standard .NET runtime. Preserve that metadata if you publish with trimming. Native AOT does not support these protocols.

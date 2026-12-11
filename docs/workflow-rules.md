@@ -1,5 +1,7 @@
 # Workflow rules
 
+Durable await is obsolete and is removed in 0.2.0-beta.1. See [Step workflows](step-workflows.md).
+
 Part of the [Akka.Durable guide](../README.md#guide).
 
 ## Replay

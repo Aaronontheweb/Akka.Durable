@@ -1,5 +1,7 @@
 module Akka.Durable.FSharp.Tests.CheckoutWorkflowSpecs
 
+#nowarn "44" // These tests exercise the durable-await compatibility API.
+
 open Akka.Actor
 open Akka.Durable
 open Akka.Durable.CrashHost

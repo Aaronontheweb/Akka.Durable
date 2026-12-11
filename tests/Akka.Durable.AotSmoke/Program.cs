@@ -1,3 +1,8 @@
+// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
+#pragma warning disable CS0618
+using Akka.Actor;
+using Akka.Serialization;
+using Akka.Serialization.V2;
 using Akka.Durable;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -90,7 +95,30 @@ if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWork
     || stoppedOutcome != -1)
     throw new InvalidOperationException("The handle did not replay the stopped call.");
 
-Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, and recovery health.");
+StepWorkflow<SmokeStep, SmokeStepSignal, NoMessage, SmokeStepOutcome> steps =
+    new(new WorkflowName("aot-step"),
+        steps: flow => flow.Step<SmokeInitial>(on: on => on.Signal<SmokeAdvance>((step, _, ctx) => ctx.Go(new SmokeWait(step.Value))))
+            .Step<SmokeWait>(wait: _ => TimeSpan.FromMilliseconds(10), on: on => on
+                .Ignore<SmokeAdvance>()
+                .Wake((step, ctx) => ctx.Finish(new SmokeFinished(step.Value)))));
+
+steps.Validate(provider, EffectNames.ExplicitManifest);
+var engine = steps.Engine;
+var firstStep = steps.StepCase(new SmokeInitial(6));
+engine.RequireInitial(firstStep);
+var entered = StepRunState.Empty.Apply(new StepMoved(firstStep, Guid.NewGuid(), null));
+var move = engine.Signal(entered.Step!, steps.SignalCase(new SmokeAdvance()), new StepContext(DateTimeOffset.UnixEpoch));
+if (move is not { Kind: StepDecisionKind.Go, Value: SmokeWait { Value: 6 } } ||
+    engine.Enter(move.Value).Wait is not { } wait)
+    throw new InvalidOperationException("The signal did not enter the waiting step.");
+
+var waiting = entered.Apply(new StepMoved(move.Value, Guid.NewGuid(), "advance"));
+var finished = engine.Wake(waiting.Step!, new StepContext(DateTimeOffset.UnixEpoch + wait));
+if (finished is not { Kind: StepDecisionKind.Finish, Value: SmokeFinished { Value: 6 } } ||
+    steps.PackOutcome(finished.Value) is not SmokeStepOutcome { Value: SmokeFinished { Value: 6 } })
+    throw new InvalidOperationException("The wake did not finish the step workflow.");
+
+Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, recovery health, and step workflow signal and wake decisions.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>;
 public readonly union Command(Calculate);
@@ -153,4 +181,28 @@ internal sealed class SmokeJournal : IWorkflowJournal
         _steps.Values.FirstOrDefault(answer => answer.Step > step) is { } next ? (next.Step, next.Key) : null;
 
     internal void Add(StoredWorkflowStep step) => _steps.Add(step.Step, step);
+}
+
+
+public interface ISmokeStepProtocol;
+public readonly union SmokeStep(SmokeInitial, SmokeWait);
+public readonly union SmokeStepSignal(SmokeAdvance);
+public readonly union SmokeStepOutcome(SmokeFinished);
+
+[AkkaSerializable(Manifest = "smoke-step-initial-v1")]
+public sealed record SmokeInitial([property: AkkaField(0)] int Value) : ISmokeStepProtocol;
+
+[AkkaSerializable(Manifest = "smoke-step-wait-v1")]
+public sealed record SmokeWait([property: AkkaField(0)] int Value) : ISmokeStepProtocol;
+
+[AkkaSerializable(Manifest = "smoke-step-advance-v1", AllowEmpty = true)]
+public sealed record SmokeAdvance : ISmokeStepProtocol;
+
+[AkkaSerializable(Manifest = "smoke-step-finished-v1")]
+public sealed record SmokeFinished([property: AkkaField(0)] int Value) : ISmokeStepProtocol;
+
+[AkkaSerializer<ISmokeStepProtocol>("aot-step-smoke", 22742)]
+public sealed partial class SmokeStepSerializer : AkkaSerializer
+{
+    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
 }
