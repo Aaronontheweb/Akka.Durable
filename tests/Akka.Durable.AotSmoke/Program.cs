@@ -273,7 +273,4 @@ public sealed record SmokeFail : ISmokeStepProtocol;
 public sealed record SmokeStepFailure([property: AkkaField(0)] string? Error) : ISmokeStepProtocol;
 
 [AkkaSerializer<ISmokeStepProtocol>("aot-step-smoke", 22742)]
-public sealed partial class SmokeStepSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class SmokeStepSerializer : AkkaSerializer;

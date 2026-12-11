@@ -66,7 +66,7 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     private async Task<CounterState> StateOf(IActorRef entity)
     {
         entity.Tell(GetEntityState.Instance, TestActor);
-        return (CounterState)(await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State;
+        return Assert.IsType<CounterState>((await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct)).State);
     }
 
     private async Task<PendingWorkGroup[]> PendingOf(IActorRef entity)

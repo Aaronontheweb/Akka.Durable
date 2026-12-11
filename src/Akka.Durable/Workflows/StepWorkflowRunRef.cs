@@ -97,7 +97,7 @@ public sealed class StepWorkflowRunRef<TStep, TSignal, TOutcome>
     internal static StateSnapshot<StepWorkflowStatus<TStep, TOutcome>> Read(
         EntityStateReply reply, Func<object, TStep> packStep, Func<object, TOutcome> packOutcome)
     {
-        var view = (StepRunView)reply.State;
+        var view = (StepRunView)reply.State!;
         var state = view.Finished is not null ? WorkflowRunState.Finished :
             view.Step is not null ? WorkflowRunState.Running : WorkflowRunState.NotStarted;
         return new(new(state, view.Step is { } step ? packStep(step) : default,

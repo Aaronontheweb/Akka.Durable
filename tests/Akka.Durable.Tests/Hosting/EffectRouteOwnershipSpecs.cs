@@ -82,10 +82,7 @@ public sealed record BuyerNotice([property: AkkaField(0)] string Order) : IOrder
 public sealed record PlainBuyerNotice(string Order);
 
 [AkkaSerializer<IOrderProtocol>("ownership-order-test", 22611)]
-public sealed partial class OrderSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class OrderSerializer : AkkaSerializer;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Shipments
@@ -162,10 +159,7 @@ public sealed record PlainCarrierBooking(string Shipment);
 public sealed record PlainDispatchNotice(string Shipment);
 
 [AkkaSerializer<IShipmentProtocol>("ownership-shipment-test", 22612)]
-public sealed partial class ShipmentSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class ShipmentSerializer : AkkaSerializer;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Handlers and definitions

@@ -129,5 +129,5 @@ internal sealed record WorkWake([property: AkkaField(0)] DateTimeOffset? At = nu
 
 [AkkaSerializable(Manifest = "durable-entity-work-snapshot-v3")]
 internal sealed record EntitySnapshot(
-    [property: AkkaField(0)] object State,
+    [property: AkkaField(0)] object? State,
     [property: AkkaField(1)] ImmutableArray<PendingWork> Pending) : IDurableEntityProtocol, IDurableJournalRecord;

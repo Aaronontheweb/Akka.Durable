@@ -1,4 +1,3 @@
-using Akka.Actor;
 using Akka.Event;
 using Akka.Serialization;
 using Akka.Serialization.V2;
@@ -43,7 +42,7 @@ internal sealed record SubscribeToState : IDurableEntityProtocol
 /// </remarks>
 [AkkaSerializable(Manifest = "durable-state-reply-v1")]
 internal sealed record EntityStateReply(
-    [property: AkkaField(0)] object State,
+    [property: AkkaField(0)] object? State,
     [property: AkkaField(1)] long SequenceNr) : IDurableEntityProtocol, IDeadLetterSuppression;
 
 /// <summary>
@@ -71,6 +70,4 @@ internal sealed record EntityStateReply(
 internal sealed partial class DurableEntitySerializer : AkkaSerializer
 {
     public const int SerializerId = 22560;
-
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
 }

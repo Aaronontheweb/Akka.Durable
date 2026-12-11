@@ -58,7 +58,7 @@ public abstract class BellActorSpec(ITestOutputHelper output) : PersistenceTestK
     {
         entity.Tell(GetEntityState.Instance, TestActor);
         var reply = await ExpectMsgAsync<EntityStateReply>(cancellationToken: Ct);
-        return new StateSnapshot<BellState>((BellState)reply.State, reply.SequenceNr);
+        return new StateSnapshot<BellState>(Assert.IsType<BellState>(reply.State), reply.SequenceNr);
     }
 
     protected async Task<string[]> LogOf(IActorRef entity) => [.. (await SnapshotOf(entity)).State.Log];

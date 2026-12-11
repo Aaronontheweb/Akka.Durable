@@ -59,10 +59,7 @@ public sealed record Calculate([property: AkkaField(0)] Adjust Request, [propert
     : IRailwayProtocol;
 
 [AkkaSerializer<IRailwayProtocol>("railway-test", 22600)]
-public sealed partial class RailwaySerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class RailwaySerializer : AkkaSerializer;
 
 public static class Railway
 {

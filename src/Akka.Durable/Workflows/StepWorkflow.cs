@@ -55,6 +55,14 @@ public sealed class StepWorkflow<
     public RegisteredEffect? FindRegisteredEffect<TEffect>() where TEffect : notnull =>
         Effects.GetValueOrDefault(typeof(TEffect))?.Inspect();
 
+    /// <summary>Finds the registration for the exact effect type, or returns null if it is absent.</summary>
+    /// <remarks>Use this overload when the type is known only at run time, such as the type of an issued effect.</remarks>
+    public RegisteredEffect? FindRegisteredEffect(Type effectType)
+    {
+        ArgumentNullException.ThrowIfNull(effectType);
+        return Effects.GetValueOrDefault(effectType)?.Inspect();
+    }
+
     public WorkflowTarget<TSignal> Of(WorkflowId id) =>
         new(new WorkflowTypeName(Name.Value), id, hasExplicitName: true, signal => _signals.Unpack(signal));
 

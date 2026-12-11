@@ -1,36 +1,19 @@
 module Akka.Durable.FSharp.Tests.TypedRequestSpecs
 
+open System
 open System.Threading
 open System.Threading.Tasks
+open Akka.Actor
 open Akka.Durable
+open Akka.Durable.FSharp.Tests.Protocol.CalculatorProtocol
+open Akka.Durable.FSharp.Tests.Serialization
 open Akka.Durable.TestKit
-open Akka.Serialization.V2
+open Akka.Hosting
+open Akka.Persistence.Hosting
+open Akka.Serialization
+open Microsoft.Extensions.DependencyInjection
+open Microsoft.Extensions.Hosting
 open Xunit
-
-type Reply =
-    | Accepted of int
-    | Rejected of WorkGiveUpReason
-
-type Command =
-    | Add of Request
-    | AddAfterFirst of DeferredRequest
-    | Clear
-    | Check
-and Request =
-    { Amount: int }
-    interface IReplies<Command, Reply>
-and DeferredRequest =
-    { DeferredAmount: int }
-
-type Event = Added of int | Cleared
-type State = Empty | Total of int
-type Outcome = Computed of Request * int | Failed of Request * WorkGiveUpReason
-
-[<AkkaSerializable(Manifest = "calculator-compute-v1")>]
-type Compute = { Request: Request }
-
-[<AkkaSerializable(Manifest = "calculator-notify-v1")>]
-type NotifyTotal = { Total: int }
 
 type Calculator =
     abstract Compute: int * CancellationToken -> Task<int>
@@ -78,6 +61,43 @@ let definition =
                     retry = Retry.Once)
                 .Effect(fun (service: Notifier) (effect: NotifyTotal) -> service.Send(effect.Total, Durable.Token))))
 
+
+[<Fact>]
+let ``the hosted FSharp entity serializes its requests, work, events and replies with V2`` () = task {
+    let ct = TestContext.Current.CancellationToken
+    let builder = Host.CreateApplicationBuilder()
+    builder.Services.AddDurableEntities() |> ignore
+    builder.Services.AddSingleton<Calculator>(
+        { new Calculator with member _.Compute(amount, _) = Task.FromResult(amount * 2) }) |> ignore
+    builder.Services.AddSingleton<Notifier>(
+        { new Notifier with member _.Send(_, _) = Task.CompletedTask }) |> ignore
+    builder.Services.AddAkka("fsharp-calculator", fun akka ->
+        akka.WithInMemoryJournal()
+            .WithDurableEntityReminders()
+            .AddHocon("akka.actor.serialize-messages = on", HoconAddMode.Prepend)
+            .WithCustomSerializer(Func<ExtendedActorSystem, SerializerDetails>(CalculatorSerializer.CreateSerializerDetails))
+            .WithDurableEntity(definition) |> ignore) |> ignore
+
+    use host = builder.Build()
+    do! host.StartAsync(ct)
+    let refs = host.Services.GetRequiredService<IDurableEntityRefs<Command, State, Event>>()
+    let calculator = refs.Get(EntityId "calculator")
+    let! initial = calculator.GetStateAsync(ct)
+    Assert.Equal(Empty, initial.State)
+    let! reply = calculator.Ask({ Amount = 3 }, ct)
+    Assert.Equal(Accepted 6, reply)
+    let! state = calculator.GetStateAsync(ct)
+    Assert.Equal(Total 6, state.State)
+
+    let codecs = host.Services.GetRequiredService<ActorSystem>().Serialization
+    for value in [Checked None; Checked (Some (Ok { Amount = 6 })); Checked (Some (Error "failed"))] do
+        let serializer = Assert.IsType<CalculatorSerializer>(codecs.FindSerializerFor(value))
+        let manifest = Serialization.ManifestFor(serializer, value)
+        let recovered = codecs.Deserialize(serializer.ToBinary(value), serializer.Identifier, manifest)
+        Assert.Equal(value, Assert.IsType<CheckResult>(recovered))
+
+    do! host.StopAsync(ct)
+}
 
 [<Theory>]
 [<InlineData("positive amount", 3)>]

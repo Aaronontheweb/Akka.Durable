@@ -1,5 +1,6 @@
 # Manifest | CLR type | numbered serializer fields
-durable-entity-work-snapshot-v3 | Akka.Durable.EntitySnapshot | 0 State: System.Object, 1 Pending: System.Collections.Immutable.ImmutableArray<Akka.Durable.PendingWork>
+# Akka.NET 1.6.0-beta9 (#9109) requires nullable fields for null state. Field numbers and the encoding of non-null state are unchanged by this annotation.
+durable-entity-work-snapshot-v3 | Akka.Durable.EntitySnapshot | 0 State: System.Object?, 1 Pending: System.Collections.Immutable.ImmutableArray<Akka.Durable.PendingWork>
 durable-pending-work-v3 | Akka.Durable.PendingWork | 0 Sequence: System.Int64, 1 Request: System.Object, 2 Attempt: System.Int32, 3 StartedAt: System.DateTimeOffset
 durable-run-attempt-failed-v1 | Akka.Durable.RunAttemptFailed | 0 Step: System.Int32, 1 Number: System.Int32, 2 At: System.DateTimeOffset, 3 Error: System.String
 durable-run-attempt-v1 | Akka.Durable.RunAttempt | 0 Step: System.Int32, 1 Key: Akka.Durable.WorkflowStepKey, 2 Number: System.Int32, 3 At: System.DateTimeOffset

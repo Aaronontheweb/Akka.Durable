@@ -69,6 +69,12 @@ public sealed class TypedWorkSpecs : IDisposable
         Assert.Equal(expected.Manifest, registration.Manifest);
         Assert.Equal(expected.Retry, registration.Retry);
         Assert.Null(Counter.Definition.FindRegisteredEffect<Noop>());
+
+        object issued = new Compute(new IncrementViaService(2, false));
+        var byRuntimeType = Assert.IsType<RegisteredEffect>(Counter.Definition.FindRegisteredEffect(issued.GetType()));
+        Assert.Equal(expected.Manifest, byRuntimeType.Manifest);
+        Assert.Null(Counter.Definition.FindRegisteredEffect(typeof(Noop)));
+        Assert.Throws<ArgumentNullException>(() => Counter.Definition.FindRegisteredEffect(null!));
     }
 
     [Fact]

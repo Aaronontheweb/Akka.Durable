@@ -67,6 +67,13 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
     }
 
     [Fact]
+    public void Entity_state_can_be_null_in_a_reply_and_in_a_snapshot()
+    {
+        Assert.Null(RoundTrip(new EntityStateReply(null, 0), "durable-state-reply-v1").State);
+        Assert.Null(RoundTrip(new EntitySnapshot(null, []), "durable-entity-work-snapshot-v3").State);
+    }
+
+    [Fact]
     public void Workflow_scalar_arguments_round_trip_with_their_exact_types()
     {
         object?[] values =
@@ -173,7 +180,4 @@ internal interface IWorkValueTestProtocol;
 
 [AkkaSerializer<IWorkValueTestProtocol>("work-value-test", 22561)]
 [AkkaSerializerIncludes<ReceiptId>]
-internal sealed partial class WorkValueSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+internal sealed partial class WorkValueSerializer : AkkaSerializer;

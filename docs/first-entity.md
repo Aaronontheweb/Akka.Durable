@@ -10,8 +10,8 @@ Use .NET 11. Create a console project and add the core package.
 dotnet new console -n FirstEntity -f net11.0
 cd FirstEntity
 dotnet add package Aaron.Akka.Durable --version 0.2.0-alpha.9
-dotnet add package Akka.Serialization.V2 --version 1.6.0-beta8
-dotnet add package Akka.Persistence.Hosting --version 1.6.0-beta8
+dotnet add package Akka.Serialization.V2 --version 1.6.0-beta9
+dotnet add package Akka.Persistence.Hosting --version 1.6.0-beta9
 dotnet add package Microsoft.Extensions.Hosting --version 10.0.14
 ```
 
@@ -22,9 +22,7 @@ Set `<LangVersion>preview</LangVersion>` in the project file to use C# unions.
 Put the protocol and the definition below in `Shipment.cs`. Give each stored type an explicit manifest. Keep the manifest and field numbers when you rename a type or field. The two `using` aliases are optional C# syntax for shorter decision signatures.
 
 ```csharp
-using Akka.Actor;
 using Akka.Durable;
-using Akka.Serialization;
 using Akka.Serialization.V2;
 using ShipmentContext = Akka.Durable.DecisionContext<FirstEntity.ShipmentState, FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
 using ShipmentDecision = Akka.Durable.Decision<FirstEntity.ShipmentCommand, FirstEntity.ShipmentEvent>;
@@ -34,10 +32,7 @@ namespace FirstEntity;
 public interface IShipmentPayload;
 
 [AkkaSerializer<IShipmentPayload>("shipment", 7301)]
-public sealed partial class ShipmentSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class ShipmentSerializer : AkkaSerializer;
 
 [AkkaSerializable(Manifest = "shipment-state-v1")]
 public sealed record ShipmentState(

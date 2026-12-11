@@ -30,10 +30,7 @@ public sealed record Whisper([property: AkkaField(0)] string Name) : IBellEffect
 public sealed record BellCompleted([property: AkkaField(0)] string Line) : IBellEffect;
 
 [AkkaSerializer<IBellEffect>("bell-effect-test", 22700)]
-public sealed partial class BellEffectsSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class BellEffectsSerializer : AkkaSerializer;
 
 public sealed record Sounded(string Name);
 public readonly union SoundAnswer(Sounded);

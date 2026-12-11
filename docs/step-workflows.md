@@ -12,16 +12,12 @@ Declare the initial step first. The host and `StepScenario.For` reject stored ty
 
 ```csharp
 using Akka.Durable;
-using Akka.Serialization;
 using Akka.Serialization.V2;
 
 public interface IPaymentPayload;
 
 [AkkaSerializer<IPaymentPayload>("card-payment", 23001)]
-public sealed partial class PaymentSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(Akka.Actor.ExtendedActorSystem system);
-}
+public sealed partial class PaymentSerializer : AkkaSerializer;
 
 public readonly union PaymentStep(Charging, WaitingToRetry);
 public readonly union PaymentSignal(ChargePaid, ChargeDeclined, CancelRequested);
@@ -109,7 +105,7 @@ Only recorded work can deliver an answer. The run ref accepts the signal union. 
 
 When a step issues a workflow signal on entry, use `delivered:` and `notDelivered:` to pass two cases of its answer type. Handle each with `Answer<T>` or `IgnoreAnswer<T>`. Use `WhenAnswer(work, status)` to test the acknowledgement.
 
-Use `definition.FindRegisteredEffect<StartCharge>()` to find the registration for an exact effect type. It returns null if the type has no registration. Use `RegisteredEffects` to inspect all effects.
+Use `definition.FindRegisteredEffect<StartCharge>()` to find the registration for an exact effect type. It returns null if the type has no registration. Pass a `Type` when the type is known only at run time. Use `RegisteredEffects` to inspect all effects.
 
 In a `gaveUp:` mapper, `failure.Error` holds the exception message when the last live attempt exhausts its retries. Pass it to the answer if a step needs it. Include it in the finished outcome if it needs to survive a restart. The engine keeps the message in memory until the decision commits. If the actor stops before that write and recovery finds the last allowed attempt still pending, the mapper gets `OutcomeUnknown` and a null error. The error is also null when an attempt times out, a guard rejects it or a deadline expires.
 

@@ -159,10 +159,7 @@ public sealed record Unregistered([property: AkkaField(0)] string Note) : ICount
 public sealed record Announcement([property: AkkaField(0)] string Text) : ICounterProtocol;
 
 [AkkaSerializer<ICounterProtocol>("counter-test", 22599)]
-public sealed partial class CounterSerializer : AkkaSerializer
-{
-    public static partial SerializerDetails CreateSerializerDetails(ExtendedActorSystem system);
-}
+public sealed partial class CounterSerializer : AkkaSerializer;
 
 public static class Counter
 {

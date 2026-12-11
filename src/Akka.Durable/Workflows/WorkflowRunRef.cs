@@ -89,7 +89,7 @@ public sealed class WorkflowRunRef<TInput, TSignal, TOutcome>
             status => status.State == WorkflowRunState.Finished, cancellationToken, observeSameSequence: true);
 
     private static StateSnapshot<WorkflowRunStatus<TOutcome>> ReadSnapshot(EntityStateReply snapshot) =>
-        new(Read((RunInspection)snapshot.State), snapshot.SequenceNr);
+        new(Read((RunInspection)snapshot.State!), snapshot.SequenceNr);
 
     private static WorkflowRunStatus<TOutcome> Read(RunInspection reply) =>
         new(reply.State, reply.Finished is { } finished ? ReadOutcome(finished) : default,

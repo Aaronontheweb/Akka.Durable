@@ -1,47 +1,21 @@
 module Akka.Durable.FSharp.Tests.StepWorkflowSpecs
 
 open System
-open System.Collections.Immutable
-open System.Reflection
-open System.Text.Json
 open System.Threading
 open System.Threading.Tasks
 open Akka.Actor
 open Akka.Durable
+open Akka.Durable.FSharp.Tests.Protocol.PaymentProtocol
+open Akka.Durable.FSharp.Tests.Serialization
 open Akka.Durable.TestKit
 open Akka.Hosting
 open Akka.Persistence.Hosting
 open Akka.Reminders
 open Akka.Reminders.Storage
 open Akka.Serialization
-open Akka.Serialization.V2
 open Microsoft.Extensions.Hosting
 open Microsoft.Extensions.DependencyInjection
 open Xunit
-
-[<AkkaSerializable(Manifest = "fsharp-waiting-step-v1")>]
-type Waiting = { Payment: string }
-
-[<AkkaSerializable(Manifest = "fsharp-paid-signal-v1")>]
-type Paid = { Receipt: string }
-
-[<AkkaSerializable(Manifest = "fsharp-confirming-step-v1")>]
-type Confirming = { Receipt: string }
-
-[<AkkaSerializable(Manifest = "fsharp-confirm-payment-v1")>]
-type ConfirmPayment = { Receipt: string }
-
-[<AkkaSerializable(Manifest = "fsharp-payment-confirmed-v1")>]
-type PaymentConfirmed = { Confirmation: string }
-
-[<AkkaSerializable(Manifest = "fsharp-payment-result-v1")>]
-type PaymentResult = { Confirmation: string }
-
-type Step = WaitingForPayment of Waiting | ConfirmingPayment of details: Confirming
-type Signal = PaymentReceived of receipt: Paid
-type Answer = ConfirmationReceived of PaymentConfirmed
-[<Struct>]
-type Outcome = PaymentFinished of PaymentResult
 
 type Receipts() =
     member _.Confirm(receipt: string) = Task.FromResult(receipt)
@@ -66,20 +40,6 @@ let definition =
                 (fun (receipts: Receipts) (effect: ConfirmPayment) -> receipts.Confirm(effect.Receipt)),
                 answer = (fun _ confirmation -> ConfirmationReceived { Confirmation = confirmation }))))
 
-type private PaymentSerializer(system: ExtendedActorSystem, types: Type array) =
-    inherit SerializerWithStringManifest(system)
-
-    let manifests =
-        types |> Seq.map (fun payload ->
-            let attribute = nonNull (payload.GetCustomAttribute<AkkaSerializableAttribute>())
-            payload, nonNull attribute.Manifest) |> dict
-    let payloads = manifests |> Seq.map (fun entry -> entry.Value, entry.Key) |> dict
-
-    override _.Identifier = 22564
-    override _.Manifest(value) = manifests[value.GetType()]
-    override _.ToBinary(value) = JsonSerializer.SerializeToUtf8Bytes(value, value.GetType())
-    override _.FromBinary(bytes: byte array, manifest: string) = JsonSerializer.Deserialize(bytes, payloads[manifest])
-
 [<Fact>]
 let ``a hosted FSharp constructor workflow stores a wait and finishes after a signal and work answer`` () = task {
     use bound = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken)
@@ -87,16 +47,12 @@ let ``a hosted FSharp constructor workflow stores a wait and finishes after a si
     let ct = bound.Token
     let builder = Host.CreateApplicationBuilder()
     let store = InMemoryReminderStorage()
-    let payloads =
-        [| typeof<Waiting>; typeof<Paid>; typeof<Confirming>; typeof<ConfirmPayment>
-           typeof<PaymentConfirmed>; typeof<PaymentResult> |]
     builder.Services.AddSingleton<Receipts>() |> ignore
     builder.Services.AddAkka("fsharp-steps", fun akka ->
         akka.WithInMemoryJournal()
             .WithDurableEntityReminders(fun reminders -> reminders.WithStorage(store) |> ignore)
             .AddHocon("akka.actor.serialize-messages = on", HoconAddMode.Prepend)
-            .WithCustomSerializer(Func<ExtendedActorSystem, SerializerDetails>(fun system ->
-                SerializerDetails.Create("fsharp-payment", PaymentSerializer(system, payloads), ImmutableHashSet.CreateRange(payloads))))
+            .WithCustomSerializer(Func<ExtendedActorSystem, SerializerDetails>(PaymentSerializer.CreateSerializerDetails))
             .WithStepWorkflow(definition) |> ignore) |> ignore
     use host = builder.Build()
     do! host.StartAsync(ct)
