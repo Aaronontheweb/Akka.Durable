@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Akka.Actor;
 using Akka.Cluster.Sharding;
 using Akka.Durable.TestKit;
+using Akka.Durable.Tests.Fixtures;
 using Akka.Hosting;
 using Akka.Persistence.Sql.Hosting;
 using LinqToDB;
@@ -89,6 +90,8 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     {
         base.ConfigureTestServices(context, services);
         services.AddSingleton(_service);
+        // Adds a header only while RequestIdPropagator.Current is set, so other tests send plain messages.
+        services.AddDurableHeaderPropagator<RequestIdPropagator>();
     }
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
@@ -98,6 +101,29 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
             .WithStepWorkflow(FailureWorkflow)
             .WithDurableWorkflow(LegacySignalWorkflow.Definition)
             .WithDurableEntity(SignalSender());
+
+    [Fact]
+    public async Task A_run_ref_reads_the_status_when_the_caller_has_headers()
+    {
+        var run = Run("status-with-headers");
+        var ct = AskCancellation();
+        var before = RequestIdPropagator.Current;
+        RequestIdPropagator.Current = "request-7";
+        try
+        {
+            Assert.Equal(WorkflowRunState.NotStarted, (await run.GetStatusAsync(ct)).State);
+            Assert.IsType<Started>((await run.Start(new Checking(2), ct)).Value);
+            var status = await run.GetStatusAsync(ct);
+            Assert.Equal(WorkflowRunState.Running, status.State);
+            Assert.Equal(new Checking(2), status.Step!.Value);
+            Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(3), cancellationToken: ct));
+            Assert.Equal(new Checking(5), (await run.GetStatusAsync(ct)).Step!.Value);
+        }
+        finally
+        {
+            RequestIdPropagator.Current = before;
+        }
+    }
 
     [Fact]
     public async Task Watch_started_before_the_run_yields_start_each_move_and_finish()
