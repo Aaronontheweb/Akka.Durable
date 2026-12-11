@@ -1,3 +1,9 @@
+#### 0.2.0-alpha.12 December 11th 2026 ####
+
+**Fixes**
+
+* `StepWorkflowRunRef.GetStatusAsync` works when a header propagator adds headers. The read was sent with the caller's headers, and the run refused it as a message that is not a start or a signal. A read now carries no headers, as on an entity ref.
+
 #### 0.2.0-alpha.11 December 11th 2026 ####
 
 **Breaking changes from 0.2.0-alpha.10**

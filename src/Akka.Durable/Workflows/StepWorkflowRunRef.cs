@@ -56,7 +56,9 @@ public sealed class StepWorkflowRunRef<TStep, TSignal, TOutcome>
     /// <summary>Reads the current status, including before the run starts.</summary>
     public async Task<StepWorkflowStatus<TStep, TOutcome>> GetStatusAsync(CancellationToken cancellationToken = default)
     {
-        var reply = (EntityStateReply)await Ask(GetEntityState.Instance, cancellationToken).ConfigureAwait(false);
+        // A read carries no headers, as on an entity ref: the run accepts only starts and signals with headers.
+        var reply = (EntityStateReply)await _route.Actor.Ask<object>(
+            new ShardingEnvelope(Id.Value, GetEntityState.Instance), cancellationToken).ConfigureAwait(false);
         return Read(reply).State;
     }
 
