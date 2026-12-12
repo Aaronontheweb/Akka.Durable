@@ -15,5 +15,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Akka.Durable/Akka.Durable.csproj" />
+    <ProjectReference Include="../../src/Akka.Durable.TestKit/Akka.Durable.TestKit.csproj" />
+    <ProjectReference Include="../../src/Akka.Durable.TestKit.Xunit/Akka.Durable.TestKit.Xunit.csproj" />
+    <PackageReference Include="Akka.Serialization.V2" />
   </ItemGroup>
 </Project>

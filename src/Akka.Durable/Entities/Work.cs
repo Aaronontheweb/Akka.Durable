@@ -50,15 +50,13 @@ public sealed class EntityTarget<[DynamicallyAccessedMembers(ReplyCommand.Conver
 /// <summary>A typed address for building a signal from a decision.</summary>
 public sealed class WorkflowTarget<TSignal>
 {
-    private readonly WorkflowTypeName _type;
+    private readonly WorkflowName _type;
     private readonly WorkflowId _id;
 
-    private readonly bool _hasExplicitName;
+    private readonly Func<TSignal, object> _pack;
 
-    private readonly Func<TSignal, object>? _pack;
-
-    internal WorkflowTarget(WorkflowTypeName type, WorkflowId id, bool hasExplicitName, Func<TSignal, object>? pack = null) =>
-        (_type, _id, _hasExplicitName, _pack) = (type, id, hasExplicitName, pack);
+    internal WorkflowTarget(WorkflowName type, WorkflowId id, Func<TSignal, object> pack) =>
+        (_type, _id, _pack) = (type, id, pack);
 
     public WorkItem Signal(TSignal signal, SignalWhenNotStarted whenNotStarted = SignalWhenNotStarted.Retry) =>
         new TargetWork(Request(signal, whenNotStarted), Retry.Default);
@@ -78,20 +76,20 @@ public sealed class WorkflowTarget<TSignal>
         ArgumentNullException.ThrowIfNull(signal);
         if (whenNotStarted is not (SignalWhenNotStarted.Retry or SignalWhenNotStarted.Acknowledge))
             throw new ArgumentOutOfRangeException(nameof(whenNotStarted));
-        return new SignalRequest(_type, _id, _pack is null ? signal : _pack(signal), typeof(TSignal), whenNotStarted, _hasExplicitName);
+        return new SignalRequest(_type, _id, _pack(signal), whenNotStarted);
     }
 }
 
 internal abstract record WorkRequest;
 internal sealed record EffectRequest(object Effect) : WorkRequest;
 internal sealed record AskRequest(EntityTypeName Type, EntityId Id, object Command, Type CommandType, Type ReplyType) : WorkRequest;
-internal sealed record SignalRequest(WorkflowTypeName Type, WorkflowId Id, object Signal, Type SignalType,
-    SignalWhenNotStarted WhenNotStarted, bool HasExplicitName) : WorkRequest
+internal sealed record SignalRequest(WorkflowName Type, WorkflowId Id, object Signal,
+    SignalWhenNotStarted WhenNotStarted) : WorkRequest
 {
     internal object? Delivered { get; init; }
     internal object? NotDelivered { get; init; }
 }
-internal sealed record StartRequest(WorkflowTypeName Type, WorkflowId Id, object Input, Type InputType, bool HasExplicitName) : WorkRequest;
+internal sealed record StartRequest(WorkflowName Type, WorkflowId Id, object Input) : WorkRequest;
 
 internal sealed record TargetWork(WorkRequest Target, RetryPolicy RetryPolicy) : WorkItem
 {

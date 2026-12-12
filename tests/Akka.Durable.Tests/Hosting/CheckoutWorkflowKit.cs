@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Durable.TestKit;
@@ -32,11 +30,11 @@ public abstract class CheckoutWorkflowKit(ITestOutputHelper output) : DurableEnt
                 cluster.Join(cluster.SelfAddress);
             });
         builder.WithCustomSerializer(CheckoutSerializer.CreateSerializerDetails)
-            .WithDurableWorkflow(Checkout.Definition, Sharded ? new ShardedHosting() : null);
+            .WithStepWorkflow(Checkout.Definition, Sharded ? new ShardedHosting() : null);
         ConfigureMore(builder);
     }
 
-    protected WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome> CheckoutRef(string id) =>
+    protected StepWorkflowRunRef<CheckoutStep, CheckoutSignal, CheckoutOutcome> CheckoutRef(string id) =>
         Checkout.Definition.Ref(Sys, new WorkflowId(id));
 
     protected async Task StopWorkflow(string id)

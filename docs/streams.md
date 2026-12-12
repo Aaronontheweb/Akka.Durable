@@ -44,16 +44,18 @@ orders --> Start --> (order, answer) --+-- TimedOut or Failed --> park
                                        '-- a stored start ------> commit
 ```
 
-The example starts one checkout per order message. `checkouts` resolves each ID with `id => Checkout.Definition.Ref(system, id)`. The queue is a plain source here, and its offset is yours to commit. The workflow id comes from the element, and the workflow's input comes from the element too. The element is passed on to `commit` only when the start is stored. The rest is parked.
+The example starts one checkout per order message. `Checkout.Definition` is the application's `StepWorkflow<CheckoutStep, CheckoutSignal, CheckoutAnswer, CheckoutOutcome>`. Use `id => Checkout.Definition.Ref(system, id)` as the `checkouts` resolver. The order message supplies the workflow ID and the initial step. The `PlaceOrder` record is the first case of `CheckoutStep`.
+
+The queue is a plain source. Commit its offset only after the start is stored. Send any other result to `park`.
 
 ```csharp
 return orders
     .Via(DurableFlow.Start(
         checkouts,
-        (OrderMessage m) => (new WorkflowId(m.Order), new PlaceOrder(m.Order, m.Total)),
+        (OrderMessage m) => (new WorkflowId(m.Order), (CheckoutStep)new PlaceOrder(m.Order, m.Total)),
         parallelism: 8,
         timeout: TimeSpan.FromSeconds(5)))
-    // A stored start returns Started, AlreadyRunning, AlreadyParked or AlreadyFinished.
+    // A stored start is a value: Started, AlreadyRunning or AlreadyFinished.
     // Only a timeout or an exception means we do not know.
     .DivertTo(park, r => r.Answer is TimedOut or Failed)
     .Select(r => r.Input)
@@ -90,7 +92,7 @@ The command's type gives the reply type, so no type arguments are needed. Akka's
 
 ## Notify
 
-`Notify` sends one signal per element. It emits the workflow’s `WorkflowSignalStatus`. `Accepted` means the signal is in the durable inbox. The workflow consumes it at a wait. `Duplicate` means the inbox already accepted that ID. An absent run reports `NotStarted` and a finished run reports `Closed`.
+`Notify` sends one signal per element. It emits the workflow’s `WorkflowSignalStatus`. `Accepted` means the current step decided the signal. `Duplicate` means the run already stored that ID. An absent run reports `NotStarted` and a finished run reports `Closed`.
 
 ```
 requests --> Notify --> (request, delivery) --> report lines
@@ -146,13 +148,13 @@ return shipments
     .RunWith(attachToParcel, materializer);
 ```
 
-The condition gets the element and each state that reaches the wait. For an entity it is `Func<TIn, TState, bool>`. For a workflow it is `Func<TIn, WorkflowRunStatus<TOutcome>, bool>`. Keep it short and do not block in it.
+The condition gets the element and each state that reaches the wait. For an entity it is `Func<TIn, TState, bool>`. For a workflow it is `Func<TIn, StepWorkflowStatus<TStep, TOutcome>, bool>`. Keep it short and do not block in it.
 
 A workflow that was never started has the status `WorkflowRunState.NotStarted`. A wait for any other condition then runs to its deadline and answers `TimedOut`. Say in the condition that you accept `WorkflowRunState.NotStarted` if you want to see it at once.
 
 ## Watch
 
-`DurableSource.Watch` is the state of one entity, or one workflow, as a source. It emits the current snapshot first and then live changes. A run snapshot has a journal sequence number. It can also change at the same sequence number, for example when the run parks or its reminder is confirmed.
+`DurableSource.Watch` emits the current snapshot first and then live changes. A workflow snapshot holds `StepWorkflowStatus<TStep, TOutcome>` and the journal sequence number. The sequence number can stay the same when a wake ends or a retry is scheduled without a journal write.
 
 ```
 order --> Watch --> view model --> until delivered
@@ -177,15 +179,15 @@ The watch of an entity never completes by itself, because an entity has no last 
 
 When the stream stops, for any reason, the subscription ends. Watching an entity starts it if it is passivated, so a source that stays open keeps the entity alive.
 
-A slow reader gets the newest state it has not read. It can skip states, but it never reads an older state after a newer one. That is right for "what is it now". It is wrong for "everything it did". For every change, use an effect. See [Reading state](reading-state.md#waiting-for-a-state-and-watching-it).
+An entity watch can skip states for a slow reader. A step workflow watch queues status changes while it is live. Both kinds of watch read the current state again after a restart. For durable delivery of every change, use an effect. See [Reading state](reading-state.md#waiting-for-a-state-and-watching-it).
 
 ## What a timed-out answer means
 
 `TimedOut` means unknown. It does not mean failed. The entity or the workflow may still have handled the element. The stage stopped waiting for the answer, and nothing more.
 
-- **`Start` is safe to repeat** when the id is computed from the element. Send the element through again. If the first start was stored, the answer is `AlreadyRunning`, `AlreadyParked` or `AlreadyFinished`. If it was not, the workflow starts now.
+- **`Start` is safe to repeat** when the id is computed from the element. Send the element through again. If the first start was stored, the answer is `AlreadyRunning` or `AlreadyFinished`. If it was not, the workflow starts now.
 - **A command sent with `Ask` must be safe to repeat** if you send it again. Look at the entity's state first if it is not.
-- **`Notify` is safe to repeat with the same signal ID.** The run can recognize a repeat while retaining the original signal in its history.
+- **`Notify` is safe to repeat with the same signal ID.** A run returns `Duplicate` for an ID it already stored.
 - **`Until` can be repeated.** It only reads.
 
 ## The stream is not durable

@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Fixtures.Campaigns;
 using Akka.Hosting;
@@ -14,7 +12,7 @@ namespace Akka.Durable.Tests.Hosting;
 public class EntityUsesWorkflowStartupSpecs
 {
     private static IHost Build(
-        bool workflowFirst, WorkflowType<Invoice, CampaignFact, CampaignOutcome> hosted, bool reminders = true) =>
+        bool workflowFirst, StepWorkflow<Invoice, CampaignFact, NoMessage, CampaignOutcome> hosted, bool reminders = true) =>
         new HostBuilder()
             .ConfigureServices(services =>
             {
@@ -24,8 +22,8 @@ public class EntityUsesWorkflowStartupSpecs
                     builder.WithCustomSerializer(CampaignSerializer.CreateSerializerDetails)
                         .WithCustomSerializer(BillingSerializer.CreateSerializerDetails);
                     if (reminders) builder.WithLocalReminders(r => r.WithResolver(system => new DurableEntityReminderResolver(system)));
-                    if (workflowFirst) builder.WithDurableWorkflow(hosted).WithDurableEntity(Billing.Definition);
-                    else builder.WithDurableEntity(Billing.Definition).WithDurableWorkflow(hosted);
+                    if (workflowFirst) builder.WithStepWorkflow(hosted).WithDurableEntity(Billing.Definition);
+                    else builder.WithDurableEntity(Billing.Definition).WithStepWorkflow(hosted);
                 });
             })
             .Build();
@@ -65,7 +63,7 @@ public class EntityUsesWorkflowStartupSpecs
         var bill = host.Services.GetRequiredService<IDurableEntityRefs<BillingCommand, BillingState, BillingEvent>>().Get(new EntityId("a"));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => bill.Ask(new IssueBill(DateTimeOffset.UnixEpoch), ct));
         Assert.Contains("campaigns", error.Message);
-        Assert.Contains("WithDurableWorkflow", error.Message);
+        Assert.Contains("WithStepWorkflow", error.Message);
         Assert.False((await bill.GetStateAsync(ct)).State.Issued);
         await host.StopAsync(ct);
     }

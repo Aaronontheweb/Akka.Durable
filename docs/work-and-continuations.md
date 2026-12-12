@@ -33,7 +33,7 @@ If an outcome mapper or `OnOutcome` throws, the actor holds the result in memory
 
 - `TargetEntity.At(id).Ask(command)` settles on a reply. Use an effect handler with `EffectContext.Ask` to map the typed reply to an outcome.
 - `SomeWorkflow.Of(id).Signal(signal)` settles on acknowledgement. Use `EffectContext.Signal` to map the delivery status.
-- `SomeWorkflow.Start(id, input)` settles on the start acknowledgement. Use `WorkflowEffect` in the constructor’s `effects:` argument with `StartWithOutcome(id, input)` to wait for the workflow and map its result. Give workflow destinations recorded by the entity an explicit name in `Define`.
+- `SomeWorkflow.Start(id, input)` settles on the start acknowledgement. Use `WorkflowEffect` in the constructor’s `effects:` argument with `StartWithOutcome(id, input)` to wait for the workflow and map its result. Give the step workflow a stable `WorkflowName`.
 
 ## Inspect pending work
 

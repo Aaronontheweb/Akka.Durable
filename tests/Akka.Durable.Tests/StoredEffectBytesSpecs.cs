@@ -74,7 +74,7 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
     }
 
     [Fact]
-    public void Workflow_scalar_arguments_round_trip_with_their_exact_types()
+    public void Work_scalar_values_round_trip_with_their_exact_types()
     {
         object?[] values =
         [
@@ -87,24 +87,23 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
 
         foreach (var value in values)
         {
-            var arg = new StoredArgument((int)StoredArgumentKind.Value, value);
-            var readArg = RoundTrip(arg, "durable-work-argument-v2");
-            Assert.Equal(value?.GetType(), readArg.Value?.GetType());
-            Assert.Equal(value, readArg.Value);
+            var signal = new StoredSignal("workflow", "run", new Paid(), new StoredWorkOptions(DateTimeOffset.UnixEpoch),
+                SignalWhenNotStarted.Retry) { Delivered = WorkValues.Encode(value) };
+            var result = WorkValues.Decode(RoundTrip(signal, "durable-stored-signal-v4").Delivered);
+            Assert.Equal(value?.GetType(), result?.GetType());
+            Assert.Equal(value, result);
         }
     }
 
     [Fact]
-    public void A_removed_enum_value_fails_while_reading_the_stored_argument()
+    public void A_removed_enum_value_fails_while_decoding_stored_work()
     {
         var type = typeof(SignedMode);
         var removed = new WorkEnum(type.FullName!, type.Assembly.GetName().Name!, 7);
-        var argument = new StoredArgument((int)StoredArgumentKind.Value, removed);
-        var serializer = _system.Serialization.FindSerializerFor(argument);
-        var bytes = serializer.ToBinary(argument);
+        var encoded = RoundTrip(removed, "durable-work-scalar-enum-v1");
 
         var failure = Assert.ThrowsAny<Exception>(() =>
-            _system.Serialization.Deserialize(bytes, serializer.Identifier, "durable-work-argument-v2"));
+            WorkValues.Decode(encoded));
         Assert.Contains(type.FullName!, failure.ToString());
         Assert.Contains("0x7", failure.ToString());
     }
@@ -118,10 +117,8 @@ public sealed class StoredWorkBytesSpecs : IAsyncLifetime
     public void A_plain_application_value_can_use_an_existing_serializer_binding()
     {
         var value = new ReceiptId("r-42");
-        var arg = new StoredArgument((int)StoredArgumentKind.Value, value);
         var effect = new StoredEffect(value, new StoredWorkOptions(DateTimeOffset.UnixEpoch));
 
-        Assert.Equal(value, RoundTrip(arg, "durable-work-argument-v2").Value);
         Assert.Equal(value, RoundTrip(effect, "durable-stored-effect-v3").Effect);
     }
 

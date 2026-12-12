@@ -18,7 +18,7 @@ public sealed record StoredAck(string EntityId, ReminderKey Key, DateTimeOffset 
 /// Reminder storage in memory that records every acknowledgement it has processed, so a spec can wait for the
 /// acknowledgement of a delivery before it reads the store.
 /// </summary>
-public sealed class RecordingReminderStorage : IConditionalReminderMutationStorage
+public sealed class RecordingReminderStorage : IConditionalReminderMutationStorage, IReminderRetryPolicyStorage
 {
     private readonly InMemoryReminderStorage _inner = new();
 

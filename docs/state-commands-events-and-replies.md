@@ -52,7 +52,13 @@ Keep small decision tables in a switch on `(state, command)`. For a larger table
 
 ## Attach work
 
-Use `Then` to attach recorded work. Its outcome can return to `Decide` as a command. Use `Schedule` to store a timer in Akka.Reminders. Its command returns to `Decide` and can arrive more than once. See [Work and outcomes](work-and-continuations.md) and the [invoice tutorial](invoice-tutorial.md).
+Use `Then` to attach recorded work. Handle its outcome in `OnOutcome`. See [Work and outcomes](work-and-continuations.md).
+
+## Timers
+
+Use `Schedule` to store a one-off timer in Akka.Reminders. Its command returns to `Decide`. The scheduler retries the timer until the entity handles it or cancels it. `ctx.Ignore()` also acknowledges the timer. A handler that always refuses the timer keeps it pending. The entity logs an error on every tenth refusal.
+
+Pass an interval to `Schedule` for a recurring timer. Each occurrence keeps the scheduler's configured attempt limit. If you set `DefaultMaxDeliveryWindow` on the reminder scheduler, the window still expires a timer.
 
 ---
 

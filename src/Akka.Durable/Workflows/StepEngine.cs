@@ -19,7 +19,21 @@ internal sealed class StepEngine(
 
     internal bool AcceptsSignal(object signal) => signalTypes.Contains(signal.GetType());
     internal bool AcceptsStart(object step) => stepTypes.Contains(step.GetType());
-    internal bool HasWait(object step) => Rules(step).Wait is not null;
+    internal bool HasWake(object step) => Rules(step) is { Wait: not null } or { WakeAt: not null };
+
+    internal static bool HasVersionedManifest(string? manifest)
+    {
+        if (manifest is null) return false;
+        var version = manifest.LastIndexOf("-v", StringComparison.Ordinal);
+        if (version < 0) return false;
+        var positive = false;
+        foreach (var digit in manifest.AsSpan(version + 2))
+        {
+            if (digit is < '0' or > '9') return false;
+            positive |= digit != '0';
+        }
+        return positive;
+    }
 
     internal StepEntry Enter(object step)
     {
@@ -41,7 +55,7 @@ internal sealed class StepEngine(
                     throw new InvalidOperationException($"Step {rules.Type.Name} must issue registered effects or workflow signals.");
             }
         }
-        return new(work, rules.Wait?.Invoke(step));
+        return new(work, rules.Wait?.Invoke(step), rules.WakeAt?.Invoke(step));
     }
 
     internal object SignalOutcome(object outcome, string argument) => answerTypes.Contains(outcome.GetType())
@@ -118,8 +132,8 @@ internal sealed class StepEngine(
     {
         if (steps.Count == 0) yield return "Declare an initial step with Step<T>.";
         foreach (var (kind, type) in Surface)
-            if (manifest(type) is not { } storedName || !storedName.EndsWith("-v1", StringComparison.Ordinal))
-                yield return $"{kind} {type.Name} needs an explicit manifest ending in -v1.";
+            if (!HasVersionedManifest(manifest(type)))
+                yield return $"{kind} {type.Name} needs an explicit manifest ending in -v followed by a positive integer.";
 
         foreach (var type in stepTypes.Where(type => !_steps.ContainsKey(type)))
             yield return $"Add Step<{type.Name}> for the step case.";
@@ -147,8 +161,8 @@ internal sealed class StepEngine(
             foreach (var signal in signalTypes)
                 if (!step.Signals.ContainsKey(signal) && !common.Signals.ContainsKey(signal))
                     yield return $"Step<{step.Type.Name}> needs Signal<{signal.Name}> or Ignore<{signal.Name}>.";
-            if ((step.Wait is null) != (step.Wakes.Count == 0))
-                yield return $"Step<{step.Type.Name}> must declare wait: and Wake together.";
+            if ((step.Wait is null && step.WakeAt is null) != (step.Wakes.Count == 0))
+                yield return $"Step<{step.Type.Name}> must declare Wake with either wait: or wakeAt:.";
             if (Masked(step.Wakes))
                 yield return $"Step<{step.Type.Name}> has a Wake after an unconditional Wake.";
 
@@ -220,7 +234,7 @@ internal sealed class StepEngine(
         $"Step<{step.Name}> issues {effect.Name}. Add Effect for {effect.Name} to effects:.";
 }
 
-internal sealed record StepEntry(IReadOnlyList<WorkItem> Work, TimeSpan? Wait);
+internal sealed record StepEntry(IReadOnlyList<WorkItem> Work, TimeSpan? Wait, DateTimeOffset? WakeAt);
 internal sealed record StepRunState(object? Step, Guid Entry, RunFinished? Finished, ImmutableHashSet<string> Seen)
 {
     internal static readonly StepRunState Empty = new(null, Guid.Empty, null, ImmutableHashSet<string>.Empty);
@@ -229,6 +243,7 @@ internal sealed record StepRunState(object? Step, Guid Entry, RunFinished? Finis
     {
         StepMoved move => this with { Step = move.Step, Entry = move.Entry, Seen = Add(move.SignalId) },
         StepFinished finish => this with { Finished = new RunFinished(finish.Outcome, finish.At), Seen = Add(finish.SignalId) },
+        StepSignalIgnored ignored => this with { Seen = Seen.Add(ignored.SignalId) },
         _ => throw new InvalidOperationException($"Unknown step workflow event {entry.GetType()}."),
     };
 
@@ -249,6 +264,9 @@ public sealed record StepFinished(
     [property: AkkaField(1)] DateTimeOffset At,
     [property: AkkaField(2)] string? SignalId) : IStepEvent;
 
+[AkkaSerializable(Manifest = "durable-step-signal-ignored-v1")]
+internal sealed record StepSignalIgnored([property: AkkaField(0)] string SignalId) : IStepEvent;
+
 [AkkaSerializable(Manifest = "durable-step-wake-v1")]
 internal sealed record StepWake([property: AkkaField(0)] Guid Entry) : IDurableReminderPayload
 {
@@ -259,7 +277,8 @@ internal sealed record StepWake([property: AkkaField(0)] Guid Entry) : IDurableR
 internal sealed record StepRunView(
     [property: AkkaField(0)] object? Step,
     [property: AkkaField(1)] RunFinished? Finished,
-    [property: AkkaField(2)] DateTimeOffset? NextWake) : IDurableEntityProtocol;
+    [property: AkkaField(2)] DateTimeOffset? NextWake,
+    [property: AkkaField(3)] ImmutableArray<StepPendingWork> PendingWork = default) : IDurableEntityProtocol;
 
 [AkkaSerializable(Manifest = "durable-step-command-v1", AllowEmpty = true)]
 internal sealed record StepCommand : IDurableEntityProtocol;

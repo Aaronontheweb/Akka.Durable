@@ -23,7 +23,7 @@ This example creates an xUnit v3 project with the .NET 11 SDK.
 dotnet new xunit --xunit-version v3 -n FirstEntity.Tests -f net11.0
 cd FirstEntity.Tests
 dotnet add reference ../FirstEntity/FirstEntity.csproj
-dotnet add package Aaron.Akka.Durable.TestKit --version 0.2.0-alpha.9
+dotnet add package Aaron.Akka.Durable.TestKit --prerelease
 ```
 
 The examples below use the shipment entity from [Build your first C# entity](first-entity.md).
@@ -57,6 +57,19 @@ For a step workflow, pass its definition, run ID and initial step record to `.St
 `Given` creates a new scenario with the supplied events. You can use the original scenario for another test branch.
 
 Use `ThenIgnored`, `ThenUnhandled` or `ThenStashed` to check how the decider handles a message. Use `ThenPersisted` or `ThenNothingPersisted` to check events. Use `ThenNoWork` to check that it issues no durable work. `ThenEffects` checks the types of the remaining effects in order and excludes replies and failures sent to the asker. Use `ThenReplied` to check a reply value. Use `ThenFailed(reason)` or `ThenFailed(predicate)` to check an ask failure.
+
+## Test a step workflow
+
+Use `StepScenario.For` to test rules without a host. After a move or start, inspect `Wait` for a relative wait or `WakeAt` for an absolute date.
+
+```csharp
+StepScenario.For(CardPaymentWorkflow.Definition)
+    .Given(new Charging("payment-42", 1))
+    .WhenGaveUp(new StartCharge("payment-42"), WorkGiveUpReason.RetriesExhausted, "service unavailable")
+    .ThenMovedTo(new WaitingToRetry("payment-42", 1));
+```
+
+`WhenGaveUp(effect, reason, error)` runs the effect's `gaveUp:` mapper. It sends the mapped answer to the current step. Use `WhenAnswer` when you already have an answer.
 
 ## Test a hosted entity
 

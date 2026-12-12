@@ -33,17 +33,17 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
     }
 
     [Theory]
-    [InlineData(-1, true, WorkGiveUpReason.DeadlineExpired, 0)]
-    [InlineData(0, false, WorkGiveUpReason.GuardRejected, 0)]
-    [InlineData(0, true, WorkGiveUpReason.RetriesExhausted, 1)]
-    [InlineData(1, true, WorkGiveUpReason.RetriesExhausted, 1)]
+    [InlineData(-1, true, WorkGiveUpReason.DeadlineExpired, 0, "The work deadline expired.")]
+    [InlineData(0, false, WorkGiveUpReason.GuardRejected, 0, "The work guard rejected the attempt.")]
+    [InlineData(0, true, WorkGiveUpReason.RetriesExhausted, 1, "Delivery failed.")]
+    [InlineData(1, true, WorkGiveUpReason.RetriesExhausted, 1, "Delivery failed.")]
     public async Task The_deadline_includes_the_last_tick_and_give_up_reports_why(
-        int deadlineTicks, bool guard, WorkGiveUpReason reason, int deliveries)
+        int deadlineTicks, bool guard, WorkGiveUpReason reason, int deliveries, string error)
     {
         var clock = new FrozenClock(Sys.Scheduler);
         var definition = Counter.CreateDefinition(effects: effects => effects
             .Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
-                gaveUp: (_, failure) => new EffectGaveUpNoted($"{failure.Reason}:{failure.Error ?? "(null)"}"), retry: Retry.Once,
+                gaveUp: (_, failure) => new EffectGaveUpNoted($"{failure.Reason}:{failure.Error}"), retry: Retry.Once,
                 guard: (_, e) => e.Guard, notAfter: e => e.Deadline)) with
         {
             Decide = (state, command, ctx) => command.Value is IncrementViaService request
@@ -60,7 +60,6 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
         await AwaitAssertAsync(async () =>
         {
             var state = Assert.IsType<CounterState>((await actor.Ask<EntityStateReply>(GetEntityState.Instance, ct)).State);
-            var error = deliveries == 0 ? "(null)" : "Delivery failed.";
             Assert.Equal($"{reason}:{error}", state.LastGaveUp);
         }, cancellationToken: ct);
         Assert.Equal(deliveries, services.GetRequiredService<Calculator>().Deliveries);

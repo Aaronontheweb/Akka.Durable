@@ -8,7 +8,9 @@ The journal stores the step record when the run moves, the work it issues on ent
 
 ## Define a workflow
 
-Declare the initial step first. The host and `StepScenario.For` reject stored types without an explicit manifest ending in `-v1`. The host also checks that Akka can serialize them.
+Declare the initial step first. The host and `StepScenario.For` reject stored types without an explicit manifest ending in `-v` followed by a positive integer, such as `-v1` or `-v2`. The host also checks that Akka can serialize them.
+
+Start with the records. `Charging` and `WaitingToRetry` each store the payment ID and attempt number. The signal records carry results and cancellation from outside the run. The answer records carry the result of starting a charge.
 
 ```csharp
 using Akka.Durable;
@@ -63,7 +65,11 @@ public interface ICardCharges
 {
     Task<string> Start(string payment, string deliveryId, CancellationToken ct);
 }
+```
 
+Declare `Charging` first. On entry it issues `StartCharge`. The service uses `Durable.Delivery.Id` to recognize repeats. When it accepts the request, the run stays in `Charging` until a signal arrives. A declined charge can send the run to `WaitingToRetry`. Its wake enters `Charging` with the next attempt number. The cancellation rule goes in `InEveryStep` so it works in both steps.
+
+```csharp
 public static class CardPaymentWorkflow
 {
     public static readonly StepWorkflow<PaymentStep, PaymentSignal, PaymentAnswer, PaymentOutcome> Definition =
@@ -97,17 +103,19 @@ Use `enter:` to issue one work item or `enterAll:` to issue a list. Omit both wh
 
 Use `when:` to guard a rule. The first matching rule wins. If no rule in the current step matches a signal, the engine tries the rules in `InEveryStep`.
 
-`Ignore<T>` accepts a signal without a journal write. `IgnoreAnswer<T>` keeps the run in the same step and records that the work finished. The run does not retry that work after a restart. Use `final: true` for a step that has no move or finish rule.
+`Ignore<T>` accepts a signal and stores its ID if it has one. The run also stores the ID when a handler returns `ctx.Ignore()` or when no rule matches its `when:` conditions. Send a new ID if you want the run to decide the signal again.
+
+`IgnoreAnswer<T>` keeps the run in the same step and records that the work finished. The run does not retry that work after a restart. Use `final: true` for a step that has no move or finish rule.
 
 Call `ctx.Finish(outcome)` in the handler that already knows the result. If a step needs to finish on entry and has no signal or work answer to handle, use `wait: _ => TimeSpan.Zero` with a `Wake` handler that finishes the run.
 
-Only recorded work can deliver an answer. The run ref accepts the signal union. Use the same signal ID when you retry a delivery. A run remembers each ID that caused a move, update or finish. If the rule ignored a signal, its ID can be used again.
+Only recorded work can deliver an answer. The run ref accepts the signal union. Use the same signal ID when you retry a delivery. A run returns `Duplicate` for an ID it has already stored. A signal without an ID can be decided again.
 
 When a step issues a workflow signal on entry, use `delivered:` and `notDelivered:` to pass two cases of its answer type. Handle each with `Answer<T>` or `IgnoreAnswer<T>`. Use `WhenAnswer(work, status)` to test the acknowledgement.
 
 Use `definition.FindRegisteredEffect<StartCharge>()` to find the registration for an exact effect type. It returns null if the type has no registration. Pass a `Type` when the type is known only at run time. Use `RegisteredEffects` to inspect all effects.
 
-In a `gaveUp:` mapper, `failure.Error` holds the exception message when the last live attempt exhausts its retries. Pass it to the answer if a step needs it. Include it in the finished outcome if it needs to survive a restart. The engine keeps the message in memory until the decision commits. If the actor stops before that write and recovery finds the last allowed attempt still pending, the mapper gets `OutcomeUnknown` and a null error. The error is also null when an attempt times out, a guard rejects it or a deadline expires.
+In a `gaveUp:` mapper, `failure.Error` gives the exception message if one is available. Otherwise it gives a short description of the reason. The engine keeps the last error in memory. Include the error in the finished outcome if it needs to survive a restart. If recovery finds the last allowed attempt still pending, the mapper gets `OutcomeUnknown` and an error that describes it.
 
 ## Host and start
 
@@ -126,7 +134,9 @@ A run starts once. Starting an existing finished run returns its stored outcome.
 
 Use `GetStatusAsync(ct)` to read the current status once. The status reports `NotStarted`, `Running` or `Finished`. A running status gives the current step and its `NextWake` when it has a stored wake. The wake time comes from the reminder store. A finished status gives the outcome and `FinishedAt`.
 
-Start reading `WatchStatusAsync(ct)` before you start a run to see its `NotStarted` snapshot. The stream yields the current snapshot first and queues later changes in order. The finished snapshot ends the stream. The stream also ends when you cancel it or stop reading. After the run actor restarts, it resumes from the current status. The sequence number can stay the same when a wake ends without a journal write.
+`PendingWork` contains `StepPendingWork` values. Each shows the effect or signal and its current attempt. `NextTry` shows a scheduled retry. `LastError` shows the last failure from the current actor and is lost on restart.
+
+Start reading `WatchStatusAsync(ct)` before you start a run to see its `NotStarted` snapshot. The stream yields the current snapshot first and queues later changes in order. The finished snapshot ends the stream. The stream also ends when you cancel it or stop reading. After the run actor restarts, it resumes from the current status. The sequence number can stay the same when a wake ends or a retry is scheduled without a journal write.
 
 ```csharp
 await foreach (var snapshot in run.WatchStatusAsync(ct))
@@ -137,9 +147,35 @@ Use `WaitForStatusAsync(until, ct)` to wait for the first matching snapshot. The
 
 ## Waits
 
-A step can compute a delay from its record. The engine stores a reminder before it journals entry into the step. If the reminder store refuses the write, the decision fails. If the journal refuses the write, the extra reminder is stale. A wake checks the entry it belongs to and ignores a stale delivery. Leaving a wait stores the move or finish before trying to cancel the old reminder.
+Use `wait:` for a duration that counts from entry into the step. Use `wakeAt:` for a fixed date. The engine reads or computes the date from the step record when it plans entry. A date in the past is due at once. Declare a `Wake` rule with either kind of wait.
+
+This step uses the date saved on its record.
+
+```csharp
+public sealed record WaitingForReview(DateTimeOffset ReviewAt);
+
+var review = new StepWorkflow<WaitingForReview, NoMessage, NoMessage, CardFailedForGood>(
+    new WorkflowName("payment-review"),
+    steps => steps.Step<WaitingForReview>(
+        wakeAt: step => step.ReviewAt,
+        on: rules => rules.Wake((_, ctx) => ctx.Finish(new CardFailedForGood()))));
+```
+
+Give `WaitingForReview` a versioned manifest and include it in the serializer before hosting it.
+
+A wait of zero or less is due at once. It uses the reminder store like any other wait.
+
+The engine stores a reminder before it journals entry into the step. If the reminder store refuses the write, the decision fails. If the journal refuses the write, the extra reminder is stale. A wake checks the entry it belongs to and ignores a stale delivery. Leaving a wait stores the move or finish before trying to cancel the old reminder.
+
+A work answer and the next wake share one decision. If the next reminder cannot be stored, the decision fails and the run retries the decision. If the process stops first, recovery can run the work again under its retry policy. Make the work safe to repeat.
 
 The same order applies when an entity schedules or cancels a command. If a journal write or a cancel fails and the reminder still fires, the entity decides its scheduled command in its current state.
+
+## After a restart
+
+- The run loads its last step or finished outcome and the signal IDs it has stored.
+- Pending work resumes under its retry policy.
+- The reminder store supplies the current entry's stored wake time.
 
 ## Test a step
 
@@ -214,4 +250,8 @@ public sealed class PaymentClockSpecs : DurableStepWorkflowTestKit
 }
 ```
 
-Use `DurableSurface` to approve payload manifests and check them in CI. Observers receive `StepMoved` and `StepFinished` through `EventSaved`. Work uses the same `WorkMoved` observations as entities.
+## Change a stored step
+
+Keep the workflow name and record manifests stable as long as runs use them. Keep the field numbers of stored records stable. A new incompatible record needs a new manifest. A recovered run uses its stored step record and pending effects. Keep rules for those records until the old runs finish or you migrate the stored data.
+
+Use `DurableSurface` to approve payload manifests and check them in CI. Observers receive `StepMoved` and `StepFinished` through `EventSaved`. They also receive `StepSignalIgnored` when the run stores the ID of an ignored signal. Work uses the same `WorkMoved` observations as entities.

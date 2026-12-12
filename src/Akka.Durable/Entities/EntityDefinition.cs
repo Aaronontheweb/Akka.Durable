@@ -24,9 +24,6 @@ public readonly record struct DecisionContext<TState, TCommand, TEvent>(
     EntityTypeName EntityType,
     DateTimeOffset UtcNow)
 {
-    /// <summary>The durable step ID of a workflow ask. Use it to recognize redelivery when a reply can be lost.</summary>
-    public string? DeliveryId { get; init; }
-
     public Decision<TCommand, TEvent> Persist(params TEvent[] events) =>
         Decisions.Persist<TCommand, TEvent>(events);
 

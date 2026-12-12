@@ -68,14 +68,28 @@ public sealed class StepScenario<
             _workflow.Engine.AnswerCase(step, _workflow.Engine.SignalOutcome(value, argument), new(_now)));
     }
 
+    /// <summary>Runs the effect's give-up mapper and decides its answer in the given step.</summary>
+    public StepScenarioResult<TStep, TOutcome> WhenGaveUp<TEffect>(TEffect effect, WorkGiveUpReason reason, string? error = null)
+        where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(effect);
+        var step = Step;
+        if (!_workflow.Effects.TryGetValue(effect.GetType(), out var registration) || registration.GaveUp is not { } map)
+            throw new DurableTestException($"Effect {effect.GetType()} needs gaveUp: on its Effect registration.");
+
+        var failure = new WorkGaveUp(reason, _now, new WorkDelivery("test/1", 1));
+        if (error is not null) failure = failure with { Error = error };
+        return Result(_workflow.Engine.Answer(step, map(effect, failure), new(_now)));
+    }
+
     public StepScenarioResult<TStep, TOutcome> WhenWake() => Result(_workflow.Engine.Wake(Step, new(_now)));
 
-    private object Step => _step ?? throw new DurableTestException("Call Given with a step before sending a signal, answer or wake.");
+    private object Step => _step ?? throw new DurableTestException("Call Given with a step before sending a signal, answer, give-up or wake.");
 
     private StepScenarioResult<TStep, TOutcome> Result(StepDecision decision)
     {
-        var work = decision.Kind == StepDecisionKind.Go ? _workflow.Engine.Enter(decision.Value!).Work : [];
-        return new(decision, work, _workflow.StepCase, _workflow.OutcomeCase);
+        var entry = decision.Kind == StepDecisionKind.Go ? _workflow.Engine.Enter(decision.Value!) : null;
+        return new(decision, entry, _workflow.StepCase, _workflow.OutcomeCase);
     }
 }
 
@@ -85,11 +99,18 @@ public sealed class StepScenarioResult<TStep, TOutcome>
     private readonly Func<TStep, object> _step;
     private readonly Func<TOutcome, object> _outcome;
 
-    internal StepScenarioResult(StepDecision decision, IReadOnlyList<WorkItem> work, Func<TStep, object> step,
-        Func<TOutcome, object> outcome) =>
-        (_decision, Work, _step, _outcome) = (decision, work, step, outcome);
+    internal StepScenarioResult(StepDecision decision, StepEntry? entry, Func<TStep, object> step,
+        Func<TOutcome, object> outcome)
+    {
+        (_decision, _step, _outcome) = (decision, step, outcome);
+        Work = entry?.Work ?? [];
+        Wait = entry?.Wait;
+        WakeAt = entry?.WakeAt;
+    }
 
     public IReadOnlyList<WorkItem> Work { get; }
+    public TimeSpan? Wait { get; }
+    public DateTimeOffset? WakeAt { get; }
 
     public StepScenarioResult<TStep, TOutcome> ThenMovedTo(TStep step) => Check(StepDecisionKind.Go, _step(step));
     public StepScenarioResult<TStep, TOutcome> ThenStayedWith(TStep step) => Check(StepDecisionKind.Stay, _step(step));

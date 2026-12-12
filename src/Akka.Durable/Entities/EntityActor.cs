@@ -47,7 +47,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     private readonly Dictionary<long, IActorRef> _origins = [];
 
     // When the next attempt of pending work is due, in this incarnation.
-    private readonly Dictionary<long, DateTimeOffset> _retryAt = [];
+    private readonly Dictionary<long, (DateTimeOffset At, bool IsTry)> _retryAt = [];
 
     // True while this incarnation knows the wake reminder is stored. It is stored before the first write that leaves an
     // work pending, and removed once nothing is pending.
@@ -58,6 +58,9 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     // Created lazily so entities that never touch reminders don't require them to be configured.
     private IReminderClient? _reminderClient;
+
+    // Tracks only occurrences held by the user stash. Scheduler retries must not add another copy.
+    private HashSet<(ReminderKey Key, DateTimeOffset Due)>? _stashedReminders;
 
     // The observers registered in DI, in registration order. Empty when there are none, which every call site checks first.
     private readonly IDurableObserver[] _observers;
@@ -238,7 +241,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         if (_pending.Count > 0)
             _wakeStored = true;
 
-        var exhausted = new List<PendingWork>();
+        var exhausted = new List<(PendingWork, WorkStage)>();
         foreach (var pending in _pending.Values)
         {
             Validate(pending.Work, recovering: true);
@@ -247,24 +250,14 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             if (policy.Allows(pending.Attempt + 1))
                 _retryAt[pending.Sequence] = RetryWakeAt(pending.Work, NextAttemptAt(pending.StartedAt, policy, pending.Attempt));
             else
-                exhausted.Add(pending);
+                // The last permitted attempt started in an earlier incarnation and its result was never applied.
+                exhausted.Add((pending, WorkStage.OutcomeUnknown));
         }
 
-        GiveUpAfterRecovery(exhausted, 0);
-    }
-
-    private void GiveUpAfterRecovery(List<PendingWork> exhausted, int index)
-    {
-        if (index == exhausted.Count)
+        FinishInOrder(exhausted, Context.System.DeadLetters, then: () =>
         {
             if (_pending.Count > 0) RunWhileStashing(TryStoreWakeAsync);
-            return;
-        }
-
-        // The last permitted attempt started in an earlier incarnation and its result was never applied.
-        var pending = exhausted[index];
-        FinishWork(pending, WorkStage.OutcomeUnknown, answer: null, Context.System.DeadLetters,
-            then: () => GiveUpAfterRecovery(exhausted, index + 1));
+        });
     }
 
     #endregion
@@ -298,7 +291,6 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             Command<RunSignal>(signal => SignalStepRun(signal, Sender, headers: null));
         }
         Command<Carried>(carried => HandleForeign(carried.Command, Sender, carried.Headers));
-        Command<RunEntityAsk>(asked => HandleWorkflowAsk(asked, Sender, headers: null));
 
         Command<EffectCompleted>(HandleEffectCompleted);
         Command<RetryDue>(HandleRetryDue);
@@ -327,12 +319,12 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     }
 
     private void HandleCommand(TCommand command, IActorRef origin, ReminderEnvelope? reminder,
-        ImmutableDictionary<string, string>? headers, string? deliveryId = null)
+        ImmutableDictionary<string, string>? headers)
     {
         Decision<TCommand, TEvent> decision;
         try
         {
-            decision = _definition.Decide(State, command, NewContext() with { DeliveryId = deliveryId });
+            decision = _definition.Decide(State, command, NewContext());
             if (decision.Value is null)
                 throw new InvalidOperationException($"Returned an uninitialized decision for command {command}.");
         }
@@ -380,6 +372,8 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
                 // Stashes the original envelope + sender. A stashed reminder is not
                 // acknowledged until it is actually processed after UnstashAll.
                 Stash.Stash();
+                if (reminder is not null)
+                    (_stashedReminders ??= []).Add((reminder.Key, reminder.DueTimeUtc));
                 StopIfRequested();
                 break;
 
@@ -397,6 +391,8 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     private void HandleReminder(ReminderEnvelope envelope)
     {
+        if (_stashedReminders?.Contains((envelope.Key, envelope.DueTimeUtc)) == true) return;
+
         if (envelope.Message is WorkWake)
         {
             HandleWake(envelope);
@@ -405,7 +401,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
         if (envelope.Message is StepWake wake && _definition.StepWorkflow is not null)
         {
-            WakeStepRun(wake, envelope);
+            WakeStepRun(wake.Entry, envelope);
             return;
         }
 
@@ -445,11 +441,6 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             }
             return;
         }
-        if (message is RunEntityAsk asked)
-        {
-            HandleWorkflowAsk(asked, origin, headers);
-            return;
-        }
         if (message is TCommand command)
         {
             HandleCommand(command, origin, reminder: null, headers);
@@ -470,14 +461,6 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             "Declare the type with Accepts<{2}>, or send one of its commands.",
             EntityType.Value, _entityId.Value, type);
         Unhandled(message);
-    }
-
-    private void HandleWorkflowAsk(RunEntityAsk asked, IActorRef origin, ImmutableDictionary<string, string>? headers)
-    {
-        if (asked.Command is TCommand command && command is not IUnion { Value: null })
-            HandleCommand(command, origin, reminder: null, headers, asked.DeliveryId);
-        else
-            origin.Tell(new Status.Failure(new ArgumentException($"Workflow ask to {PersistenceId} requires a valid {typeof(TCommand)} command.")));
     }
 
     private void HandleEffectCompleted(EffectCompleted completed)
@@ -598,8 +581,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             if (reminder is not null) NackReminder(reminder, error.Message);
             if (retryDecision && continuation is { } retry)
                 HoldOutcome(retry);
-            StopIfRequested();
-            if (continueRecovery) thenOnFailure?.Invoke();
+            ContinueOrStop(continueRecovery ? thenOnFailure : null);
         }
     }
 
@@ -607,9 +589,12 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     private Action<Exception, bool>? _writeFailed;
 
+    // The journal reports a rejected batch once for each entry in it.
+    private int _rejectionsLeft;
+
     protected override void OnPersistRejected(Exception cause, object @event, long sequenceNr)
     {
-        ReportWriteFailure(cause, retryDecision: true);
+        if (--_rejectionsLeft == 0) ReportWriteFailure(cause, retryDecision: true);
         base.OnPersistRejected(cause, @event, sequenceNr);
     }
 
@@ -649,6 +634,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         else
         {
             _writeFailed = failed;
+            _rejectionsLeft = batch.Count;
             PersistAll(batch.ToImmutable(), ApplyEntry, onComplete: () =>
             {
                 _writeFailed = null;
@@ -669,6 +655,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
                     break;
                 case WorkAttemptStarted attempt:
                     Track(attempt);
+                    _retryAt.Remove(attempt.Id);
                     break;
                 case WorkSettled settled:
                     ApplySettlement(settled);
@@ -684,7 +671,8 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         async Task Complete()
         {
             if (batch.Count > 0) MaybeSnapshot();
-            var failure = await DispatchAsync(effects, origin, issued, trigger.Headers);
+            var rejected = new List<(PendingWork, WorkStage)>();
+            var failure = await DispatchAsync(effects, origin, issued, rejected, trigger.Headers);
 
             var wakeChanged = false;
             if (State is StepRunState run)
@@ -698,7 +686,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             }
 
             // A subscriber sees the state a read could return once this decision completes.
-            if (applied || wakeChanged) Publish();
+            if (applied || wakeChanged || (State is StepRunState && batch.Count > 0)) Publish();
 
             if (failure is not null)
             {
@@ -717,8 +705,14 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             // new work stores it again.
             if (_pending.Count == 0 && _wakeStored) await RemoveWakeAsync();
 
-            StopIfRequested();
-            then?.Invoke();
+            // The decisions on rejected work can stop the entity once they are written.
+            if (rejected.Count > 0)
+            {
+                FinishInOrder(rejected, origin, then);
+                return;
+            }
+
+            ContinueOrStop(then);
         }
     }
 
@@ -763,6 +757,13 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         });
     }
 
+    /// <summary>Runs the rest of a chain of decisions. The chain stops the entity at its end, if its host asked it to.</summary>
+    private void ContinueOrStop(Action? then)
+    {
+        if (then is null) StopIfRequested();
+        else then();
+    }
+
     /// <summary>Stops the entity if its host asked it to and no attempt is in flight.</summary>
     private void StopIfRequested()
     {
@@ -778,24 +779,30 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     {
         _origins.Remove(sequence);
         _retryAt.Remove(sequence);
+        _stepWorkErrors.Remove(sequence);
     }
 
     private void HandleRetryDue(RetryDue due)
     {
         if (!_pending.TryGetValue(due.Sequence, out var pending) || pending.Attempt != due.Attempt - 1 ||
-            !_retryAt.Remove(due.Sequence))
+            !_retryAt.ContainsKey(due.Sequence))
             return;
 
         var origin = OriginOf(due.Sequence);
         var attempt = new WorkAttemptStarted(due.Sequence, due.Attempt, _timeProvider.Now);
         Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [attempt],
-            then: () => StartAttempt(due.Sequence, origin));
+            then: () =>
+            {
+                var rejected = new List<(PendingWork, WorkStage)>();
+                StartAttempt(due.Sequence, rejected);
+                FinishInOrder(rejected, origin);
+            });
     }
 
-    private void StartAttempt(long sequence, IActorRef origin)
+    private void StartAttempt(long sequence, List<(PendingWork, WorkStage)> rejected)
     {
-        if (_pending.TryGetValue(sequence, out var pending))
-            StartWork(pending, pending.Work, origin);
+        if (_pending.TryGetValue(sequence, out var pending) && StartWork(pending, pending.Work) is { } stage)
+            rejected.Add((pending, stage));
     }
 
     #region The wake
@@ -812,7 +819,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         {
             var now = _timeProvider.Now;
             if (envelope.Message is WorkWake { At: { } at } && at > now) now = at;
-            var ready = _retryAt.Where(retry => retry.Value <= now)
+            var ready = _retryAt.Where(retry => retry.Value.At <= now)
                 .Select(retry => new RetryDue(retry.Key, _pending[retry.Key].Attempt + 1)).ToArray();
             if (_pending.Count > 0)
             {
@@ -840,12 +847,11 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         foreach (var pending in _pending.Values)
         {
             var due = _retryAt.TryGetValue(pending.Sequence, out var at)
-                ? at : NextAttemptAt(pending.StartedAt, PolicyOf(pending.Work), pending.Attempt);
+                ? at.At : NextAttemptAt(pending.StartedAt, PolicyOf(pending.Work), pending.Attempt);
             if (due < earliest) earliest = due;
         }
 
-        var now = _timeProvider.Now;
-        return earliest > now ? earliest : now;
+        return earliest;
     }
 
     private DateTimeOffset NextWakeAfterDelivery(DateTimeOffset now)
@@ -855,7 +861,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         {
             var policy = PolicyOf(pending.Work);
             var due = _retryAt.TryGetValue(pending.Sequence, out var at)
-                ? at > now ? at : NextAttemptAt(now, policy, pending.Attempt + 1)
+                ? at.At > now ? at.At : NextAttemptAt(now, policy, pending.Attempt + 1)
                 : NextAttemptAt(pending.StartedAt, policy, pending.Attempt);
             if (due <= now)
                 due = now + WakeMargin;
@@ -867,8 +873,11 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     private async Task StoreWakeAsync(DateTimeOffset due)
     {
+        var now = _timeProvider.Now;
+        if (due < now) due = now;
         EnsureScheduled(await Reminders.ScheduleSingleReminderAsync(
-            new ReminderKey(WorkWake.Key), due, new WorkWake(due), ct: _lifetime.Token));
+            new ReminderKey(WorkWake.Key), due, new WorkWake(due), ReminderRetryPolicy.UntilAcknowledged,
+            ct: _lifetime.Token));
         _wakeStored = true;
         _wakeDue = due;
     }
@@ -912,10 +921,11 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     /// <param name="effects">The decision's effects, in order.</param>
     /// <param name="origin">Who <c>Reply</c> answers.</param>
     /// <param name="issued">The decision's recorded work, in order, with its journal sequence numbers.</param>
+    /// <param name="rejected">Receives the work that a guard or a deadline refused, in order.</param>
     /// <param name="headers">The headers of the command that was decided, or null.</param>
     private async Task<Exception?> DispatchAsync(
         ImmutableArray<EntityEffect> effects, IActorRef origin, IReadOnlyList<IssuedWork> issued,
-        ImmutableDictionary<string, string>? headers)
+        List<(PendingWork, WorkStage)> rejected, ImmutableDictionary<string, string>? headers)
     {
         var recorded = 0;
         foreach (var effect in effects)
@@ -923,7 +933,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             switch (effect)
             {
                 case WorkEffect:
-                    StartAttempt(issued[recorded++].Sequence, origin);
+                    StartAttempt(issued[recorded++].Sequence, rejected);
                     break;
 
                 case ReplyEffect reply:
@@ -952,6 +962,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
                 case UnstashAllEffect:
                     Stash.UnstashAll();
+                    _stashedReminders?.Clear();
                     break;
 
                 case StopEffect:
@@ -971,11 +982,14 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         {
             case ScheduleEffect schedule:
                 var now = _timeProvider.Now;
-                var due = now + schedule.Delay;
+                var due = schedule.DueAt ?? now + schedule.Delay;
+                // A past date is due now. Otherwise a delivery window counts the time before this decision and can expire it.
+                if (due < now) due = now;
                 EnsureScheduled(await Reminders.ScheduleSingleReminderAsync(
                     new ReminderKey(schedule.Key),
                     due,
                     schedule.Message,
+                    ReminderRetryPolicy.UntilAcknowledged,
                     ct: _lifetime.Token));
                 ObserveTimer(schedule.Key, TimerStage.Set, due, now, headers);
                 return due;
@@ -1272,19 +1286,41 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     private void NackReminder(ReminderEnvelope envelope, string reason)
     {
-        var log = _log;
-        _ = Reminders.NackAsync(envelope, reason).ContinueWith(t =>
+        _ = NackAsync(Reminders);
+
+        async Task NackAsync(IReminderClient reminders)
         {
-            if (t.IsFaulted)
-                log.Warning(t.Exception, "Failed to nack reminder {0}", envelope.Key);
-        }, TaskScheduler.Default);
+            ReminderProtocol.ReminderNackResponse response;
+            try
+            {
+                response = await reminders.NackAsync(envelope, reason).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                _log.Warning(error, "Failed to nack reminder {0}", envelope.Key);
+                return;
+            }
+
+            if (response.ResponseCode == ReminderNackResponseCode.Error)
+                _log.Warning("Failed to nack reminder {0}: {1}", envelope.Key, response.Message);
+            if (response.ResponseCode != ReminderNackResponseCode.RetryScheduled || response.AttemptCount % 10 != 0) return;
+
+            _log.Error("Entity [{0}/{1}] refused reminder [{2}] on attempt {3}: {4}. The next try is at {5:O}.",
+                EntityType.Value, _entityId.Value, envelope.Key.Name, response.AttemptCount, reason, response.NextAttemptAtUtc);
+        }
     }
 
     #endregion
 
     #region State subscriptions
 
-    private object? StateForRead() => State is StepRunState run ? new StepRunView(run.Step, run.Finished, _stepWakeDue) : State;
+    private object? StateForRead() => State is StepRunState run
+        ? new StepRunView(run.Step, run.Finished, _stepWakeDue, [.. _pending.Values.Select(pending => new StepPendingWork(
+            pending.Work is StoredEffect effect ? effect.Effect : ((StoredSignal)pending.Work).Signal,
+            pending.Attempt,
+            _retryAt.TryGetValue(pending.Sequence, out var retry) && retry.IsTry ? retry.At : null,
+            _stepWorkErrors.GetValueOrDefault(pending.Sequence)))])
+        : State;
 
     /// <summary>
     /// Adds a watcher to the subscribers, watches it, and sends it the current state. A second subscribe from the

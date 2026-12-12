@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
-using Akka.Durable.Tests.Fixtures.Bumps;
 using Akka.Durable.Tests.Fixtures.Campaigns;
 using Akka.Durable.Tests.Hosting.Ownership;
 using Akka.Actor;
@@ -91,68 +90,6 @@ public sealed class HeaderHostingSpecs(ITestOutputHelper output) : DurableEntity
 }
 
 /// <summary>
-/// The bump workflow sends a command to the railway from its work. Headers go as far as the workflow lives:
-/// the start headers remain available when a run replays.
-/// </summary>
-public sealed class HeaderWorkflowSpecs(ITestOutputHelper output) : BumpWorkflowKit(output)
-{
-    protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services)
-    {
-        base.ConfigureTestServices(context, services);
-        services.AddSingleton<Observations>()
-            .AddDurableObserver<RecordingObserver>()
-            .AddDurableHeaderPropagator<RequestIdPropagator>();
-    }
-
-    private Observations Seen => Host.Services.GetRequiredService<Observations>();
-
-    private EventSaved[] WorkflowEvents => [.. Seen.Events.Where(e => e.EntityType.Value == Bump.Definition.Name.Value)];
-
-    [Fact]
-    public async Task A_workflow_that_is_started_with_headers_carries_them_into_its_work_and_the_command_that_work_sends()
-    {
-        RequestIdPropagator.Current = "req-w";
-        await W1.Start(new BumpInput(5, Plan.Send), AskCancellation());
-        RequestIdPropagator.Current = null;
-        await W1.WaitForOutcome(AskCancellation());
-
-        // The start, and the fact that the railway's reply became: each decided with the headers of the start.
-        Assert.IsType<RunStarted>(WorkflowEvents[0].Event);
-        Assert.Contains(WorkflowEvents, e => e.Event is StoredWorkflowStep { Key.Kind: "Ask" });
-        Assert.IsType<RunFinished>(WorkflowEvents[^1].Event);
-        Assert.All(WorkflowEvents, e => HeaderAssert.Request("req-w", e.Headers));
-
-        // The work ran with them restored, and its Send to the railway picked them up again.
-        var railway = Assert.Single(Seen.Events, e => e.EntityType == Railway.Definition.TypeName);
-        HeaderAssert.Request("req-w", railway.Headers);
-    }
-
-    [Fact]
-    public async Task Replay_keeps_the_start_headers_when_a_wait_consumes_a_signal()
-    {
-        RequestIdPropagator.Current = "req-r";
-        await StartGated(Plan.Stay);
-        RequestIdPropagator.Current = null;
-        try
-        {
-            Release();
-            await W1.WaitForStatusAsync(status => status.Step == 2, AskCancellation());
-            await RestartWorkflow();
-            await Notify(new BumpNoted("end: after restart"), "done");
-            await W1.WaitForOutcome(AskCancellation());
-            Assert.Single(WorkflowEvents, e => e.Event is RunStarted);
-            Assert.All(WorkflowEvents, e => HeaderAssert.Request("req-r", e.Headers));
-            Assert.Equal(1, Calls);
-        }
-        finally
-        {
-            Release();
-        }
-    }
-
-}
-
-/// <summary>
 /// The billing entity starts its campaign workflow with a recorded call. The call is delivered later, by the library,
 /// so it must keep the headers of the decision that issued it.
 /// </summary>
@@ -179,8 +116,8 @@ public sealed class HeaderEntityCallsSpecs(ITestOutputHelper output) : EntityCal
         HeaderAssert.Is(RequestIdPropagator.Key, "req-b", started.Headers);
 
         // The library delivered the call with them restored, so the workflow's start carries them too.
-        var campaign = Assert.Single(seen.Events, e => e.EntityType.Value == CampaignDelivery.BehindTransport.Name.Value && e.Event is RunStarted);
-        Assert.IsType<RunStarted>(campaign.Event);
+        var campaign = Assert.Single(seen.Events, e => e.EntityType.Value == CampaignDelivery.BehindTransport.Name.Value && e.Event is StepMoved);
+        Assert.IsType<StepMoved>(campaign.Event);
         HeaderAssert.Is(RequestIdPropagator.Key, "req-b", campaign.Headers);
     }
 }

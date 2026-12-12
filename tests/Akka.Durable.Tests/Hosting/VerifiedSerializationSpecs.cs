@@ -47,12 +47,12 @@ public abstract class VerifiedSerializationWorkflowSpecs(ITestOutputHelper outpu
             new Invoice("v1", DateTimeOffset.UtcNow + longTime, longTime, longTime, Reminders: 2), AskCancellation());
         await campaign.Signal(new SendNow(), "now", AskCancellation());
 
-        Assert.IsType<SendNow>(Assert.IsType<CampaignFact>(Assert.Single((await campaign.GetStatusAsync(AskCancellation())).History).ReadAnswer()).Value);
+        Assert.Equal(1, (await campaign.GetStatusAsync(AskCancellation())).Step!.Reminders);
 
         await StopWorkflow("v1");
-        await campaign.WaitForStatusAsync(s => s.Step == 2, AskCancellation());
+        await campaign.WaitForStatusAsync(s => s.Step?.Reminders == 1, AskCancellation());
 
-        Assert.IsType<SendNow>(Assert.IsType<CampaignFact>(Assert.Single((await campaign.GetStatusAsync(AskCancellation())).History).ReadAnswer()).Value);
+        Assert.Equal(1, (await campaign.GetStatusAsync(AskCancellation())).Step!.Reminders);
     }
 }
 

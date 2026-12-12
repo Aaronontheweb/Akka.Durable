@@ -64,7 +64,7 @@ public sealed class StepWorkflow<
     }
 
     public WorkflowTarget<TSignal> Of(WorkflowId id) =>
-        new(new WorkflowTypeName(Name.Value), id, hasExplicitName: true, signal => _signals.Unpack(signal));
+        new(Name, id, _signals.Unpack);
 
     public StepWorkflowRunRef<TStep, TSignal, TOutcome> Ref(ActorSystem system, WorkflowId id)
     {
@@ -81,7 +81,7 @@ public sealed class StepWorkflow<
     private StartRequest Request(WorkflowId id, TStep input)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id.Value);
-        return new(new WorkflowTypeName(Name.Value), id, StepCase(input), typeof(TStep), HasExplicitName: true);
+        return new(Name, id, StepCase(input));
     }
 
     internal StepEngine Engine { get; }

@@ -9,13 +9,19 @@ namespace Akka.Durable;
 /// <summary>The reason, time and delivery when an effect ends without an answer.</summary>
 public readonly record struct WorkGaveUp(WorkGiveUpReason Reason, DateTimeOffset UtcNow, WorkDelivery Delivery)
 {
-    /// <summary>The last attempt's exception message when the live attempt exhausts its retries.</summary>
-    /// <remarks>
-    /// The message lives in memory. If the actor stops before the give-up decision commits and recovery finds
-    /// the last allowed attempt still pending, it gives up with <see cref="WorkGiveUpReason.OutcomeUnknown"/>
-    /// and a null error. The error is also null for timeouts, rejected guards and expired deadlines.
-    /// </remarks>
-    public string? Error { get; init; }
+    /// <summary>The exception message when available, otherwise a description of the reason.</summary>
+    public string Error
+    {
+        get => !string.IsNullOrEmpty(field) ? field : Reason switch
+        {
+            WorkGiveUpReason.GuardRejected => "The work guard rejected the attempt.",
+            WorkGiveUpReason.DeadlineExpired => "The work deadline expired.",
+            WorkGiveUpReason.RetriesExhausted => "The work retries were exhausted.",
+            WorkGiveUpReason.OutcomeUnknown => "The work outcome is unknown.",
+            _ => Reason.ToString(),
+        };
+        init;
+    }
 }
 
 /// <summary>Registers acknowledgement-only effects for an entity.</summary>

@@ -1,7 +1,25 @@
+using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using Akka.Serialization.V2;
 using Akka.Actor;
 using Akka.Cluster.Sharding;
 
 namespace Akka.Durable;
+
+public sealed record Started;
+public sealed record AlreadyRunning;
+public sealed record AlreadyFinished<TOutcome>(TOutcome Outcome);
+
+/// <summary>The result of starting a run by ID.</summary>
+public readonly union StartResult<TOutcome>(Started, AlreadyRunning, AlreadyFinished<TOutcome>);
+
+/// <summary>The current state of one pending effect or workflow signal.</summary>
+[AkkaSerializable(Manifest = "durable-step-pending-work-v1")]
+public sealed record StepPendingWork(
+    [property: AkkaField(0)] object Effect,
+    [property: AkkaField(1)] int Attempt,
+    [property: AkkaField(2)] DateTimeOffset? NextTry,
+    [property: AkkaField(3)] string? LastError) : IDurableEntityProtocol;
 
 /// <summary>The current step and outcome of a run, if it has started.</summary>
 public sealed record StepWorkflowStatus<TStep, TOutcome>(WorkflowRunState State, TStep? Step, TOutcome? Outcome)
@@ -11,6 +29,9 @@ public sealed record StepWorkflowStatus<TStep, TOutcome>(WorkflowRunState State,
 
     /// <summary>The time the run finished, if it has finished.</summary>
     public DateTimeOffset? FinishedAt { get; init; }
+
+    /// <summary>The work that has yet to settle, in issue order.</summary>
+    public ImmutableArray<StepPendingWork> PendingWork { get; init; } = [];
 }
 
 /// <summary>A reference to one step workflow run.</summary>
@@ -38,7 +59,7 @@ public sealed class StepWorkflowRunRef<TStep, TSignal, TOutcome>
     /// <summary>Starts the run at its initial step if the run does not exist yet.</summary>
     public async Task<StartResult<TOutcome>> Start(TStep input, CancellationToken cancellationToken = default)
     {
-        var reply = (RunStartReply)await Ask(new RunStart(WorkValues.Encode(_stepCase(input))!), cancellationToken).ConfigureAwait(false);
+        var reply = (RunStartReply)await Ask(new RunStart(_stepCase(input)), cancellationToken).ConfigureAwait(false);
         if (reply.Started) return new Started();
         if (reply.Finished is { } finished) return new AlreadyFinished<TOutcome>(_outcome(finished.Outcome));
         return new AlreadyRunning();
@@ -48,8 +69,8 @@ public sealed class StepWorkflowRunRef<TStep, TSignal, TOutcome>
     public async Task<WorkflowSignalStatus> Signal(TSignal signal, string? signalId = null,
         CancellationToken cancellationToken = default)
     {
-        var reply = (RunSignalReply)await Ask(new RunSignal(signalId ?? Guid.NewGuid().ToString("N"),
-            WorkValues.Encode(_signalCase(signal))!), cancellationToken).ConfigureAwait(false);
+        var reply = (RunSignalReply)await Ask(new RunSignal(signalId,
+            _signalCase(signal)), cancellationToken).ConfigureAwait(false);
         return reply.Status;
     }
 
@@ -107,6 +128,7 @@ public sealed class StepWorkflowRunRef<TStep, TSignal, TOutcome>
         {
             NextWake = view.NextWake,
             FinishedAt = view.Finished?.At,
+            PendingWork = view.PendingWork.IsDefaultOrEmpty ? [] : view.PendingWork,
         }, reply.SequenceNr);
     }
 

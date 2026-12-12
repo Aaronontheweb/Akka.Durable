@@ -58,8 +58,10 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
     private EntityRef<CounterCommand, CounterState, CounterEvent> CounterAt(IActorRef region, string id) =>
         new(new EntityId(id), region, Sys, HeaderPropagation.None);
 
-    private WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome> WorkflowAt(IActorRef region, string id) =>
-        new(new WorkflowId(id), new WorkTargetRoute(region, typeof(CheckoutSignal)), HeaderPropagation.None, Sys);
+    private StepWorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome> WorkflowAt(IActorRef region, string id) =>
+        new(new WorkflowId(id), Sys, new WorkTargetRoute(region, typeof(CheckoutSignal)),
+            step => step, signal => signal.Value!, step => (PlaceOrder)step,
+            outcome => ReplyCommand<CheckoutOutcome>.ConvertCase(outcome));
 
     /// <summary>Expects one subscribe. Returns the watcher that sent it: the probe answers it.</summary>
     // Watches dead letters from entity code only: Akka's own /system actors (a logger starting up) can send one at any time.
@@ -79,13 +81,12 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         return region.LastSender;
     }
 
-    private static RunInspection Running(int step) =>
-        new(WorkflowRunState.Running, null, step, new WorkflowStepKey("Call"), null, null, null, []);
+    private static StepRunView Running(int step) => new(new PlaceOrder("order", step), null, null);
 
-    private static RunInspection Finished(CheckoutOutcome outcome) =>
-        new(WorkflowRunState.Finished, new RunFinished(outcome, DateTimeOffset.UtcNow), null, null, null, null, null, []);
+    private static StepRunView Finished(CheckoutOutcome outcome) =>
+        new(new PlaceOrder("order", 1), new RunFinished(outcome.Value!, DateTimeOffset.UtcNow), null);
 
-    private static RunInspection NotStarted() => new(WorkflowRunState.NotStarted, null, null, null, null, null, null, []);
+    private static StepRunView NotStarted() => new(null, null, null);
 
     #region An entity with no subscribers
 
@@ -381,7 +382,7 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
     {
         var region = CreateTestProbe();
         var workflow = WorkflowAt(region.Ref, "w");
-        var read = new List<StateSnapshot<WorkflowRunStatus<CheckoutOutcome>>>();
+        var read = new List<StateSnapshot<StepWorkflowStatus<PlaceOrder, CheckoutOutcome>>>();
 
         var reading = Task.Run(async () =>
         {
@@ -395,10 +396,10 @@ public class StateSubscriptionActorSpecs(ITestOutputHelper output) : Persistence
         // It ends without a token and without a stop of the reader.
         await reading.WaitAsync(MustHappen, Ct);
 
-        // A reader that is slow may skip states, but it always reads the finished one.
+        // The reader receives all three snapshots in order.
         Assert.Equal(2, read[^1].SequenceNr);
         Assert.Equal(WorkflowRunState.Finished, read[^1].State.State);
-        Assert.Equal(read.Select(s => s.SequenceNr).Order(), read.Select(s => s.SequenceNr));
+        Assert.Equal([0L, 1L, 2L], read.Select(s => s.SequenceNr));
         await region.ExpectNoMsgAsync(Short, Ct);
     }
 

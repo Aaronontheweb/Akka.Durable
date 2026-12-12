@@ -9,6 +9,7 @@ namespace Akka.Durable;
 internal sealed partial class EntityActor<TState, TCommand, TEvent>
 {
     private readonly Dictionary<long, DateTimeOffset> _workAlerts = [];
+    private readonly Dictionary<long, string> _stepWorkErrors = [];
     private bool _retryWakeWriteFailed;
     private IStoredWork Issue(WorkItem item, DateTimeOffset now, ImmutableDictionary<string, string>? headers)
     {
@@ -47,7 +48,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 break;
             case StoredSignal signal:
                 ValidateTarget(signal.WorkflowType, workflow: true, signal.Signal, isInput: false);
-                if (!recovering) EnsureWorkValueSerializer(work, signal.Signal);
+                if (!recovering) EnsureWorkSerializer(work, signal.Signal);
                 ValidateSignalOutcome(signal, signal.Delivered, "delivered", recovering);
                 ValidateSignalOutcome(signal, signal.NotDelivered, "notDelivered", recovering);
                 break;
@@ -73,13 +74,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     {
         ValidateTarget(name, workflow: true, input, isInput: true);
         var workflow = WorkTargetRoute.Get(Context.System, workflow: true, name);
-        if (workflow.IsTemporary)
-            throw new InvalidOperationException($"Durable work cannot start temporary workflow '{name}'.");
         if (!recovering)
         {
-            EnsureWorkValueSerializer(work, input);
+            EnsureWorkSerializer(work, input);
             workflow.Step?.RequireInitial(input);
-            workflow.ValidateStart?.Invoke();
         }
     }
 
@@ -117,20 +115,15 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             _pending[attempt.Id] = pending with { Attempt = attempt.Attempt, StartedAt = attempt.At };
     }
 
-    private void StartWork(PendingWork pending, IStoredWork work, IActorRef origin)
+    /// <summary>Starts an attempt, or returns the stage at which the work finishes without one.</summary>
+    private WorkStage? StartWork(PendingWork pending, IStoredWork work)
     {
         var registration = Registration(work);
         if (registration?.Guard is { } guard && !guard(State, EffectOf(work)))
-        {
-            FinishWork(pending, WorkStage.Skipped, answer: null, origin);
-            return;
-        }
+            return WorkStage.Skipped;
 
         if (registration?.Deadline?.Invoke(EffectOf(work)) is { } deadline && _timeProvider.Now > deadline)
-        {
-            FinishWork(pending, WorkStage.Expired, answer: null, origin);
-            return;
-        }
+            return WorkStage.Expired;
 
         var delivery = new WorkDelivery(WorkIdText(pending.Sequence), pending.Attempt);
         var system = Context.System;
@@ -138,6 +131,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         var scope = _services.CreateAsyncScope();
         StartHandler(scope, ct => DeliverWork(system, work, registration, scope.ServiceProvider, delivery, ct),
             work.Operation, pending.Sequence, pending.Attempt, work.Options.Headers);
+        return null;
     }
 
     private static async Task<object?> DeliverWork(ActorSystem system, IStoredWork work,
@@ -156,18 +150,35 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 return null;
             case StoredStart start:
                 await WorkTargetRoute.Get(system, workflow: true, start.WorkflowType).Ask(start.WorkflowId,
-                    new RunStart(WorkValues.Encode(start.Input)!), headers, cancellationToken).ConfigureAwait(false);
+                    new RunStart(start.Input), headers, cancellationToken).ConfigureAwait(false);
                 return null;
             case StoredSignal signal:
                 var recipient = WorkTargetRoute.Get(system, workflow: true, signal.WorkflowType);
                 var status = ((RunSignalReply)await recipient.Ask(signal.WorkflowId,
-                    new RunSignal(delivery.Id, WorkValues.Encode(signal.Signal)!), headers, cancellationToken).ConfigureAwait(false)).Status;
+                    new RunSignal(delivery.Id, signal.Signal), headers, cancellationToken).ConfigureAwait(false)).Status;
                 if (status == WorkflowSignalStatus.NotStarted && signal.WhenNotStarted == SignalWhenNotStarted.Retry)
                     throw new InvalidOperationException($"Workflow '{signal.WorkflowType}/{signal.WorkflowId}' has not started.");
                 return status;
             default:
                 throw new InvalidOperationException($"Unknown work '{work.Operation}'.");
         }
+    }
+
+    /// <summary>
+    /// Decides work that finished without an answer, one item at a time. Each decision sees the state that the one
+    /// before it wrote. A step that moved on has already settled its other work, so that work is not decided again.
+    /// </summary>
+    private void FinishInOrder(List<(PendingWork Work, WorkStage Stage)> items, IActorRef origin, Action? then = null, int index = 0)
+    {
+        while (index < items.Count && !_pending.ContainsKey(items[index].Work.Sequence)) index++;
+        if (index == items.Count)
+        {
+            ContinueOrStop(then);
+            return;
+        }
+
+        FinishWork(items[index].Work, items[index].Stage, answer: null, origin,
+            then: () => FinishInOrder(items, origin, then, index + 1));
     }
 
     private void FinishWork(PendingWork pending, WorkStage stage, object? answer, IActorRef origin, Action? then = null, string? error = null)
@@ -192,7 +203,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             if (outcome is null && stage == WorkStage.Acknowledged && registration?.Answer is { } answer)
                 outcome = answer(EffectOf(work), continuation.Answer);
             if (outcome is null && stage != WorkStage.Acknowledged && registration?.GaveUp is { } gaveUp)
-                outcome = gaveUp(EffectOf(work), new WorkGaveUp(GiveUpReason(stage), continuation.At, delivery) { Error = continuation.Error });
+            {
+                var failure = new WorkGaveUp(GiveUpReason(stage), continuation.At, delivery);
+                if (continuation.Error is { } error) failure = failure with { Error = error };
+                outcome = gaveUp(EffectOf(work), failure);
+            }
 
             if (outcome is null && stage == WorkStage.Acknowledged && work is StoredSignal signal)
             {
@@ -231,8 +246,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             _log.Error(failure, "Entity [{0}] could not decide the outcome of effect {1} ({2}).",
                 PersistenceId, work.Operation, delivery.Id);
             HoldOutcome(continuation with { Mapped = null });
-            StopIfRequested();
-            then?.Invoke();
+            ContinueOrStop(then);
             return;
         }
         if (decision is Handled<TCommand, TEvent> { RetryRequested: true })
@@ -243,8 +257,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         if (decision is Stashed)
         {
             Stash.Prepend([new Envelope(continuation with { Mapped = outcome }, Self)]);
-            StopIfRequested();
-            then?.Invoke();
+            ContinueOrStop(then);
             return;
         }
         Handled<TCommand, TEvent> handled = decision switch
@@ -270,6 +283,8 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     private void RetryWork(PendingWork pending, IStoredWork work, IActorRef origin, Exception? failure, bool awaitingOutcome = false)
     {
         var policy = PolicyOf(work);
+        if (_definition.StepWorkflow is not null && failure is not null)
+            _stepWorkErrors[pending.Sequence] = failure.Message;
         if (!policy.Allows(pending.Attempt + 1))
         {
             if (failure is not null)
@@ -277,7 +292,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                     WorkIdText(pending.Sequence), pending.Attempt);
             // A timed-out attempt may still have done its work.
             var stage = failure is TimeoutException ? WorkStage.OutcomeUnknown : WorkStage.GaveUp;
-            FinishWork(pending, stage, answer: null, origin, error: stage == WorkStage.GaveUp ? failure?.Message : null);
+            FinishWork(pending, stage, answer: null, origin, error: failure?.Message);
             return;
         }
 
@@ -298,11 +313,12 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
             // Only make the attempt eligible once the reminder store confirms the write.
             try
             {
-                if (!_wakeStored || after < _wakeDue)
-                    await StoreWakeAsync(after);
+                if (!_wakeStored || after.At < _wakeDue)
+                    await StoreWakeAsync(after.At);
                 _retryAt[pending.Sequence] = after;
-                if (after == due)
+                if (after.IsTry)
                     ObserveWork(pending.Sequence, work, WorkStage.RetryScheduled, pending.Attempt, due);
+                if (_definition.StepWorkflow is not null) Publish();
             }
             catch (Exception error) when (!_lifetime.IsCancellationRequested)
             {
@@ -330,8 +346,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     // A retry whose wait crosses the cutoff wakes for expiry. Waking at the cutoff
     // itself would permit that try before the policy's wait ends.
-    private DateTimeOffset RetryWakeAt(IStoredWork work, DateTimeOffset due) =>
-        Registration(work)?.Deadline?.Invoke(EffectOf(work)) is { } deadline && deadline < due ? deadline.ToUniversalTime().AddTicks(1) : due;
+    private (DateTimeOffset At, bool IsTry) RetryWakeAt(IStoredWork work, DateTimeOffset due) =>
+        Registration(work)?.Deadline?.Invoke(EffectOf(work)) is { } deadline && deadline < due
+            ? (deadline.ToUniversalTime().AddTicks(1), false)
+            : (due, true);
 
     private void ObserveWork(long sequence, IStoredWork work, WorkStage stage, int attempt, DateTimeOffset? nextAttemptAt = null)
     {

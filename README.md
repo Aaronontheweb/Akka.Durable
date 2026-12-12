@@ -101,11 +101,14 @@ The effect and the event commit together. The default policy retries until the h
 
 ## Run a durable workflow
 
-A step workflow keeps its current step as a record. On entry it can issue work or set a durable wait. Answers, outside signals and wakes can move the run to another step or finish it. See [Step workflows](docs/step-workflows.md).
+A step workflow stores its current step as a record. This step waits one hour before trying a payment again.
 
-Use the same `Step<TCase>` method for one entry work item (`enter:`) or several (`enterAll:`). When an entity needs an outcome from a workflow signal, pass both `delivered:` and `notDelivered:`.
+```csharp
+steps.Step<WaitingToRetry>(wait: _ => TimeSpan.FromHours(1),
+    on: rules => rules.Wake((step, ctx) => ctx.Go(new Charging(step.Payment, step.Attempt + 1))));
+```
 
-In tests, use `.Start(workflow, id, initialStep)` to check an entity's start decision. Set the hosted test clock with `AdvanceClockTo` before starting a run to control its first wait.
+See [Step workflows](docs/step-workflows.md) for the payment definition.
 
 ## Feed a stream. Start a workflow per element.
 
@@ -115,7 +118,7 @@ Install `Aaron.Akka.Durable` to use the Akka.Streams stages for entity refs and 
 orders
     .Via(DurableFlow.Start(
         checkouts,
-        (OrderMessage m) => (new WorkflowId(m.Order), new PlaceOrder(m.Order, m.Total)),
+        (OrderMessage m) => (new WorkflowId(m.Order), (CheckoutStep)new PlaceOrder(m.Order, m.Total)),
         parallelism: 8,
         timeout: TimeSpan.FromSeconds(5)))
     .RunForeach(r =>
@@ -127,10 +130,10 @@ orders
     }, materializer);
 ```
 
-`orders` is a `Source<OrderMessage, NotUsed>`. Resolve `checkouts` with `id => Checkout.Definition.Ref(system, id)`. `Start` emits once the start is stored. It does not wait for the workflow to finish.
+`orders` is a `Source<OrderMessage, NotUsed>`. `Checkout.Definition` is the application's step workflow definition. `PlaceOrder` is the initial case of its `CheckoutStep` union. Use `id => Checkout.Definition.Ref(system, id)` as the `checkouts` resolver. `Start` emits once the start is stored. It does not wait for the workflow to finish.
 
 - `DurableFlow.Ask` sends a command to an entity and emits its reply.
-- `DurableFlow.Notify` sends a signal with a stable ID and emits its inbox delivery status.
+- `DurableFlow.Notify` sends a signal with a stable ID and emits a `WorkflowSignalStatus`.
 - `DurableFlow.Until` waits until an entity's state, or a workflow's status, satisfies a condition. Use it after `Start` to wait for a short workflow.
 - `DurableSource.Watch` is one entity's or one workflow's state as a source.
 
@@ -153,7 +156,6 @@ Upgrading an application from 0.1.0-alpha.11? See [Migrate to 0.2](docs/migratin
 | Package | Contents |
 |---|---|
 | `Aaron.Akka.Durable` | Durable entities, workflows, Akka.Hosting integration, and flows and sources in the `Akka.Durable.Streams` namespace. |
-| `Aaron.Akka.Durable.FSharp` | F# workflow helpers and workflow payload serialization. |
 | `Aaron.Akka.Durable.TestKit` | Decision tests and stored work checks for any test framework |
 | `Aaron.Akka.Durable.TestKit.Xunit` | Hosted xUnit v3 tests and SQLite journal fixtures |
 
@@ -178,15 +180,11 @@ The rest of the documentation is in [`docs/`](https://github.com/Aaronontheweb/A
 | [Reading state](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md) | State-aware refs, and what a state read sees. |
 | [Waiting for a state, and watching it](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/reading-state.md#waiting-for-a-state-and-watching-it) | `WaitForStateAsync` and `WatchStateAsync`, and what a state subscription guarantees. |
 | [Step workflows](docs/step-workflows.md) | Define, start and test a workflow whose steps are records. |
-| [Workflows](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflows.md) | Start, signal and inspect a durable run. |
-| [Workflow tutorial](docs/workflow-tutorial.md) | Collect a card payment through a workflow. |
 | [Write an entity in F#](docs/entities-in-fsharp.md) | Define an entity and handle effect outcomes with F# unions. |
 | [Write a workflow in F#](docs/workflows-in-fsharp.md) | Write durable workflows with native F# signals and outcomes. |
-| [Workflow versioning](docs/workflow-versioning.md) | Keep old runs replayable as the workflow changes. |
-| [Workflow rules](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/workflow-rules.md) | Rules for writing a workflow that stays correct across restarts. |
 | [Streams](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/streams.md) | Akka.Streams stages for entities and workflows: `Start`, `Ask`, `Notify`, `Until` and `Watch`. Bounded, and a missed deadline is an answer. |
 | [Testing](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/testing.md) | Decisions as plain functions, and the hosted TestKit. |
-| [Check for stored work breaks](docs/version-break-checks.md) | Approve effect records and replay workflow paths in tests. |
+| [Check for stored work breaks](docs/version-break-checks.md) | Approve effect records and step workflow payloads. |
 | [Observing what entities do](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/observing-what-entities-do.md) | A read-only observer for telemetry and an audit trail, and the event stream publisher. |
 | [Headers beside a command](https://github.com/Aaronontheweb/Akka.Durable/blob/dev/docs/headers-beside-a-command.md) | Request and trace IDs that travel with commands and recorded work. |
 | [Audit trail sample](https://github.com/Aaronontheweb/Akka.Durable/tree/dev/samples/AuditTrail) | A small web application that records who did each thing across two entities and a timer, with no audit code in the entities. |

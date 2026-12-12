@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Fixtures.Checkouts;
 using Akka.Hosting;
@@ -34,7 +32,7 @@ public class WorkTimeoutRegistrationSpecs
         var hosting = sharded ? new ShardedHosting() : null;
         if (workflow)
         {
-            builder.WithDurableWorkflow(Checkout.Definition, hosting, options);
+            builder.WithStepWorkflow(Checkout.Definition, hosting, options);
             return;
         }
 
