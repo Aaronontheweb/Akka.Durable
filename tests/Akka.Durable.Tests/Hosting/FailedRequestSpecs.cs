@@ -17,7 +17,7 @@ public sealed class FailedRequestSpecs(ITestOutputHelper output) : DurableEntity
                 ? ctx.Fail("increment must be nonzero")
                 : Counter.Decide(state, command, ctx),
             OnOutcome = (state, outcome, ctx) => outcome is ComputeGaveUp failure
-                ? ctx.Fail(failure.Error ?? failure.Reason)
+                ? ctx.Fail(failure.Error!)
                 : Counter.OnOutcome(state, outcome, ctx),
         };
 
@@ -32,15 +32,15 @@ public sealed class FailedRequestSpecs(ITestOutputHelper output) : DurableEntity
         StartupProbe.HostCounter(builder, Definition);
 
     [Theory]
-    [InlineData("service throws", false, WorkGiveUpReason.RetriesExhausted)]
-    [InlineData("last attempt times out", true, WorkGiveUpReason.OutcomeUnknown)]
-    public async Task OnOutcome_fails_the_waiting_asker(string caseName, bool wait, WorkGiveUpReason reason)
+    [InlineData("service throws", false, "calculation failed")]
+    [InlineData("last attempt times out", true, "Effect did not complete within 00:00:02.")]
+    public async Task OnOutcome_fails_the_waiting_asker(string caseName, bool wait, string reason)
     {
         var request = new IncrementViaService(4, wait);
         var entity = DurableEntityRef<CounterCommand, CounterState, CounterEvent>(caseName);
 
         var failure = await Assert.ThrowsAsync<EntityRequestFailedException>(() => entity.Ask(request, AskCancellation()));
-        Assert.Equal(wait ? reason.ToString() : "calculation failed", failure.Reason);
+        Assert.Equal(reason, failure.Reason);
         Assert.Empty(await entity.GetPendingWorkAsync(AskCancellation()));
         Assert.Null((await entity.GetStateAsync(AskCancellation())).State.LastGaveUp);
     }
@@ -66,12 +66,12 @@ public sealed class FailedRequestSpecs(ITestOutputHelper output) : DurableEntity
         var decision = scenario.Given(new ServiceIncrementStarted(request))
             .WhenWorkGaveUp(work, WorkGiveUpReason.OutcomeUnknown);
 
-        decision.ThenFailed("OutcomeUnknown").ThenFailed(reason => reason.StartsWith("Outcome", StringComparison.Ordinal))
+        decision.ThenFailed("The work outcome is unknown.").ThenFailed(reason => reason.EndsWith("unknown.", StringComparison.Ordinal))
             .ThenNothingPersisted().ThenEffects().ThenNoWork();
         Assert.Throws<DurableTestException>(() => decision.ThenReplied(request, new Accepted()));
         var failure = Assert.Throws<DurableTestException>(() => decision.ThenFailed("RetriesExhausted"));
         Assert.Contains("RetriesExhausted", failure.Message);
-        Assert.Contains("OutcomeUnknown", failure.Message);
+        Assert.Contains("The work outcome is unknown.", failure.Message);
     }
 
     private sealed class FailingCompute : IComputeService

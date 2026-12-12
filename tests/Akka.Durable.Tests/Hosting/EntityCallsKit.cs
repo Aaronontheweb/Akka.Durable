@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
@@ -17,7 +15,7 @@ using Xunit;
 
 namespace Akka.Durable.Tests.Hosting;
 
-using CampaignRef = WorkflowRunRef<Invoice, CampaignFact, CampaignOutcome>;
+using CampaignRef = StepWorkflowRunRef<Invoice, CampaignFact, CampaignOutcome>;
 
 /// <summary>How a call from an entity to the campaign workflow goes wrong.</summary>
 public enum Break
@@ -98,7 +96,7 @@ internal sealed class ControlledTarget : ReceiveActor
             var kind = command switch
             {
                 RunStart => "start",
-                RunSignal { Signal: CampaignFact { Value: StopRequested } } => "cancel",
+                RunSignal { Signal: StopRequested } => "cancel",
                 RunSignal => "notify",
                 _ => throw new InvalidOperationException("Unexpected workflow request."),
             };
@@ -134,7 +132,7 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
     protected virtual EntityDefinition<BillingState, BillingCommand, BillingEvent> Entity => Billing.Definition;
 
     protected int WorkflowStarts => Host.Services.GetRequiredService<Observations>().Events
-        .Count(entry => entry.Event is RunStarted && entry.EntityType.Value == CampaignDelivery.BehindTransport.Name.Value);
+        .Count(entry => entry.Event is StepMoved && entry.EntityType.Value == CampaignDelivery.BehindTransport.Name.Value);
 
     protected CallControl Calls => Host.Services.GetRequiredService<CallControl>();
 
@@ -158,7 +156,7 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
             .WithCustomSerializer(BillingSerializer.CreateSerializerDetails)
             .WithDurableEntity(Entity with { Options = Options }, sharding);
 
-        builder.WithDurableWorkflow(CampaignDelivery.BehindTransport, sharding);
+        builder.WithStepWorkflow(CampaignDelivery.BehindTransport, sharding);
         builder.WithActors((system, _) =>
         {
             var route = WorkTargetRoute.Get(system, workflow: true, CampaignDelivery.BehindTransport.Name.Value);
@@ -179,10 +177,10 @@ public abstract class EntityCallsKit(ITestOutputHelper output) : DurableEntityTe
     protected CampaignRef Campaigns(string bill) =>
         CampaignDelivery.BehindTransport.Ref(Sys, Billing.CampaignOf(new EntityId(bill)));
 
-    protected Task<WorkflowRunStatus<CampaignOutcome>> CampaignOf(string bill) =>
+    protected Task<StepWorkflowStatus<Invoice, CampaignOutcome>> CampaignOf(string bill) =>
         Campaigns(bill).GetStatusAsync(AskCancellation(FirstAsk));
 
-    protected async Task AwaitCampaign(string bill, WorkflowRunState state, Action<WorkflowRunStatus<CampaignOutcome>>? check = null)
+    protected async Task AwaitCampaign(string bill, WorkflowRunState state, Action<StepWorkflowStatus<Invoice, CampaignOutcome>>? check = null)
     {
         var found = await Campaigns(bill).WaitForStatusAsync(status => status.State == state, AskCancellation(FirstAsk));
         check?.Invoke(found.State);

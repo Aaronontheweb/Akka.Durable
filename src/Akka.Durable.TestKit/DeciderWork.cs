@@ -117,12 +117,6 @@ public sealed partial class DeciderOutcome<TState, TCommand, TEvent>
         return this;
     }
 
-    /// <summary>Asserts that the decision starts the workflow at this id and with this input.</summary>
-    public DeciderOutcome<TState, TCommand, TEvent> Start<TInput, TSignal, TOutcome>(
-        WorkflowType<TInput, TSignal, TOutcome> workflow, WorkflowId id, TInput input)
-        where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
-        AssertStart((StoredStart)workflow.Start(id, input).Inspect());
-
     /// <summary>Asserts that the decision starts a step workflow at this id and with this initial step.</summary>
     public DeciderOutcome<TState, TCommand, TEvent> Start<
         [DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TStep,

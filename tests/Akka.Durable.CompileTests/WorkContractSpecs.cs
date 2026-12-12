@@ -79,10 +79,10 @@ public sealed class WorkContractSpecs
             public static IntentOutcome OnConfirmGaveUp(ConfirmCharge effect, WorkGaveUp failure) =>
                 new ChargeFailed(effect.Request, failure.Reason);
 
-            public static void SendSignal(WorkflowType<CardPayment, PaymentSignal, IntentEvent> workflow) =>
+            public static void SendSignal(StepWorkflow<CardPayment, PaymentSignal, NoMessage, IntentEvent> workflow) =>
                 workflow.Of(new WorkflowId("payment-1")).Signal(new VoidRequested());
 
-            public static WorkItem StartWorkflow(WorkflowType<CardPayment, PaymentSignal, IntentEvent> workflow) =>
+            public static WorkItem StartWorkflow(StepWorkflow<CardPayment, PaymentSignal, NoMessage, IntentEvent> workflow) =>
                 workflow.Start(new WorkflowId("payment-1"), new CardPayment());
         }
         """;
@@ -207,53 +207,6 @@ public sealed class WorkContractSpecs
         }
     }
 
-    private const string CallRace = """
-        // slopwatch-ignore: SW002 This source sample tests the durable-await compatibility API.
-        #pragma warning disable CS0618
-        using System;
-        using System.Threading.Tasks;
-        using Akka.Durable;
-
-        public sealed record CancelRequested;
-        public sealed record PaidByHand;
-        public readonly union InvoiceSignal(CancelRequested);
-        public interface ICharges { Task<int> StartCharge(string invoice); }
-
-        public sealed class ChargeCard(ICharges charges) : Workflow<string, InvoiceSignal, int>
-        {
-            protected override async Durable<int> Run(string invoice, WorkflowContext<InvoiceSignal> ctx)
-            {
-                var h = ctx.Start(() => charges.StartCharge(invoice), Retry.Once, gaveUp: failure => -1);
-                return (await ctx.Wait(h, until: DateTimeOffset.UnixEpoch)) switch
-                {
-                    WorkflowCallAnswered<int> answer => answer.Answer,
-                    WorkflowSignal<InvoiceSignal> signal => signal.Signal switch
-                    {
-                        CancelRequested => 0,
-                    },
-                    WorkflowDeadline => -2,
-                };
-            }
-        }
-        """;
-
-    [Fact]
-    public void Adding_a_signal_breaks_the_exhaustive_switch_over_a_call_race_signal()
-    {
-        Assert.Empty(Problems(Compile(CallRace).Compilation));
-        var extended = CallRace.Replace("InvoiceSignal(CancelRequested)", "InvoiceSignal(CancelRequested, PaidByHand)", StringComparison.Ordinal);
-        var diagnostic = Assert.Single(Problems(Compile(extended).Compilation));
-        Assert.Equal("CS8509", diagnostic.Id);
-        Assert.Contains("PaidByHand", diagnostic.GetMessage());
-    }
-
-    [Fact]
-    public void A_bounded_call_handle_requires_a_give_up_mapper()
-    {
-        var missing = CallRace.Replace(", gaveUp: failure => -1", "", StringComparison.Ordinal);
-        Assert.Contains(Problems(Compile(missing).Compilation), diagnostic => diagnostic.Id is "CS1503" or "CS7036");
-    }
-
     [Fact]
     public void A_step_work_answer_cannot_be_sent_as_a_signal()
     {
@@ -318,77 +271,4 @@ public sealed class WorkContractSpecs
 
     private static IEnumerable<Diagnostic> Problems(CSharpCompilation compilation) =>
         compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-
-    private const string Workflows = """
-        // slopwatch-ignore: SW002 This source sample tests the durable-await compatibility API.
-        #pragma warning disable CS0618
-        using System;
-        using System.Threading.Tasks;
-        using Akka.Durable;
-
-        public sealed record VoidRequested;
-        public sealed record InvoicePaid;
-        public sealed record RetryRequested;
-        public sealed record ChildCancel;
-        public sealed record CardCharged;
-        public sealed record CardDeclined;
-        public sealed record CardExpired;
-        public readonly union InvoiceSignal(VoidRequested, InvoicePaid);
-        public readonly union CardSignal(ChildCancel);
-        public readonly union CardOutcome(CardCharged, CardDeclined);
-
-        public sealed class Pay : Workflow<string, CardSignal, CardOutcome>
-        {
-            public static readonly WorkflowType<string, CardSignal, CardOutcome> Definition = Define<Pay>();
-
-            protected override async Durable<CardOutcome> Run(string input, WorkflowContext<CardSignal> ctx) =>
-                (await ctx.Wait()) switch { ChildCancel => new CardDeclined() };
-        }
-
-        public sealed class Invoice : Workflow<string, InvoiceSignal, bool>
-        {
-            public static readonly WorkflowType<string, InvoiceSignal, bool> Definition = Define<Invoice>();
-
-            protected override async Durable<bool> Run(string input, WorkflowContext<InvoiceSignal> ctx)
-            {
-                var payment = ctx.Start(Pay.Definition, input);
-                var first = await ctx.Wait(until: ctx.Now);
-                if (first.Value is WorkflowSignal<InvoiceSignal> received)
-                {
-                    return received.Signal switch { VoidRequested => false, InvoicePaid => true };
-                }
-                return (await payment) switch { CardCharged => true, CardDeclined => false };
-            }
-        }
-
-        public static class Sender
-        {
-            public static WorkItem TellInvoice() => Invoice.Definition.Of(new WorkflowId("invoice")).Signal(new InvoicePaid());
-            public static Task<WorkflowSignalStatus> SignalInvoice(WorkflowRunRef<string, InvoiceSignal, bool> run) =>
-                run.Signal(new InvoicePaid());
-        }
-        """;
-
-    [Fact]
-    public void A_workflow_and_its_callers_compile_with_exhaustive_switches_and_typed_signals()
-    {
-        var (compilation, _) = Compile(Workflows);
-        Assert.Empty(Problems(compilation));
-    }
-
-    [Theory]
-    [InlineData("union InvoiceSignal(VoidRequested, InvoicePaid)", "union InvoiceSignal(VoidRequested, InvoicePaid, RetryRequested)", "CS8509")]
-    [InlineData("union CardOutcome(CardCharged, CardDeclined)", "union CardOutcome(CardCharged, CardDeclined, CardExpired)", "CS8509")]
-    [InlineData(".Signal(new InvoicePaid())", ".Signal(new ChildCancel())", "CS1503")]
-    [InlineData("run.Signal(new InvoicePaid())", "run.Signal(new ChildCancel())", "CS1503")]
-    [InlineData("Workflow<string, InvoiceSignal, bool>", "Workflow<string, string, bool>", "CS0311")]
-    [InlineData("(await ctx.Wait()) switch { ChildCancel", "(await ctx.Wait()) switch { VoidRequested", "CS8121")]
-    public void Workflow_waits_and_sends_enforce_their_protocols(string before, string after, string error)
-    {
-        var position = Workflows.IndexOf(before, StringComparison.Ordinal);
-        Assert.True(position >= 0);
-        var source = string.Concat(Workflows.AsSpan(0, position), after, Workflows.AsSpan(position + before.Length));
-        var (compilation, _) = Compile(source);
-        Assert.Contains(Problems(compilation), problem => problem.Id == error);
-    }
 }

@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Actor;
 using Akka.Serialization;
 using Akka.Serialization.V2;
@@ -124,67 +122,52 @@ public sealed class CheckoutServices : ICheckoutServices
     }
 }
 
-public sealed class Checkout(ICheckoutServices services) : Workflow<PlaceOrder, CheckoutSignal, CheckoutOutcome>
+[AkkaSerializable(Manifest = "checkout-charging-v1")]
+public sealed record Charging([property: AkkaField(0)] string Order, [property: AkkaField(1)] int Total) : ICheckoutProtocol;
+
+[AkkaSerializable(Manifest = "checkout-needs-operator-v1")]
+public sealed record NeedsOperator([property: AkkaField(0)] string Order, [property: AkkaField(1)] string Error) : ICheckoutProtocol;
+
+[AkkaSerializable(Manifest = "checkout-reserve-v1")]
+public sealed record Reserve([property: AkkaField(0)] string Order) : ICheckoutProtocol;
+
+[AkkaSerializable(Manifest = "checkout-open-ticket-v1")]
+public sealed record OpenTicket([property: AkkaField(0)] string Order, [property: AkkaField(1)] string Error) : ICheckoutProtocol;
+
+[AkkaSerializable(Manifest = "checkout-reserve-result-v1")]
+public sealed record ReserveResult([property: AkkaField(0)] CheckoutFact Value) : ICheckoutProtocol;
+
+[AkkaSerializable(Manifest = "checkout-charge-result-v1")]
+public sealed record ChargeResult([property: AkkaField(0)] CheckoutFact Value) : ICheckoutProtocol;
+
+[AkkaSerializable(Manifest = "checkout-failure-v1")]
+public sealed record CheckoutFailure([property: AkkaField(0)] string Error) : ICheckoutProtocol;
+
+public readonly union CheckoutStep(PlaceOrder, Charging, NeedsOperator);
+public readonly union CheckoutAnswer(ReserveResult, ChargeResult, CheckoutFailure);
+
+public static class Checkout
 {
-    public static readonly WorkflowType<PlaceOrder, CheckoutSignal, CheckoutOutcome> Definition = Define<Checkout>("checkouts");
-
-    protected override async Durable<CheckoutOutcome> Run(PlaceOrder input, WorkflowContext<CheckoutSignal> ctx)
-    {
-        while (true)
-        {
-            var reserved = await ctx.Call(() => services.Reserve(input.Order, Durable.Delivery, Durable.Token),
-                Retry.Once, gaveUp: _ => new WorkStuck("reserve", WorkGiveUpReason.RetriesExhausted));
-            if (reserved is OutOfStock) return new OrderFailed("out of stock");
-            if (reserved is Reserved) break;
-            if (reserved is not WorkStuck failure) throw new InvalidOperationException("Expected a reserve answer.");
-
-            await ctx.Call(() => services.OpenTicket(input.Order, failure.What, Durable.Delivery, Durable.Token));
-            var signal = await ctx.Wait();
-            if (signal is OperatorSaidRetry) continue;
-            return signal switch
-            {
-                CancelRequested cancel => new OrderCancelled(cancel.Reason),
-                OperatorSaidAbandon => new OrderFailed("reservation failed"),
-                OperatorSaidRetry => throw new InvalidOperationException("The retry starts a new reservation."),
-            };
-        }
-
-        CheckoutOutcome result;
-        while (true)
-        {
-            var charged = await ctx.Call(() => services.Charge(input.Order, input.Total, Durable.Delivery, Durable.Token),
-                services.ChargePolicy, gaveUp: _ => new WorkStuck("charge", WorkGiveUpReason.RetriesExhausted));
-            var pending = await ctx.Wait(until: ctx.Now);
-            if (pending.Value is WorkflowSignal<CheckoutSignal> { Signal.Value: CancelRequested stopped })
-            {
-                result = new OrderCancelled(stopped.Reason);
-                break;
-            }
-            if (charged is Charged paid) return new OrderPlaced(paid.Charge);
-            if (charged is Declined declined)
-            {
-                result = new OrderFailed(declined.Reason);
-                break;
-            }
-            if (charged is not WorkStuck failure) throw new InvalidOperationException("Expected a charge answer.");
-
-            await ctx.Call(() => services.OpenTicket(input.Order, failure.What, Durable.Delivery, Durable.Token));
-            var signal = await ctx.Wait();
-            if (signal is OperatorSaidRetry) continue;
-            result = signal switch
-            {
-                CancelRequested cancel => new OrderCancelled(cancel.Reason),
-                OperatorSaidAbandon => new OrderFailed("charge failed"),
-                OperatorSaidRetry => throw new InvalidOperationException("The retry starts a new charge."),
-            };
-            break;
-        }
-
-        while (true)
-        {
-            var answer = await ctx.Call(() => services.Undo(input.Order, Durable.Delivery, Durable.Token));
-            if (answer is Undone) return result;
-            if (answer is not UndoRefused) throw new InvalidOperationException("Expected an undo answer.");
-        }
-    }
+    public static readonly StepWorkflow<CheckoutStep, CheckoutSignal, CheckoutAnswer, CheckoutOutcome> Definition =
+        new(new WorkflowName("checkouts"), steps => steps
+            .Step<PlaceOrder>(enter: order => Work.Issue(new Reserve(order.Order)),
+                on: on => on.Answer<ReserveResult>((step, answer, ctx) => answer.Value is Reserved
+                        ? ctx.Go(new Charging(step.Order, step.Total))
+                        : ctx.Finish(new OrderFailed("out of stock")))
+                    .Answer<CheckoutFailure>((step, answer, ctx) => ctx.Go(new NeedsOperator(step.Order, answer.Error))))
+            .Step<Charging>(enter: step => Work.Issue(step), on: on =>
+                on.Answer<ChargeResult>((_, answer, ctx) => answer.Value is Charged paid
+                    ? ctx.Finish(new OrderPlaced(paid.Charge))
+                    : ctx.Finish(new OrderFailed("charge declined"))))
+            .Step<NeedsOperator>(enter: step => Work.Issue(new OpenTicket(step.Order, step.Error)),
+                on: on => on.Signal<OperatorSaidAbandon>((_, _, ctx) => ctx.Finish(new OrderFailed("reservation failed"))))
+            .InEveryStep(on => on.Ignore<OperatorSaidAbandon>().Ignore<OperatorSaidRetry>()
+                .Signal<CancelRequested>((_, cancel, ctx) => ctx.Finish(new OrderCancelled(cancel.Reason)))),
+            effects => effects
+                .Effect((ICheckoutServices service, Reserve reserve) => service.Reserve(reserve.Order, Durable.Delivery, Durable.Token),
+                    answer: (_, value) => new ReserveResult(value),
+                    gaveUp: (_, failure) => new CheckoutFailure(failure.Error), retry: Retry.Once)
+                .Effect((ICheckoutServices service, Charging charge) => service.Charge(charge.Order, charge.Total, Durable.Delivery, Durable.Token),
+                    answer: (_, value) => new ChargeResult(value))
+                .Effect((ICheckoutServices service, OpenTicket ticket) => service.OpenTicket(ticket.Order, ticket.Error, Durable.Delivery, Durable.Token)));
 }

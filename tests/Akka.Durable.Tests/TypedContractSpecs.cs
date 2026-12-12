@@ -140,7 +140,7 @@ public sealed class TypedContractSpecs
             using Akka.Durable.Tests.Fixtures.Checkouts;
             public static class Reader
             {
-                public static int Read(WorkflowRunStatus<CheckoutOutcome> status) => status.Outcome switch { {{arms}} };
+                public static int Read(StepWorkflowStatus<PlaceOrder, CheckoutOutcome> status) => status.Outcome switch { {{arms}} };
             }
             """);
 

@@ -43,9 +43,10 @@ public sealed class HostedEntityAndWorkflowGiveUpSpecs(ITestOutputHelper output)
         Services.ReserveAnswer = _ => Task.FromException<CheckoutFact>(new InvalidOperationException("offline"));
         var checkout = CheckoutRef("w1");
         await checkout.Start(new PlaceOrder("w1", 100), AskCancellation());
-        var waiting = await checkout.WaitForStatusAsync(s => s.Operation?.Kind == "Wait", AskCancellation());
-        Assert.Equal("offline", waiting.State.History.Single(step => step.AnswerKind == WorkflowAnswerKind.GaveUp).ReadAnswer());
-        Assert.Equal(["reserve", "ticket"], Services.Issued.Select(call => call.Operation));
+        var waiting = await checkout.WaitForStatusAsync(s => s.Step.Value is NeedsOperator, AskCancellation());
+        Assert.Equal("offline", Assert.IsType<NeedsOperator>(waiting.State.Step.Value).Error);
+        await AwaitAssertAsync(() => Assert.Equal(["reserve", "ticket"], Services.Issued.Select(call => call.Operation)),
+            cancellationToken: TestCancellation);
         await checkout.Signal(new OperatorSaidAbandon(), "abandon", AskCancellation());
         Assert.Equal(new OrderFailed("reservation failed"), (await checkout.WaitForOutcome(AskCancellation())).Value);
     }

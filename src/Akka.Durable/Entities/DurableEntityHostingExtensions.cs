@@ -131,9 +131,7 @@ public static class DurableEntityHostingExtensions
     internal sealed class SurfaceSources
     {
         public Dictionary<string, EntitySurface> Entities { get; } = new(StringComparer.Ordinal);
-        public Dictionary<string, (Type Implementation, bool HasExplicitName)> Workflows { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (StepEngine Engine, Func<Type, string?> Manifest)> StepWorkflows { get; } = new(StringComparer.Ordinal);
-        public HashSet<Type> Containers { get; } = [];
     }
 
     private static readonly ConditionalWeakTable<AkkaConfigurationBuilder, SurfaceSources> Sources = new();

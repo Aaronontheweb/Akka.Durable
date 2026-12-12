@@ -52,7 +52,7 @@ public sealed class WorkflowDeliveryIdentitySpecs(ITestOutputHelper output) : Ch
         await checkout.WaitForOutcome(AskCancellation());
 
         Assert.Equal(
-            [new WorkDelivery("workflow/checkouts/c-9/1", 1), new WorkDelivery("workflow/checkouts/c-9/2", 1)],
+            [new WorkDelivery("checkouts/c-9/2", 1), new WorkDelivery("checkouts/c-9/5", 1)],
             Services.Issued.Select(call => call.Delivery));
     }
 }

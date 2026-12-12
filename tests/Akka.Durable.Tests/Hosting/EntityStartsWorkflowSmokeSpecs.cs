@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Fixtures.Campaigns;
@@ -20,7 +18,7 @@ public sealed class EntityStartsWorkflowSmokeSpecs(ITestOutputHelper output) : E
     public async Task A_start_reaches_the_workflow()
     {
         await Issue("b1");
-        await AwaitCampaign("b1", WorkflowRunState.Running, status => Assert.Equal("WaitUntil", status.Operation?.Kind));
+        await AwaitCampaign("b1", WorkflowRunState.Running, status => Assert.Equal(FarAway, status.NextWake));
     }
 
     [Fact]
@@ -72,7 +70,7 @@ public sealed class EntityUsesUnhostedWorkflowSmokeSpecs
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             bill.Ask(new IssueBill(DateTimeOffset.UtcNow.AddDays(1)), ct));
         Assert.Contains("campaigns", ex.Message);
-        Assert.Contains("WithDurableWorkflow", ex.Message);
+        Assert.Contains("WithStepWorkflow", ex.Message);
         Assert.False((await bill.GetStateAsync(ct)).State.Issued);
         Assert.Empty(await bill.GetPendingWorkAsync(ct));
         await host.StopAsync(ct);

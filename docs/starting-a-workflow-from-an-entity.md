@@ -2,25 +2,25 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-An entity can record a start with its own events. Give the workflow an explicit name and choose a run ID from the decision. A retry reaches the same run. The host checks the target and its dependencies before accepting the decision.
+An entity can record a start with its own events. Give the workflow an explicit name and choose a run ID from the decision. A retry reaches the same run. The host checks the target and its payload before accepting the decision.
 
-Use `CollectInvoice.Definition.Start(runId, input)` when the start acknowledgement is enough. To use the workflow's outcome, issue an effect and register its start in the definition constructor with `effects:`.
+Use `CardPaymentWorkflow.Definition.Start(runId, initialStep)` when the start acknowledgement is enough. To use the workflow's outcome, issue an effect and register its start in the definition constructor with `effects:`.
 
 ```csharp
 effects: e => e
-    .WorkflowEffect((StartCollection effect) =>
-            CollectInvoice.Definition.StartWithOutcome(new WorkflowId(effect.RunId), effect.Input),
-        answer: (effect, outcome) => new CollectionEnded(effect.RunId, outcome))
+    .WorkflowEffect((StartPayment effect) =>
+            CardPaymentWorkflow.Definition.StartWithOutcome(new WorkflowId(effect.RunId), effect.Input),
+        answer: (effect, outcome) => new PaymentEnded(effect.RunId, outcome))
 ```
 
-The effect stays pending until the workflow has an outcome. Handle `CollectionEnded` in `OnOutcome`.
+The effect stays pending until the workflow has an outcome. Handle `PaymentEnded` in `OnOutcome`.
 
 ## Send a signal
 
-Use `Of(id).Signal(signal)` to record a signal. The workflow accepts only its own signal type. Work uses its delivery ID as the signal ID, so retries do not insert extra signals.
+Use `Of(id).Signal(signal)` to record a signal. The workflow accepts its declared signal type. Work uses its delivery ID as the signal ID, so a retry does not decide the signal again.
 
 ```csharp
-ctx.Then(RemindInvoice.Definition.Of(campaignId).Signal(close,
+ctx.Then(CardPaymentWorkflow.Definition.Of(runId).Signal(new CancelRequested(reason),
     whenNotStarted: SignalWhenNotStarted.Acknowledge));
 ```
 
@@ -43,7 +43,6 @@ ctx.Persist(new InvoiceVoided(reason))
 | --- | --- |
 | `Accepted` | `delivered` |
 | `Duplicate` | `delivered` |
-| `Parked` (durable await) | `delivered` |
 | `Closed` | `notDelivered` |
 | `NotStarted` (with `SignalWhenNotStarted.Acknowledge`) | `notDelivered` |
 
@@ -55,10 +54,10 @@ Use the full effect form when you need the status itself, such as when `Accepted
 
 ```csharp
 effects: e => e
-    .Effect((EffectContext target, StopCollection effect) =>
-            target.Signal(CollectInvoice.Definition.Of(new WorkflowId(effect.RunId)),
+    .Effect((EffectContext target, StopPayment effect) =>
+            target.Signal(CardPaymentWorkflow.Definition.Of(new WorkflowId(effect.RunId)),
                 effect.Signal, SignalWhenNotStarted.Acknowledge),
         answer: (_, status) => new StopDelivered(status))
 ```
 
-For a step workflow, `Accepted` means the current step decided the signal. For durable await, `Accepted` and `Parked` confirm that the signal is in the inbox.
+`Accepted` means the current step decided the signal. `Duplicate` means the run already stored the signal ID.

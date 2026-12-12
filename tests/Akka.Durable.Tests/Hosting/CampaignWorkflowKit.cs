@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
@@ -29,10 +27,10 @@ public abstract class CampaignWorkflowKit(ITestOutputHelper output) : DurableEnt
                 cluster.Join(cluster.SelfAddress);
             });
         builder.WithCustomSerializer(CampaignSerializer.CreateSerializerDetails)
-            .WithDurableWorkflow(CampaignDelivery.Definition, Sharded ? new ShardedHosting() : null);
+            .WithStepWorkflow(CampaignDelivery.Definition, Sharded ? new ShardedHosting() : null);
     }
 
-    protected WorkflowRunRef<Invoice, CampaignFact, CampaignOutcome> CampaignRef(string id) =>
+    protected StepWorkflowRunRef<Invoice, CampaignFact, CampaignOutcome> CampaignRef(string id) =>
         CampaignDelivery.Definition.Ref(Sys, new WorkflowId(id));
 
     protected static Invoice InvoiceDue(string id, DateTimeOffset at) => new(id, at,
@@ -56,7 +54,7 @@ public abstract class CampaignWorkflowKit(ITestOutputHelper output) : DurableEnt
 /// Reminder storage in memory, whose writes of new reminders fail while <see cref="Failing"/> is set. It counts
 /// the writes and the deliveries of each entity's reminders.
 /// </summary>
-public sealed class SwitchableReminderStorage : IConditionalReminderMutationStorage
+public class LegacyReminderStorage : IConditionalReminderMutationStorage
 {
     private readonly InMemoryReminderStorage _inner = new();
     private readonly ConcurrentDictionary<string, int> _writes = new();
@@ -172,3 +170,5 @@ public sealed class SwitchableReminderStorage : IConditionalReminderMutationStor
         IEnumerable<ReminderAcknowledgement> acknowledgements, CancellationToken ct = default) =>
         _inner.AcknowledgeRemindersAsync(acknowledgements, ct);
 }
+
+public sealed class SwitchableReminderStorage : LegacyReminderStorage, IReminderRetryPolicyStorage;

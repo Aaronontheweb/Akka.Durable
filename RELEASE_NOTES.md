@@ -1,3 +1,26 @@
+#### 0.2.0-beta.1 December 12th 2026 ####
+
+- Step workflows replace the durable await engine. See [Migrate to 0.2](docs/migrating-to-0.2.md#move-to-beta1).
+- The F# package is removed. Use the core package and Akka.NET Serialization V2 for F#.
+- `DecisionContext.DeliveryId` is removed. Carry an ID in the command if its handler needs to recognize a repeat.
+- The `additionalAssemblies` parameters on `DurableSurface` are removed.
+- The TestKit's `WorkflowRun` and `WorkflowHistory` APIs are removed. Use `StepScenario` for step decisions.
+- Workflow `Until` and `Watch` use `StepWorkflowStatus<TStep, TOutcome>`.
+- `Step(...)` places the new `wakeAt:` argument before `on:`. Use `wakeAt:` for an absolute wake time.
+- The `Parked` run and signal statuses and the `AlreadyParked` start result are removed.
+- An ignored signal stores its ID if it has one. A repeat returns `Duplicate`.
+- `WorkGaveUp.Error` always has a value.
+- Step status shows pending work and retries.
+- `StepScenario.WhenGaveUp` runs an effect's give-up mapper.
+- Step manifests can use any positive version in `-vN`.
+- New one-off timers retry until acknowledged, cancelled or expired by the delivery window.
+
+**Fixes**
+
+- When several work items give up together, the entity decides them one at a time. Before, a step could be entered twice and issue its work twice.
+- If the journal rejects the record of a new attempt, the next wake tries it again. Before, the retries stopped until the entity restarted.
+- `NextWake` keeps the original due time after a refused wake and a restart.
+
 #### 0.2.0-alpha.12 December 11th 2026 ####
 
 **Fixes**
@@ -76,7 +99,7 @@
 
 * **Stored name attributes.** Replace `[DurableOperation]` and `[DurableContinuation]` with `[Durable("name")]`. Keep each name and signature so stored entity work still resolves. The attribute is optional. Methods without it keep their CLR names. Duplicate pins fail at host start, including on hosts that register only workflows.
 * **Parked run results.** Add `AlreadyParked` to exhaustive switches on `StartResult<TOutcome>`. `Start` returns this case for an existing parked run. `Signal` returns `WorkflowSignalStatus.Parked` after saving the signal. It keeps one inbox entry per signal ID. The run can consume the signal after release.
-* **Pinned workflow call keys.** A pinned call uses the stored name and signature as its identity. Alpha.6 keys also carried the CLR service. Most of those keys replay as written. If an old pin starts with its service's full CLR name followed by a dot, finish those runs before upgrading or use a read event adapter to clear the CLR service from the stored key. See [Workflow versioning](docs/workflow-versioning.md).
+* **Pinned workflow call keys.** A pinned call uses the stored name and signature as its identity. Alpha.6 keys also carried the CLR service. Most of those keys replay as written. If an old pin starts with its service's full CLR name followed by a dot, finish those runs before upgrading or use a read event adapter to clear the CLR service from the stored key.
 
 **Entity hosting and upgrade checks**
 
@@ -92,7 +115,7 @@
 * **Wait again on a call.** A signal or deadline leaves the call running. Wait again on the same handle to get its answer. The answer keeps the call's step and each signal or deadline that wins gets its own step. C# and F# support the same waits.
 * **Stop retries explicitly.** Await `handle.Stop()` to remove the call's wake and record the stop. A wait on a stopped handle fails with the call's step number. Returning from `Run` stops unanswered handles that the workflow waited on. A refused removal fails the operation. An unused handle still fails completion.
 
-**What you change from 0.2.0-alpha.5.** Add `await handle.Stop()` to signal or deadline branches that abandon a call. Wait again on the same handle when the call should finish. Keep existing plain calls and their expressions. Upgrade every workflow host before writing the new handle waits and stops. Alpha.6 parks on the retired `CallSignal` and `CallDeadline` answers. These answers never reached production. See [Workflow versioning](docs/workflow-versioning.md).
+**What you change from 0.2.0-alpha.5.** Add `await handle.Stop()` to signal or deadline branches that abandon a call. Wait again on the same handle when the call should finish. Keep existing plain calls and their expressions. Upgrade every workflow host before writing the new handle waits and stops. Alpha.6 parks on the retired `CallSignal` and `CallDeadline` answers. These answers never reached production.
 
 #### 0.2.0-alpha.5 December 6th 2026 ####
 
@@ -100,7 +123,7 @@
 * **Release a parked run.** An operator can accept the new key for a specific run and step. A read adapter can make the same key change across runs.
 * **Read newer journals.** A reader parks when it finds an unknown step or answer kind and reports the step.
 
-**What you change from 0.2.0-alpha.4.** Keep existing plain calls. Where a workflow needs a signal during a retry, keep the call expression and put it in `ctx.Start`. Wait on its handle and handle each result. Upgrade the workflow hosts before writing race winners or key approvals. See [Workflow versioning](docs/workflow-versioning.md) for the card charge and call rename examples.
+**What you change from 0.2.0-alpha.4.** Keep existing plain calls. Where a workflow needs a signal during a retry, keep the call expression and put it in `ctx.Start`. Wait on its handle and handle each result. Upgrade the workflow hosts before writing race winners or key approvals.
 
 #### 0.2.0-alpha.4 December 6th 2026 ####
 

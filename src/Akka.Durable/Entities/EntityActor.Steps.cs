@@ -14,17 +14,16 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
     private void RestoreStepWake()
     {
-        if (StepState is not { Step: { } step, Finished: null } state || !_definition.StepWorkflow!.HasWait(step))
+        if (StepState is not { Step: { } step, Finished: null } state || !_definition.StepWorkflow!.HasWake(step))
             return;
 
         RunWhileStashing(async () =>
         {
             var key = new ReminderKey(StepWake.Key(state.Entry));
             var reminders = await Reminders.ListRemindersAsync(_lifetime.Token);
-            _stepWakeDue = reminders.Reminders.FirstOrDefault(reminder => reminder.Key == key)?.When;
+            _stepWakeDue = reminders.Reminders.FirstOrDefault(reminder => reminder.Key == key)?.DueTimeUtc;
         });
     }
-
 
     private void StartStepRun(RunStart request, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {
@@ -37,13 +36,10 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
         try
         {
-            if (request.Parent is not null)
-                throw new InvalidOperationException("Step workflows cannot start as child workflows.");
-            var first = WorkValues.Decode(request.Input) ?? throw new ArgumentException("A first step record is required.");
+            var first = request.Input ?? throw new ArgumentException("A first step record is required.");
             _definition.StepWorkflow!.RequireInitial(first);
             var plan = PlanStep(new(StepDecisionKind.Go, first), null, state, _timeProvider.Now);
-            Commit(plan.Decision, origin, reminder: null, Trigger.WithHeaders(headers), plan.Records,
-                then: () => origin.Tell(new RunStartReply(true), Self));
+            Commit(WithReply(plan.Decision, new RunStartReply(true)), origin, reminder: null, Trigger.WithHeaders(headers), plan.Records);
         }
         catch (Exception error)
         {
@@ -54,7 +50,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
     private void SignalStepRun(RunSignal request, IActorRef origin, ImmutableDictionary<string, string>? headers)
     {
         var state = StepState;
-        if (state.Seen.Contains(request.Id))
+        if (request.Id is { } id && state.Seen.Contains(id))
         {
             origin.Tell(new RunSignalReply(WorkflowSignalStatus.Duplicate), Self);
             return;
@@ -69,19 +65,19 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
         try
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(request.Id);
-            var signal = WorkValues.Decode(request.Signal) ?? throw new ArgumentException("A signal record is required.");
+            if (request.Id is not null) ArgumentException.ThrowIfNullOrWhiteSpace(request.Id);
+            var signal = request.Signal ?? throw new ArgumentException("A signal record is required.");
             var now = _timeProvider.Now;
             var decision = _definition.StepWorkflow!.Signal(state.Step, signal, new StepContext(now));
-            if (decision.Kind == StepDecisionKind.Ignore)
+            if (decision.Kind == StepDecisionKind.Ignore && request.Id is null)
             {
                 origin.Tell(new RunSignalReply(WorkflowSignalStatus.Accepted), Self);
                 return;
             }
 
             var plan = PlanStep(decision, request.Id, state, now);
-            Commit(plan.Decision, origin, reminder: null, Trigger.WithHeaders(headers), plan.Records,
-                then: () => origin.Tell(new RunSignalReply(WorkflowSignalStatus.Accepted), Self));
+            Commit(WithReply(plan.Decision, new RunSignalReply(WorkflowSignalStatus.Accepted)), origin, reminder: null,
+                Trigger.WithHeaders(headers), plan.Records);
         }
         catch (Exception error)
         {
@@ -89,10 +85,13 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         }
     }
 
-    private void WakeStepRun(StepWake wake, ReminderEnvelope envelope)
+    private static Handled<TCommand, TEvent> WithReply(Handled<TCommand, TEvent> decision, object reply) =>
+        decision with { Effects = decision.Effects.Add(new ReplyEffect(reply)) };
+
+    private void WakeStepRun(Guid entry, ReminderEnvelope envelope)
     {
         var state = StepState;
-        if (state.Step is null || state.Finished is not null || state.Entry != wake.Entry)
+        if (state.Step is null || state.Finished is not null || state.Entry != entry)
         {
             AckReminder(envelope);
             return;
@@ -100,11 +99,11 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
 
         try
         {
-            var headers = FireTimer(envelope.Key.Name);
+            var trigger = Trigger.ForWake(envelope.Key.Name, FireTimer(envelope.Key.Name));
             var now = _timeProvider.Now;
             var decision = _definition.StepWorkflow!.Wake(state.Step, new StepContext(now));
             var plan = PlanStep(decision, signalId: null, state, now);
-            Commit(plan.Decision, Context.System.DeadLetters, envelope, Trigger.ForWake(envelope.Key.Name, headers), plan.Records);
+            Commit(plan.Decision, Context.System.DeadLetters, envelope, trigger, plan.Records);
         }
         catch (Exception error)
         {
@@ -128,7 +127,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         IStepEvent? change = null;
         if (decision.Kind is StepDecisionKind.Go or StepDecisionKind.Finish)
         {
-            if (state.Step is { } previous && workflow.HasWait(previous))
+            if (state.Step is { } previous && workflow.HasWake(previous))
                 effects.Add(new CancelTimerEffect(StepWake.Key(state.Entry)));
 
             // Go and Finish retire the old entry. Only Stay keeps its work.
@@ -143,7 +142,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 var next = decision.Value!;
                 var entry = Guid.NewGuid();
                 var plan = workflow.Enter(next);
-                if (plan.Wait is { } wait)
+                if (plan.WakeAt is { } wakeAt)
+                    effects.Add(new ScheduleEffect(StepWake.Key(entry), TimeSpan.Zero, new StepWake(entry)) { DueAt = wakeAt });
+                else if (plan.Wait is { } wait)
                     effects.Add(new ScheduleEffect(StepWake.Key(entry), wait, new StepWake(entry)));
                 foreach (var work in plan.Work)
                     effects.Add(new WorkEffect(work));
@@ -154,6 +155,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 break;
             case StepDecisionKind.Finish:
                 change = new StepFinished(decision.Value!, now, signalId);
+                break;
+            case StepDecisionKind.Ignore when signalId is not null:
+                change = new StepSignalIgnored(signalId);
                 break;
         }
 

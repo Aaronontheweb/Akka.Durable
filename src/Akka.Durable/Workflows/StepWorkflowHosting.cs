@@ -19,9 +19,9 @@ public static class StepWorkflowHosting
     {
         ArgumentNullException.ThrowIfNull(workflow);
         var name = new EntityTypeName(workflow.Name.Value);
-        WorkflowHosting.ClaimName(builder, name.Value);
-        DurableEntityHostingExtensions.SurfaceSourcesFor(builder).StepWorkflows.Add(name.Value,
-            (workflow.Engine, EffectNames.ExplicitManifest));
+        if (!DurableEntityHostingExtensions.SurfaceSourcesFor(builder).StepWorkflows.TryAdd(name.Value,
+                (workflow.Engine, EffectNames.ExplicitManifest)))
+            throw new InvalidOperationException($"Workflow [{name.Value}] is registered twice. Choose a unique workflow name.");
         ReminderMessageTypes.Register<StepWake>();
 
         builder.WithActors((system, _, resolver) =>

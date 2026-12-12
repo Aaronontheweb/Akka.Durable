@@ -1,14 +1,8 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Durable.TestKit;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Hosting;
 using Akka.Hosting;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.DependencyInjection;
-using System.Reflection;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Akka.Durable.Tests;
@@ -19,14 +13,28 @@ public sealed class DurableSurfaceSpecs
     public void Discovery_lists_entity_effects_and_outcomes_and_keeps_workflow_rows()
     {
         var application = Builder().WithDurableEntity(Counter.Definition)
-            .WithDurableWorkflow(WorkflowHistorySpecs.Original.Definition);
+            .WithStepWorkflow(Fixtures.Campaigns.CampaignDelivery.Definition);
         var text = DurableSurface.Generate(application);
         Assert.Contains("entity \"counter\" effect	\"counter-compute-v1\"	explicit", text);
         Assert.Contains($"answer={typeof(CounterOutcome).FullName}; gaveUp={typeof(CounterOutcome).FullName}", text);
-        Assert.Contains("workflow	\"history-test\"	explicit", text);
-        Assert.Contains("workflow \"history-test\" operation	\"history.read\"	explicit", text);
+        Assert.Contains("step workflow	\"campaigns\"	explicit", text);
+        Assert.Contains("step workflow \"campaigns\" step	\"campaign-invoice-v1\"	explicit", text);
         Assert.DoesNotContain("continuation	", text);
-        Assert.DoesNotContain("unresolved: " + typeof(WorkflowHistorySpecs.Original).FullName, text);
+    }
+
+    [Fact]
+    public void A_step_payload_can_use_a_second_manifest_version()
+    {
+        using var directory = new Scratch();
+        var approval = Path.Combine(directory.Path, "durable.approved.txt");
+        var workflow = new StepWorkflow<TimedStep, NoMessage, NoMessage, CheckedRun>(
+            new WorkflowName("approved-step"), steps => steps.Step<TimedStep>(final: true));
+        var application = Builder().WithStepWorkflow(workflow);
+        var surface = DurableSurface.Generate(application);
+        Assert.Contains("step workflow \"approved-step\" step\t\"timed-step-v2\"\texplicit", surface);
+        File.WriteAllText(approval, surface);
+
+        DurableSurface.Verify(application, approval);
     }
 
     [Fact]
@@ -50,7 +58,8 @@ public sealed class DurableSurfaceSpecs
         using var directory = new Scratch();
         var approval = Path.Combine(directory.Path, "durable.approved.txt");
         var application = Builder().WithDurableEntity(Counter.Definition)
-            .WithDurableWorkflow(FinishingCardCharge.Definition);
+            .WithStepWorkflow(new StepWorkflow<Unversioned, NoMessage, NoMessage, Unversioned>(
+                new WorkflowName("unversioned"), steps => steps.Step<Unversioned>(final: true)));
         var text = DurableSurface.Generate(application);
         var original = Assert.Single(text.Split('\n'), line =>
             line.StartsWith("entity \"counter\" effect	\"counter-compute-v1\"	", StringComparison.Ordinal));
@@ -61,7 +70,7 @@ public sealed class DurableSurfaceSpecs
 
         var strict = Assert.Throws<DurableTestException>(() =>
             DurableSurface.Verify(application, approval));
-        Assert.Contains($"Pass a stable name to Define for workflow {typeof(FinishingCardCharge).FullName}", strict.Message);
+        Assert.Contains("step Unversioned needs an explicit manifest ending in -v followed by a positive integer", strict.Message);
 
         var changed = original.Replace(typeof(CounterOutcome).FullName!, "OldAnswer", StringComparison.Ordinal);
         var removed = original.Replace("counter-compute-v1", "counter-removed-v1", StringComparison.Ordinal);
@@ -151,78 +160,7 @@ public sealed class DurableSurfaceSpecs
         Assert.Contains("Retired name 'counter-compute-v1' cannot be used with signature", error.Message);
     }
 
-    [Theory]
-    [InlineData("unrelated fixture on disk", false, false)]
-    [InlineData("pinned operation on disk", true, false)]
-    [InlineData("unrelated fixture loaded from a stream", false, true)]
-    [InlineData("pinned operation loaded from a stream", true, true)]
-    public void A_partial_assembly_only_reports_missing_types_that_can_hide_a_stored_name(string caseName, bool pinned, bool fromStream)
-    {
-        using var directory = new Scratch();
-        using var dependency = new MemoryStream();
-        var references = new[] { typeof(object).Assembly, Assembly.Load("System.Runtime"), typeof(DurableAttribute).Assembly }
-            .Distinct().Select(assembly => MetadataReference.CreateFromFile(assembly.Location)).ToList();
-        Compile("UnavailableSurfaceDependency", "public class MissingBase { }", references, dependency);
-        references.Add(MetadataReference.CreateFromImage(dependency.ToArray()));
-        var path = Path.Combine(directory.Path, "partial-surface.dll");
-        using (var file = File.Create(path))
-        {
-            var marker = pinned ? """[Akka.Durable.Durable("missing.pin")]""" : "";
-            Compile("PartialSurface", $$"""
-                public class FixtureWithMissingBase : MissingBase
-                {
-                    {{marker}}
-                    public int Read() => 0;
-                }
-                public class AvailableService
-                {
-                    [Akka.Durable.Durable("available.pin")]
-                    public int Read() => 1;
-                }
-                """, references, file);
-        }
-        var context = new AssemblyLoadContext(caseName, isCollectible: true);
-        try
-        {
-            using var stream = File.OpenRead(path);
-            var assembly = fromStream ? context.LoadFromStream(stream) : context.LoadFromAssemblyPath(path);
-            var dependencyLoads = 0;
-            context.Resolving += (_, name) =>
-            {
-                if (name.Name == "UnavailableSurfaceDependency") ++dependencyLoads;
-                return null;
-            };
-            var application = Builder().WithDurableWorkflow(WorkflowHistorySpecs.Original.Definition);
-            var surface = DurableSurface.Generate(application, assembly);
-            Assert.Contains("\"available.pin\"", surface);
-            if (pinned)
-            {
-                Assert.Contains("Skipped 'FixtureWithMissingBase.Read'", surface);
-                var approval = Path.Combine(directory.Path, "durable.approved.txt");
-                File.WriteAllText(approval, surface);
-                var error = Assert.Throws<DurableTestException>(() =>
-                    DurableSurface.Verify(application, approval, false, assembly));
-                Assert.Contains("may hide a stored workflow name", error.Message);
-            }
-            else
-            {
-                Assert.DoesNotContain("Skipped", surface);
-                Assert.Equal(0, dependencyLoads);
-                Assert.Throws<ReflectionTypeLoadException>(() => assembly.GetTypes());
-            }
-        }
-        finally
-        {
-            context.Unload();
-        }
-    }
-
-    private static void Compile(string name, string source, IEnumerable<MetadataReference> references, Stream output)
-    {
-        var result = CSharpCompilation.Create(name, [CSharpSyntaxTree.ParseText(source)], references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).Emit(output);
-        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-    }
+    private sealed record Unversioned;
 
     private static AkkaConfigurationBuilder Builder() => new(new ServiceCollection(), "durable-surface");
 
@@ -230,8 +168,6 @@ public sealed class DurableSurfaceSpecs
     {
         public string Path { get; } = Directory.CreateTempSubdirectory().FullName;
 
-        // An assembly loaded from a path stays mapped until its collectible context is collected,
-        // and Windows does not delete a mapped file. Leave the temporary directory there.
         public void Dispose()
         {
             try

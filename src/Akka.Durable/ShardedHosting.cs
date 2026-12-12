@@ -4,7 +4,7 @@ namespace Akka.Durable;
 
 /// <summary>
 /// Hosts a durable entity type or workflow type in an Akka.Cluster.Sharding region. Pass it to
-/// <c>WithDurableEntity</c> or <c>WithDurableWorkflow</c>. Without it, the type is hosted in a local host
+/// <c>WithDurableEntity</c> or <c>WithStepWorkflow</c>. Without it, the type is hosted in a local host
 /// actor in this process.
 /// </summary>
 /// <remarks>

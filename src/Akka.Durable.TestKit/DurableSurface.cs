@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -15,30 +14,29 @@ public static class DurableSurface
     private const string ReasonPlaceholder = "<reason>";
     private static readonly Regex Retirement = new(
         "^retired:[ \\t]+(?<name>\"(?:\\\\.|[^\"\\\\])*\"|[^\"\\s]+)[ \\t]+(?<signature>.+?)[ \\t]+#[ \\t]*(?<reason>.*)$");
-    /// <summary>Reads compiled methods from the configured entities, workflows and application assemblies.</summary>
-    public static string Generate(AkkaConfigurationBuilder application, params Assembly[] additionalAssemblies) =>
-        Discover(application, additionalAssemblies).Text;
+    /// <summary>Reads stored names from the configured entities and step workflows.</summary>
+    public static string Generate(AkkaConfigurationBuilder application) =>
+        Discover(application).Text;
 
     /// <summary>
     /// Checks that approved names and signatures still exist. Writes the current surface to
     /// <c>&lt;approvedPath&gt;.received</c> when the text differs, including when it only adds entries.
     /// </summary>
-    public static void Verify(AkkaConfigurationBuilder application, string approvedPath, bool requireExplicitNames = true,
-        params Assembly[] additionalAssemblies) =>
-        Verify(application, approvedPath, [], requireExplicitNames, additionalAssemblies);
+    public static void Verify(AkkaConfigurationBuilder application, string approvedPath, bool requireExplicitNames = true) =>
+        Verify(application, approvedPath, [], requireExplicitNames);
 
     /// <summary>
     /// Verifies the surface and checks that the approved file retains entries from a trusted earlier approval.
     /// Pass the path to the approved file from the target branch or the last release.
     /// </summary>
     public static void Verify(AkkaConfigurationBuilder application, string approvedPath, string previousApprovedPath,
-        bool requireExplicitNames = true, params Assembly[] additionalAssemblies) =>
-        Verify(application, approvedPath, File.ReadAllLines(previousApprovedPath), requireExplicitNames, additionalAssemblies);
+        bool requireExplicitNames = true) =>
+        Verify(application, approvedPath, File.ReadAllLines(previousApprovedPath), requireExplicitNames);
 
     private static void Verify(AkkaConfigurationBuilder application, string approvedPath, string[] previousLines,
-        bool requireExplicitNames, Assembly[] additionalAssemblies)
+        bool requireExplicitNames)
     {
-        var current = Discover(application, additionalAssemblies);
+        var current = Discover(application);
         var received = approvedPath + ".received";
         var approved = File.Exists(approvedPath) ? File.ReadAllLines(approvedPath) : null;
         var lines = current.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -75,13 +73,7 @@ public static class DurableSurface
         else if (File.Exists(received))
             File.Delete(received);
 
-        if (requireExplicitNames)
-        {
-            problems.AddRange(current.NamingProblems);
-            problems.AddRange(current.Unresolved.Select(site =>
-                $"Use a direct workflow service-call expression at {site}, then add [Durable(\"name\")]."));
-        }
-        problems.AddRange(current.Skipped);
+        if (requireExplicitNames) problems.AddRange(current.NamingProblems);
         if (approved is not null && problems.Count == 0)
             return;
 
@@ -154,39 +146,12 @@ public static class DurableSurface
             : line;
     }
 
-    private static Surface Discover(AkkaConfigurationBuilder application, Assembly[] additionalAssemblies)
+    private static Surface Discover(AkkaConfigurationBuilder application)
     {
         var sources = DurableEntityHostingExtensions.GetSurfaceSources(application)
             ?? throw new ArgumentException("Configure at least one durable entity or workflow before checking its surface.", nameof(application));
-        var assemblies = sources.Containers.Concat(sources.Workflows.Values.Select(workflow => workflow.Implementation))
-            .Select(type => type.Assembly).Concat(additionalAssemblies).ToHashSet();
         var rows = new SortedSet<string>(StringComparer.Ordinal);
         var namingProblems = new SortedSet<string>(StringComparer.Ordinal);
-        var unresolved = new SortedSet<string>(StringComparer.Ordinal);
-        var skipped = new SortedSet<string>(StringComparer.Ordinal);
-
-        void AddMethod(string kind, MethodInfo method, Type service)
-        {
-            var explicitlyNamed = method.IsDefined(typeof(DurableAttribute), inherit: false);
-            var name = WorkNames.Operation(service, method);
-            if (!explicitlyNamed) namingProblems.Add($"Add [Durable(\"name\")] to {Display(method)}.");
-            if (method.DeclaringType is { } owner) assemblies.Add(owner.Assembly);
-            rows.Add(Row(kind, name, explicitlyNamed ? "explicit" : "CLR", Display(method),
-                WorkflowCallRuntime.Signature(method, pinned: true)));
-        }
-
-        void Scan(MethodInfo run, string workflow)
-        {
-            var scanner = new DurableCallSites(assemblies,
-                (method, service) =>
-                {
-                    AddMethod("operation", method, service);
-                    AddMethod($"workflow {JsonSerializer.Serialize(workflow, Names)} operation", method, service);
-                },
-                site => unresolved.Add(site));
-            scanner.Scan([run]);
-        }
-
         try
         {
             DurableEntityHostingExtensions.CheckEffectRegistrations(sources.Entities.Select(entry =>
@@ -213,53 +178,18 @@ public static class DurableSurface
             foreach (var (kind, payload) in engine.Surface)
             {
                 var manifest = manifestFor(payload);
-                if (manifest is null || !manifest.EndsWith("-v1", StringComparison.Ordinal))
-                    namingProblems.Add($"Step workflow [{name}] {kind} {payload.Name} needs an explicit manifest ending in -v1.");
+                if (!StepEngine.HasVersionedManifest(manifest))
+                    namingProblems.Add($"Step workflow [{name}] {kind} {payload.Name} needs an explicit manifest ending in -v followed by a positive integer.");
                 rows.Add(Row($"step workflow {JsonSerializer.Serialize(name, Names)} {kind}",
                     manifest ?? payload.FullName!, manifest is null ? "CLR" : "explicit", payload.FullName!, "-"));
             }
         }
 
-        foreach (var (name, (implementation, hasExplicitName)) in sources.Workflows)
-        {
-            if (!hasExplicitName)
-                namingProblems.Add($"Pass a stable name to Define for workflow {implementation.FullName}.");
-            var methods = implementation.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-            var run = methods.FirstOrDefault(method => method.Name == "Run" &&
-                method.GetParameters() is [_, var context] && DurableCallSites.IsFSharpContext(context.ParameterType))
-                ?? methods.Single(method => method.Name == "Run" &&
-                    method.GetBaseDefinition().DeclaringType is { IsGenericType: true } parent &&
-                    parent.GetGenericTypeDefinition() == typeof(WorkflowBase<,,>));
-            rows.Add(Row("workflow", name, hasExplicitName ? "explicit" : "CLR",
-                Display(run), WorkflowCallRuntime.Signature(run, pinned: true)));
-            Scan(run, name);
-        }
-
-        if (sources.Workflows.Count > 0)
-        {
-            foreach (var type in sources.Containers)
-            foreach (var method in DurableSurfaceMethods.PinnedMethods(type, ReportSkipped))
-                AddMethod("operation", method, type);
-
-            foreach (var assembly in additionalAssemblies.Distinct())
-            foreach (var method in DurableSurfaceMethods.PinnedMethods(assembly, ReportSkipped))
-                AddMethod("operation", method, method.DeclaringType!);
-        }
-
-        void ReportSkipped(string source, Exception failure) =>
-            skipped.Add($"Skipped {source}, which may hide a stored workflow name. {failure.Message}");
-
-        rows.UnionWith(unresolved.Select(site => "unresolved: " + site));
-        rows.UnionWith(skipped.Select(site => "unresolved: " + site));
-        return new Surface(string.Concat(rows.Select(row => row + "\n")), namingProblems, unresolved, skipped);
+        return new Surface(string.Concat(rows.Select(row => row + "\n")), namingProblems);
     }
 
     private static string Row(string kind, string name, string source, string method, string signature) =>
         string.Join('\t', kind, JsonSerializer.Serialize(name, Names), source, method, signature);
 
-    internal static string Display(MethodBase method) =>
-        $"{method.DeclaringType?.FullName}.{method.Name}";
-
-    private sealed record Surface(string Text, SortedSet<string> NamingProblems, SortedSet<string> Unresolved,
-        SortedSet<string> Skipped);
+    private sealed record Surface(string Text, SortedSet<string> NamingProblems);
 }

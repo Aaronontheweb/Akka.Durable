@@ -48,7 +48,7 @@ public sealed record StoredSignal(
     [property: AkkaField(3)] StoredWorkOptions Options,
     [property: AkkaField(4)] SignalWhenNotStarted WhenNotStarted = SignalWhenNotStarted.Retry) : IStoredWork, IDurableEntityProtocol
 {
-    /// <summary>The application outcome for an accepted, duplicate or parked signal.</summary>
+    /// <summary>The application outcome for an accepted or duplicate signal.</summary>
     [AkkaField(5)]
     public object? Delivered { get; init; }
 
@@ -58,7 +58,7 @@ public sealed record StoredSignal(
 
     internal (object? Value, string Argument) OutcomeFor(WorkflowSignalStatus status) => status switch
     {
-        WorkflowSignalStatus.Accepted or WorkflowSignalStatus.Duplicate or WorkflowSignalStatus.Parked =>
+        WorkflowSignalStatus.Accepted or WorkflowSignalStatus.Duplicate =>
             (WorkValues.Decode(Delivered), "delivered"),
         WorkflowSignalStatus.NotStarted when WhenNotStarted == SignalWhenNotStarted.Retry =>
             throw new InvalidOperationException($"Workflow '{WorkflowType}/{WorkflowId}' has not started."),

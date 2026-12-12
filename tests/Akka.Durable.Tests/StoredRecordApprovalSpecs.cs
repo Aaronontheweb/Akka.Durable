@@ -13,7 +13,7 @@ public sealed class StoredRecordApprovalSpecs
         var roots = serializer.Assembly.GetTypes().Where(type => !type.IsAbstract &&
             (type.IsAssignableTo(typeof(IDurableJournalRecord)) || type.IsAssignableTo(typeof(IDurableReminderPayload))));
         var records = new HashSet<Type>();
-        foreach (var type in roots.Append(typeof(WorkEnum)).Append(typeof(StoredMethod)).Append(typeof(StoredArgument)))
+        foreach (var type in roots.Append(typeof(WorkEnum)))
             Include(type);
 
         // The scalar envelopes can appear inside object fields. Their manifests are on the serializer.

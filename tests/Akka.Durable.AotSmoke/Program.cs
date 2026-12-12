@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Actor;
 using Akka.Serialization;
 using Akka.Serialization.V2;
@@ -65,41 +63,7 @@ if (definition.DecideOutcome(0, completed, context with { Work = delivery }) is 
     Handled<Command, Event> { Events: [{ Value: Added { Value: 3 } }] })
     throw new InvalidOperationException("Effect dispatch or answer mapping failed.");
 
-var workflow = SmokeWorkflow.Definition.Activate(provider);
 var workflowId = new WorkflowId("smoke");
-var journal = new SmokeJournal();
-var firstReplay = new WorkflowReplay(journal);
-if (workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflow.Definition.Name, "smoke", firstReplay), out _)
-    || firstReplay.Pending is not { Request: WorkflowCallRequest call } pending)
-    throw new InvalidOperationException("The workflow did not suspend at its durable call.");
-if (pending.Key.Target is not null || pending.Key.Operation?.StartsWith("smoke.calculate ", StringComparison.Ordinal) != true)
-    throw new InvalidOperationException("The workflow step key did not use its durable name.");
-var answer = await WorkflowCallRuntime.Call(call.Stored, call.Call.Method, call.Call.ServiceType, provider,
-    new WorkDelivery("smoke/1", 1), CancellationToken.None);
-journal.Add(new StoredWorkflowStep(pending.Step, pending.Key, WorkflowAnswerKind.Value).WithAnswer(answer));
-var secondReplay = new WorkflowReplay(journal);
-if (!workflow.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeWorkflow.Definition.Name, "smoke", secondReplay), out var outcome)
-    || outcome != 6)
-    throw new InvalidOperationException("The workflow did not replay its committed answer.");
-
-var raced = SmokeRacedWorkflow.Definition.Activate(provider);
-var racedReplay = new WorkflowReplay(journal);
-if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", racedReplay), out var racedOutcome)
-    || racedOutcome != 6)
-    throw new InvalidOperationException("The raced workflow did not replay the plain call answer.");
-var signaled = new SmokeJournal();
-signaled.Add(new StoredWorkflowStep(2, new WorkflowStepKey("WaitCall", "1"), WorkflowAnswerKind.Signal)
-    .WithAnswer((SmokeSignal)new SmokeCancel()));
-var stoppingReplay = new WorkflowReplay(signaled);
-if (raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", stoppingReplay), out _)
-    || stoppingReplay.Pending is not { Step: 1, Request: WorkflowCallStop })
-    throw new InvalidOperationException("The handle did not replay the signal and suspend at Stop.");
-signaled.Stop = new RunStepChange(1, RunStepChange.StopCall, pending.Key);
-var stoppedReplay = new WorkflowReplay(signaled);
-if (!raced.Replay(3, new WorkflowContext<SmokeSignal>(workflowId, SmokeRacedWorkflow.Definition.Name, "smoke", stoppedReplay), out var stoppedOutcome)
-    || stoppedOutcome != -1)
-    throw new InvalidOperationException("The handle did not replay the stopped call.");
-
 StepWorkflow<SmokeStep, SmokeStepSignal, SmokeStepFailure, SmokeStepOutcome> steps =
     new(new WorkflowName("aot-step"),
         steps: flow => flow.Step<SmokeInitial>(on: on => on.Signal<SmokeAdvance>((step, _, ctx) => ctx.Go(new SmokeWait(step.Value))))
@@ -180,7 +144,7 @@ if (!await watch.MoveNextAsync() || watch.Current.State.Step.Value is not SmokeI
     await watch.MoveNextAsync())
     throw new InvalidOperationException("The watch did not see the start, move and finished outcome with the give-up error.");
 
-Console.WriteLine("Native AOT smoke passed: union asks, effect dispatch, outcome mapping, enum arguments, pinned workflow replay, workflow call handles, recovery health, step workflow decisions, signal acknowledgements, and a live step watch with a give-up error.");
+Console.WriteLine("Native AOT smoke passed for entity replies, recorded work, recovery health, step decisions, signal acknowledgements and status watching.");
 
 public sealed record Calculate(int Value) : IReplies<Command, Reply>;
 public readonly union Command(Calculate);
@@ -197,56 +161,11 @@ public enum SmokeMode { Calculate = -3 }
 
 public sealed class Calculator
 {
-    [Durable("smoke.calculate")]
     public Task<int> CalculateAsync(int value, SmokeMode mode, CancellationToken ct) =>
         Task.FromResult(mode == SmokeMode.Calculate ? value : -1);
 
     public Task FailAsync() => Task.FromException(new InvalidOperationException("smoke effect failed"));
 }
-
-public sealed record SmokeCancel;
-public readonly union SmokeSignal(SmokeCancel);
-
-public sealed class SmokeWorkflow(Calculator calculator) : Workflow<int, SmokeSignal, int>
-{
-    public static readonly WorkflowType<int, SmokeSignal, int> Definition = Define<SmokeWorkflow>();
-
-    protected override async Durable<int> Run(int input, WorkflowContext<SmokeSignal> ctx) =>
-        input + await ctx.Call(() => calculator.CalculateAsync(input, SmokeMode.Calculate, Durable.Token));
-}
-
-public sealed class SmokeRacedWorkflow(Calculator calculator) : Workflow<int, SmokeSignal, int>
-{
-    public static readonly WorkflowType<int, SmokeSignal, int> Definition = Define<SmokeRacedWorkflow>();
-
-    protected override async Durable<int> Run(int input, WorkflowContext<SmokeSignal> ctx)
-    {
-        var h = ctx.Start(() => calculator.CalculateAsync(input, SmokeMode.Calculate, Durable.Token));
-        var waited = await ctx.Wait(h);
-        if (waited is WorkflowSignal<SmokeSignal> or WorkflowDeadline)
-            await h.Stop();
-        return waited switch
-        {
-            WorkflowCallAnswered<int> answer => input + answer.Answer,
-            WorkflowSignal<SmokeSignal> stopped => stopped.Signal switch { SmokeCancel => -1 },
-            WorkflowDeadline => -2,
-        };
-    }
-}
-
-internal sealed class SmokeJournal : IWorkflowJournal
-{
-    private readonly SortedDictionary<int, StoredWorkflowStep> _steps = [];
-    internal RunStepChange? Stop { get; set; }
-
-    public StoredWorkflowStep? Read(int step) => _steps.GetValueOrDefault(step);
-    public RunStepChange? ReadStop(int step) => Stop?.Step == step ? Stop : null;
-    public (int Step, WorkflowStepKey Key)? NextRecordedAfter(int step) =>
-        _steps.Values.FirstOrDefault(answer => answer.Step > step) is { } next ? (next.Step, next.Key) : null;
-
-    internal void Add(StoredWorkflowStep step) => _steps.Add(step.Step, step);
-}
-
 
 public interface ISmokeStepProtocol;
 public readonly union SmokeStep(SmokeInitial, SmokeWait);

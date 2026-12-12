@@ -32,7 +32,7 @@ public static class Durable
     }
 
     private static EffectContext RequireContext() => Current.Value ??
-        throw new InvalidOperationException("Use Durable.Token or Durable.Delivery in an effect handler or as a direct argument to a workflow call.");
+        throw new InvalidOperationException("Use Durable.Token or Durable.Delivery in an effect handler.");
 }
 
 /// <summary>Delivers an effect to another durable entity or workflow.</summary>
@@ -58,27 +58,15 @@ public sealed class EffectContext
             throw new InvalidOperationException($"Work addressed to '{request.Type.Value}' expected a {typeof(TReply)} reply.");
     }
 
-    /// <summary>Starts a durable workflow and waits for its recorded outcome.</summary>
-    [Obsolete("Durable await is removed in 0.2.0-beta.1. Use step workflows.")]
-    public async Task<TOutcome> Start<TInput, TSignal, TOutcome>(
-        WorkflowType<TInput, TSignal, TOutcome> workflow, WorkflowId id, TInput input)
-        where TInput : notnull where TSignal : notnull where TOutcome : notnull
-    {
-        return await Start(workflow.StartWithOutcome(id, input)).ConfigureAwait(false);
-    }
-
     internal async Task<TOutcome> Start<TOutcome>(WorkflowEffectStart<TOutcome> start) where TOutcome : notnull
     {
         var request = start.Request;
         var route = WorkTargetRoute.Get(_system, true, request.Type.Value);
-        if (route.IsTemporary)
-            throw new InvalidOperationException($"Durable work cannot start temporary workflow '{request.Type.Value}'.");
-        route.ValidateStart?.Invoke();
-        var started = (RunStartReply)await route.Ask(request.Id.Value, new RunStart(WorkValues.Encode(request.Input)!), _headers,
+        var started = (RunStartReply)await route.Ask(request.Id.Value, new RunStart(request.Input), _headers,
             CancellationToken).ConfigureAwait(false);
         if (started.Finished is not { } finished)
             throw new WorkflowOutcomePending();
-        var result = WorkValues.Decode(finished.Outcome);
+        var result = finished.Outcome;
         if (result is not null && route.PackOutcome is { } pack) result = pack(result);
         return result is TOutcome outcome && outcome is not IUnion { Value: null } ? outcome :
             throw new InvalidOperationException($"Workflow '{request.Type.Value}' returned an invalid {typeof(TOutcome)} outcome.");
@@ -90,7 +78,7 @@ public sealed class EffectContext
     {
         var request = target.Request(signal, whenNotStarted);
         var reply = (RunSignalReply)await AskTarget(true, request.Type.Value, request.Id.Value,
-            new RunSignal(Delivery.Id, WorkValues.Encode(request.Signal)!)).ConfigureAwait(false);
+            new RunSignal(Delivery.Id, request.Signal)).ConfigureAwait(false);
         if (reply.Status == WorkflowSignalStatus.NotStarted && whenNotStarted == SignalWhenNotStarted.Retry)
             throw new InvalidOperationException($"Workflow '{request.Type.Value}/{request.Id.Value}' has not started.");
         return reply.Status;

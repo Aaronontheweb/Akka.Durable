@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using Akka.Actor;
 using Akka.Durable.Tests.Fixtures;
 using Akka.Durable.Tests.Fixtures.Checkouts;
@@ -66,7 +64,7 @@ internal static class StartupProbe
         builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithDurableEntity(definition);
 
     public static AkkaConfigurationBuilder HostCheckouts(AkkaConfigurationBuilder builder) =>
-        builder.WithCustomSerializer(CheckoutSerializer.CreateSerializerDetails).WithDurableWorkflow(Checkout.Definition);
+        builder.WithCustomSerializer(CheckoutSerializer.CreateSerializerDetails).WithStepWorkflow(Checkout.Definition);
 }
 
 public sealed class GiveUpStartupSpecs

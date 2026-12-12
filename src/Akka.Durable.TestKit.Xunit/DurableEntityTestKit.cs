@@ -100,12 +100,6 @@ public abstract class DurableEntityTestKit(
     protected IDurableEntityRef<TCommand, TState, TEvent> DurableEntityRef<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] TCommand, TState, TEvent>(string entityId) =>
         DurableEntityRefs<TCommand, TState, TEvent>().Get(new EntityId(entityId));
 
-    /// <summary>A typed reference to a workflow run.</summary>
-    protected WorkflowRunRef<TInput, TSignal, TOutcome> WorkflowRun<TInput, TSignal, TOutcome>(
-        WorkflowType<TInput, TSignal, TOutcome> workflow, string workflowId)
-        where TInput : notnull where TSignal : notnull where TOutcome : notnull =>
-        workflow.Ref(Sys, new WorkflowId(workflowId));
-
     /// <summary>Reads pending work grouped by operation and continuation.</summary>
     protected async Task<IReadOnlyList<PendingWorkGroup>> PendingWork<TCommand>(string entityId)
     {

@@ -42,7 +42,7 @@ An `AsyncLocal<string?>` is the usual place to keep a header. `Inject` reads it,
 
 ## When headers are injected, carried, stored and restored
 
-**Injected.** Every send of a command from outside the library asks the propagators for headers: `Tell` and `Ask` on an entity ref, and `Start`, `Notify` and `Cancel` on a workflow ref. `Inject` runs on the caller's thread, so a request-scoped `AsyncLocal` is still in place.
+**Injected.** `Tell` and `Ask` on an entity ref ask the propagators for headers. `Start` and `Signal` on a step workflow ref do the same. `Inject` runs on the caller's thread, so a request-scoped `AsyncLocal` is still in place.
 
 If no propagator is registered, or none adds anything, the command is sent exactly as before. The message is the bare command.
 
@@ -60,13 +60,9 @@ If no propagator is registered, or none adds anything, the command is sent exact
 
 ## Workflows
 
-A workflow is an entity underneath, so it carries headers the same way. `Start`, `Notify` and `Cancel` on a workflow ref carry what the propagators inject. The events that decide them are reported with those headers.
+The run ref carries headers on `Start` and `Signal`. Any work issued by the decision keeps those headers. After a restart, work still uses the headers from the decision that issued it. An answer uses those same headers when it enters a new step.
 
-While the workflow is live, its work carries the headers of the command being handled. Each piece of work runs with them restored, so a `ctx.Send` from `Work` reaches the entity with them. The outcome of that work is decided with the same headers, so the next state's work carries them too. A fact that arrives while work is in flight is held. It is decided later, with the headers of the command that settles that work.
-
-Nothing is added to the workflow's stored state. A workflow works out its work again from its state after a restart, and that work has no headers. The same holds for work that a timer starts: a workflow's wake is a library reminder, so `InjectForTimer` is never called for it. Headers go as far as the workflow lives, and no further.
-
-An entity can send a recorded `Start` or `Signal` to a workflow. The workflow receives the headers of the issuing decision.
+A wake starts a new decision without request headers. An entity can also issue a recorded `Start` or `Signal`. The run receives the headers of the issuing decision.
 
 ## Rolling out
 

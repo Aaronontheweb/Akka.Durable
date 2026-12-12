@@ -1,6 +1,9 @@
+using Akka.Actor;
 using Akka.Cluster.Hosting;
 using Akka.Durable.Tests.Fixtures;
+using Akka.Event;
 using Akka.Reminders;
+using Akka.Reminders.Storage;
 using Akka.Serialization.V2;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -78,5 +81,106 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
             await recorder.RecordAsync("mail", cancellationToken);
             return TimeSpan.FromHours(1);
         }
+    }
+}
+
+public sealed class OneOffReminderSpecs(ITestOutputHelper output) : CounterHostingSpec(output)
+{
+    private const string Key = "one-off";
+    private readonly RecordingReminderStorage _store = new();
+    private int _refusals;
+    private int _remainingRefusals;
+    private int _decisions;
+
+    protected override ShardedHosting? Sharding => null;
+    protected override IReminderStorage CreateReminderStorage(ActorSystem system) => _store;
+    protected override ReminderSettings ReminderSettings { get; } = new()
+    {
+        MaxDeliveryAttempts = 3,
+        MaxSlippage = TimeSpan.FromMilliseconds(50),
+        RetryBackoffBase = TimeSpan.FromMilliseconds(100),
+        MaxRetryBackoff = TimeSpan.FromMilliseconds(100),
+    };
+
+    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => Counter.Definition with
+    {
+        Decide = (state, command, ctx) => command.Value switch
+        {
+            Increment { By: -1 } request => ctx.Schedule(Key, TimeSpan.Zero, new Increment(10)).Reply(request, new Accepted()),
+            Increment { By: -2 } request => ctx.Schedule(Key, TimeSpan.FromHours(1), new Increment(10)).Reply(request, new Accepted()),
+            Increment { By: -3 } request => ctx.None().UnstashAll().Reply(request, new Accepted()),
+            Increment { By: 10 } => DecideTimer(state, ctx),
+            _ => Counter.Decide(state, command, ctx),
+        },
+    };
+
+    private Decision<CounterCommand, CounterEvent> DecideTimer(CounterState state,
+        DecisionContext<CounterState, CounterCommand, CounterEvent> ctx)
+    {
+        Interlocked.Increment(ref _decisions);
+        if (_remainingRefusals-- > 0)
+        {
+            Interlocked.Increment(ref _refusals);
+            return ctx.Unhandled();
+        }
+
+        return state.Locked ? ctx.Stash() : ctx.Persist(new Incremented(10));
+    }
+
+    [Fact]
+    public async Task A_one_off_timer_is_handled_after_the_limit_and_logs_every_tenth_refusal()
+    {
+        const string id = "refused-timer";
+        _remainingRefusals = 21;
+        var logs = CreateTestProbe();
+        Sys.EventStream.Subscribe(logs.Ref, typeof(Error));
+        var entity = DurableCounterRef(id);
+        await entity.Ask(new Increment(-1), AskCancellation());
+
+        foreach (var attempt in new[] { 10, 20 })
+        {
+            var log = await logs.ExpectMsgAsync<Error>(cancellationToken: AskCancellation());
+            var message = log.Message.ToString();
+            Assert.Contains($"Entity [{Counter.TypeName.Value}/{id}] refused reminder [{Key}] on attempt {attempt}", message);
+            Assert.Contains("Entity decider returned NotHandled for reminder payload", message);
+            Assert.Contains("The next try is at", message);
+        }
+
+        await entity.WaitForStateAsync(state => state.Count == 10, AskCancellation());
+        Assert.Equal(21, Volatile.Read(ref _refusals));
+        Assert.True(_refusals > ReminderSettings.MaxDeliveryAttempts);
+        await AwaitAssertAsync(() => Assert.Single(_store.Acks, ack => ack.Key.Name == Key), cancellationToken: TestCancellation);
+        await logs.ExpectNoMsgAsync(NoMsgWindow, TestCancellation);
+    }
+
+    [Fact]
+    public async Task A_stashed_occurrence_is_decided_once_per_release_and_can_be_stashed_again()
+    {
+        const string id = "stashed-timer";
+        var entity = DurableCounterRef(id);
+        await entity.Ask(new LockCounter(), AskCancellation());
+        await entity.Ask(new Increment(-2), AskCancellation());
+        var reminder = Assert.Single(await _store.GetRemindersForEntityAsync(new ReminderEntity(Counter.TypeName.Value, id),
+            ct: AskCancellation()));
+        var otherOccurrence = reminder with { OccurrenceDueTimeUtc = reminder.DueTimeUtc.AddMinutes(1) };
+
+        for (var release = 1; release <= 2; release++)
+        {
+            for (var delivery = 0; delivery < 4; delivery++)
+            {
+                reminder.Deliver(Sys);
+                otherOccurrence.Deliver(Sys);
+            }
+
+            await entity.Ask(new Increment(-3), AskCancellation());
+            Assert.Equal(0, await CountOf(entity));
+            Assert.Equal(2 * (release + 1), Volatile.Read(ref _decisions));
+            Assert.Empty(_store.Acks);
+        }
+
+        await entity.Ask(new UnlockCounter(), AskCancellation());
+        Assert.Equal(20, await CountOf(entity));
+        Assert.Equal(8, Volatile.Read(ref _decisions));
+        await AwaitAssertAsync(() => Assert.Equal(2, _store.Acks.Count), cancellationToken: TestCancellation);
     }
 }

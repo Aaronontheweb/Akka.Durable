@@ -3,7 +3,7 @@ namespace Akka.Durable;
 /// <summary>How often a durable call or delivery is attempted. Build a policy with <see cref="Retry"/>.</summary>
 /// <remarks>
 /// A delivery can do its work and lose its answer. Make each attempt safe to repeat.
-/// An entity stores the policy when it issues work. A workflow supplies the policy again on replay.
+/// Effects use the policy on their current registration.
 /// </remarks>
 public record RetryPolicy
 {

@@ -92,6 +92,8 @@ public sealed class EntityReminderOrderSpecs(ITestOutputHelper output) : Counter
         var entity = DurableCounterRef("answer");
         var asked = entity.Ask(new IncrementViaService(7, Wait: true), AskCancellation());
         await entity.WaitForStateAsync(state => state.Pending is { By: 7 }, AskCancellation());
+        var wake = Assert.Single(await Stored("answer"), reminder => reminder.Message is WorkWake);
+        Assert.Equal(ReminderRetryPolicy.UntilAcknowledged, wake.RetryPolicy);
         _store.Failing = true;
         Gate.Open();
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => asked);
@@ -106,4 +108,36 @@ public sealed class EntityReminderOrderSpecs(ITestOutputHelper output) : Counter
 
     private Task<IReadOnlyList<ScheduledReminder>> Stored(string id) =>
         _store.GetRemindersForEntityAsync(new ReminderEntity(Counter.TypeName.Value, id), ct: AskCancellation());
+}
+
+public sealed class UnsupportedReminderStorageSpecs(ITestOutputHelper output) : CounterHostingSpec(output)
+{
+    private readonly LegacyReminderStorage _store = new();
+
+    protected override ShardedHosting? Sharding => null;
+    protected override IReminderStorage CreateReminderStorage(ActorSystem system) => _store;
+
+    protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => Counter.Definition with
+    {
+        Decide = (state, command, ctx) => command.Value is Increment { By: 1 } request
+            ? ctx.Persist(new Incremented(1)).Schedule("unsupported", TimeSpan.FromHours(1), new Increment(2))
+                .Reply(request, new Accepted())
+            : Counter.Decide(state, command, ctx),
+    };
+
+    [Fact]
+    public async Task A_store_without_retry_policy_support_refuses_the_decision_before_it_writes()
+    {
+        const string id = "unsupported-policy";
+        var entity = DurableCounterRef(id);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => entity.Ask(new Increment(1), AskCancellation()));
+        Assert.Contains("Retry policies require storage implementing IReminderRetryPolicyStorage.", failure.Message);
+        Assert.Equal(0, (await entity.GetStateAsync(AskCancellation())).SequenceNr);
+        Assert.Equal(0, _store.Writes(id));
+
+        var probe = CreateTestProbe();
+        var persistenceId = EntityOptions.DefaultPersistenceIdFactory(new EntityId(id), Counter.TypeName);
+        Sys.ActorOf(Props.Create(() => new JournalReader(persistenceId, probe.Ref)));
+        Assert.Empty(await probe.ExpectMsgAsync<object[]>(cancellationToken: TestCancellation));
+    }
 }

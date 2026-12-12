@@ -18,6 +18,25 @@ public sealed class StepWorkflowStartupSpecs
         Assert.Contains("Step<Checking> must pass only one of enter: and enterAll:.", error.Message);
     }
 
+    [Fact]
+    public void Building_a_step_rejects_both_wait_and_wakeAt()
+    {
+        var error = Assert.Throws<ArgumentException>(() => new StepWorkflow<Checking, NoMessage, NoMessage, CheckedRun>(
+            Name, steps => steps.Step<Checking>(wait: _ => TimeSpan.Zero, wakeAt: _ => DateTimeOffset.UnixEpoch)));
+        Assert.Contains("Step<Checking> must pass only one of wait: and wakeAt:.", error.Message);
+    }
+
+    [Theory]
+    [InlineData("step-v2", true)]
+    [InlineData("step-v100000000000000000000", true)]
+    [InlineData("step-v0", false)]
+    [InlineData("step-v-2", false)]
+    [InlineData("step-v", false)]
+    [InlineData("step-v2-extra", false)]
+    [InlineData("step", false)]
+    public void Manifest_requires_a_positive_integer_suffix(string manifest, bool valid) =>
+        Assert.Equal(valid, StepEngine.HasVersionedManifest(manifest));
+
     [Theory]
     [InlineData("missing registration", "Step<Checking> issues CheckEffect. Add Effect for CheckEffect to effects:.")]
     [InlineData("missing service", "Work 'CheckEffect' requires service Akka.Durable.Tests.Hosting.StepCheckService.")]
@@ -27,8 +46,8 @@ public sealed class StepWorkflowStartupSpecs
     [InlineData("no way out", "Step<Checking> has no way out. Add Go or Finish, or declare final: true.")]
     [InlineData("undeclared target step", "Step<Checking> goes to Pausing. Declare it with Step<Pausing>.")]
     [InlineData("duplicate step", "Step<Checking> is declared more than once.")]
-    [InlineData("missing -v1 manifest", "step OtherCheckEffect needs an explicit manifest ending in -v1.")]
-    [InlineData("wait without wake", "Step<Checking> must declare wait: and Wake together.")]
+    [InlineData("missing versioned manifest", "step OtherCheckEffect needs an explicit manifest ending in -v followed by a positive integer.")]
+    [InlineData("wait without wake", "Step<Checking> must declare Wake with either wait: or wakeAt:.")]
     public async Task Host_start_names_each_invalid_step_definition(string testCase, string message)
     {
         using var host = testCase switch
@@ -47,7 +66,7 @@ public sealed class StepWorkflowStartupSpecs
                     rules.Signal<Advance>((step, _, ctx) => ctx.Go(new Pausing(step.Count)))))),
             "duplicate step" => Host(new StepWorkflow<Checking, NoMessage, NoMessage, CheckedRun>(
                 Name, steps: steps => steps.Step<Checking>(final: true).Step<Checking>(final: true))),
-            "missing -v1 manifest" => Host(new StepWorkflow<OtherCheckEffect, NoMessage, NoMessage, CheckedRun>(
+            "missing versioned manifest" => Host(new StepWorkflow<OtherCheckEffect, NoMessage, NoMessage, CheckedRun>(
                 Name, steps: steps => steps.Step<OtherCheckEffect>(final: true))),
             "wait without wake" => Host(new StepWorkflow<Checking, NoMessage, NoMessage, CheckedRun>(
                 Name, steps: steps => steps.Step<Checking>(wait: _ => TimeSpan.FromHours(1), final: true))),

@@ -1,6 +1,7 @@
 module Akka.Durable.FSharp.Tests.StepWorkflowSpecs
 
 open System
+open System.IO
 open System.Threading
 open System.Threading.Tasks
 open Akka.Actor
@@ -10,6 +11,8 @@ open Akka.Durable.FSharp.Tests.Serialization
 open Akka.Durable.TestKit
 open Akka.Hosting
 open Akka.Persistence.Hosting
+open Akka.Persistence.Sql.Hosting
+open LinqToDB
 open Akka.Reminders
 open Akka.Reminders.Storage
 open Akka.Serialization
@@ -75,6 +78,60 @@ let ``a hosted FSharp constructor workflow stores a wait and finishes after a si
     StepScenario.For(definition).Given(confirming).WhenAnswer(ConfirmationReceived { Confirmation = "receipt" })
         .ThenFinishedWith(outcome) |> ignore
     do! host.StopAsync(ct)
+}
+
+[<Fact>]
+let ``a new FSharp host recovers the step and the finished outcome from SQLite`` () = task {
+    use bound = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken)
+    bound.CancelAfter(TimeSpan.FromSeconds 15.)
+    let ct = bound.Token
+    let directory = Directory.CreateTempSubdirectory("durable-fsharp-steps-")
+    let journal = Path.Combine(directory.FullName, "journal.db")
+    let createHost () =
+        let builder = Host.CreateApplicationBuilder()
+        builder.Services.AddSingleton<Receipts>() |> ignore
+        builder.Services.AddAkka("fsharp-step-recovery", fun akka ->
+            akka.WithSqlPersistence(connectionString = $"Data Source={journal}", providerName = ProviderName.SQLiteMS)
+                .WithDurableEntityReminders()
+                .WithCustomSerializer(Func<ExtendedActorSystem, SerializerDetails>(PaymentSerializer.CreateSerializerDetails))
+                .WithStepWorkflow(definition) |> ignore) |> ignore
+        builder.Build()
+    let getRun (host: IHost) =
+        definition.Ref(host.Services.GetRequiredService<ActorSystem>(), WorkflowId "recover-payment")
+    let initial = WaitingForPayment { Payment = "payment" }
+    let signal = PaymentReceived { Receipt = "receipt" }
+    try
+        do! task {
+            use host = createHost ()
+            do! host.StartAsync(ct)
+            let! _ = (getRun host).Start(initial, ct)
+            do! host.StopAsync(ct)
+        }
+        do! task {
+            use host = createHost ()
+            do! host.StartAsync(ct)
+            let run = getRun host
+            let! status = run.GetStatusAsync(ct)
+            Assert.Equal(initial, status.Step)
+            let! delivery = run.Signal(signal, "payment-1", ct)
+            Assert.Equal(WorkflowSignalStatus.Accepted, delivery)
+            let! outcome = run.WaitForOutcome(ct)
+            Assert.Equal(PaymentFinished { Confirmation = "receipt" }, outcome)
+            do! host.StopAsync(ct)
+        }
+        use host = createHost ()
+        do! host.StartAsync(ct)
+        let run = getRun host
+        let! outcome = run.WaitForOutcome(ct)
+        Assert.Equal(PaymentFinished { Confirmation = "receipt" }, outcome)
+        let! delivery = run.Signal(signal, "payment-1", ct)
+        Assert.Equal(WorkflowSignalStatus.Duplicate, delivery)
+        let! closed = run.Signal(signal, "payment-2", ct)
+        Assert.Equal(WorkflowSignalStatus.Closed, closed)
+        do! host.StopAsync(ct)
+    finally
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools()
+        directory.Delete(recursive = true)
 }
 
 type EmptyCase = | Empty | Filled of Waiting

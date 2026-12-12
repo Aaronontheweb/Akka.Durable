@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 The acknowledgement test also covers the durable-await compatibility API.
-#pragma warning disable CS0618
 using System.Threading.Channels;
 using Akka.Actor;
 using Akka.Cluster.Sharding;
@@ -33,13 +31,15 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     private static readonly StepWorkflow<Checking, NoMessage, CheckAnswer, CheckFailedRun> FailureWorkflow =
         new(new WorkflowName("step-give-up"), steps: steps => steps.Step<Checking>(
                 enter: Issue,
+                wait: _ => Delay,
                 on: rules => rules
+                    .Wake((_, ctx) => ctx.Finish(new CheckFailedRun("woke", null)))
                     .Answer<Checked>((_, _, ctx) => ctx.Finish(new CheckFailedRun("answered", null)))
                     .Answer<Unavailable>((_, failure, ctx) => ctx.Finish(new CheckFailedRun(failure.Reason, failure.Error)))),
             effects: e => e.Effect((StepCheckService service, CheckEffect request) => service.Check(request, Durable.Delivery, Durable.Token),
                 answer: (_, passed) => new Checked(passed),
                 gaveUp: (_, failure) => new Unavailable(failure.Reason.ToString(), failure.Error),
-                retry: Retry.Once, notAfter: effect => effect.Count == -1 ? DateTimeOffset.UnixEpoch : null));
+                retry: Retry.Once, guard: (_, effect) => effect.Count != -2, notAfter: effect => effect.Count == -1 ? DateTimeOffset.UnixEpoch : null));
     private static readonly StepWorkflow<ForwardStop, NoMessage, StopAnswer, CheckedRun> Forwarder =
         new(new WorkflowName("forward-stop"), steps: steps => steps.Step<ForwardStop>(
             enter: step => Workflow.Of(new WorkflowId(step.Run)).Signal(new CancelCheck(),
@@ -98,8 +98,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         builder.WithCustomSerializer(StepCheckSerializer.CreateSerializerDetails).WithStepWorkflow(Workflow)
             .WithStepWorkflow(InitialWait)
             .WithStepWorkflow(Forwarder)
-            .WithStepWorkflow(FailureWorkflow)
-            .WithDurableWorkflow(LegacySignalWorkflow.Definition)
+            .WithStepWorkflow(FailureWorkflow, options: EntityOptions.Default with { WorkTimeout = TimeSpan.FromSeconds(1) })
             .WithDurableEntity(SignalSender());
 
     [Fact]
@@ -261,18 +260,21 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     }
 
     [Fact]
-    public async Task A_step_deadline_give_up_has_no_error()
+    public async Task A_guard_that_finishes_a_new_step_cancels_its_wake()
     {
+        const string id = "guarded-step";
         var ct = AskCancellation();
-        var run = FailureWorkflow.Ref(Sys, new WorkflowId("step-deadline"));
-        await run.Start(new Checking(-1), ct);
+        var run = FailureWorkflow.Ref(Sys, new WorkflowId(id));
+        await run.Start(new Checking(-2), ct);
 
-        Assert.Equal(new CheckFailedRun("DeadlineExpired", null), await run.WaitForOutcome(ct));
+        Assert.Equal(new CheckFailedRun("GuardRejected", "The work guard rejected the attempt."), await run.WaitForOutcome(ct));
         Assert.Equal(0, _service.Calls);
+        Assert.DoesNotContain(await _reminders.GetRemindersForEntityAsync(new ReminderEntity(FailureWorkflow.Name.Value, id), ct: ct),
+            reminder => reminder.Message is StepWake);
     }
 
     [Fact]
-    public async Task Restart_after_the_give_up_write_fails_reports_outcome_unknown_without_the_error()
+    public async Task Restart_after_the_give_up_write_fails_reports_outcome_unknown_with_an_error()
     {
         var ct = AskCancellation();
         var run = FailureWorkflow.Ref(Sys, new WorkflowId("step-restart"));
@@ -288,7 +290,79 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
             await ExpectTerminatedAsync(actor, cancellationToken: ct);
         });
 
-        Assert.Equal(new CheckFailedRun("OutcomeUnknown", null), await run.WaitForOutcome(ct));
+        Assert.Equal(new CheckFailedRun("OutcomeUnknown", "The work outcome is unknown."), await run.WaitForOutcome(ct));
+        Assert.Equal(1, _service.Calls);
+    }
+
+    [Fact]
+    public async Task A_timed_out_attempt_reports_an_unknown_outcome_with_an_error()
+    {
+        var ct = AskCancellation();
+        var run = FailureWorkflow.Ref(Sys, new WorkflowId("step-timeout"));
+        await run.Start(new Checking(1), ct);
+        await _service.Requests.Reader.ReadAsync(ct);
+
+        var outcome = await run.WaitForOutcome(ct);
+        Assert.Equal("OutcomeUnknown", outcome.Reason);
+        Assert.Equal("Effect did not complete within 00:00:01.", outcome.Error);
+    }
+
+    [Theory]
+    [InlineData(WorkGiveUpReason.GuardRejected, null, "The work guard rejected the attempt.")]
+    [InlineData(WorkGiveUpReason.DeadlineExpired, null, "The work deadline expired.")]
+    [InlineData(WorkGiveUpReason.RetriesExhausted, null, "The work retries were exhausted.")]
+    [InlineData(WorkGiveUpReason.OutcomeUnknown, null, "The work outcome is unknown.")]
+    [InlineData(WorkGiveUpReason.RetriesExhausted, "offline", "offline")]
+    public void Scenario_drives_the_give_up_mapper(WorkGiveUpReason reason, string? error, string expected)
+    {
+        StepScenario.For(FailureWorkflow).Given(new Checking(1))
+            .WhenGaveUp(new CheckEffect(1), reason, error)
+            .ThenFinishedWith(new CheckFailedRun(reason.ToString(), expected));
+    }
+
+    [Fact]
+    public async Task Pending_work_status_shows_the_retry_and_its_last_error()
+    {
+        var run = Run("pending-retry");
+        var ct = AskCancellation();
+        var scheduled = run.WaitForStatusAsync(s => s.PendingWork.Any(work => work.NextTry is not null), ct);
+        await run.Start(new Checking(4), ct);
+        var request = await _service.Requests.Reader.ReadAsync(ct);
+        var inFlight = Assert.Single((await run.GetStatusAsync(ct)).PendingWork);
+        Assert.Equal(new StepPendingWork(new CheckEffect(4), 1, null, null), inFlight);
+        request.Complete.SetException(new InvalidOperationException("offline"));
+
+        var pending = Assert.Single((await scheduled).State.PendingWork);
+        Assert.Equal(new StepPendingWork(new CheckEffect(4), 1, UtcNow.AddMilliseconds(10), "offline"), pending);
+        DeliverReminder(Assert.Single(await Stored("pending-retry"), r => r.Message is WorkWake));
+        var retry = await _service.Requests.Reader.ReadAsync(ct);
+        Assert.Equal(request.Delivery with { Attempt = 2 }, retry.Delivery);
+        Assert.Equal(new StepPendingWork(new CheckEffect(4), 2, null, "offline"),
+            Assert.Single((await run.GetStatusAsync(ct)).PendingWork));
+        retry.Complete.SetResult(true);
+        Assert.Empty((await run.WaitForStatusAsync(status => status.Step.Value is Checking { Count: 5 }, ct)).State.PendingWork);
+    }
+
+    [Fact]
+    public async Task An_ignored_signal_ID_survives_a_restart()
+    {
+        const string id = "ignored-id-recovery";
+        var ct = AskCancellation();
+        var run = Run(id);
+        await run.Start(new Checking(4), ct);
+        await run.Signal(new Advance(), cancellationToken: ct);
+        var reminder = await Wake(id);
+        Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(-1), "ignored", ct));
+        var actor = await Sys.ActorSelection($"/user/durable-step-check/{id}/entity").ResolveOne(TimeSpan.FromSeconds(5), ct);
+        Watch(actor);
+        actor.Tell(PoisonPill.Instance);
+        await ExpectTerminatedAsync(actor, cancellationToken: ct);
+
+        var status = (await run.WaitForStatusAsync(_ => true, ct)).State;
+        Assert.Equal(WorkflowSignalStatus.Duplicate, await run.Signal(new AdjustCheck(2), "ignored", ct));
+        Assert.Equal(new Pausing(4), status.Step.Value);
+        Assert.Equal(reminder.DueTimeUtc, status.NextWake);
+        Assert.Empty(status.PendingWork);
         Assert.Equal(1, _service.Calls);
     }
 
@@ -335,14 +409,12 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
             {
                 var id = new WorkflowId(command.Run);
                 var target = command.Kind == SenderWork.SignalViaTestRoute
-                    ? new WorkflowTarget<CheckSignal>(new WorkflowTypeName(RedeliveryRoute), id, true, Workflow.SignalCase)
+                    ? new WorkflowTarget<CheckSignal>(new WorkflowName(RedeliveryRoute), id, Workflow.SignalCase)
                     : Workflow.Of(id);
                 return ctx.Persist(new Checking(1)).Then(command.Kind switch
                 {
                     SenderWork.Start => Workflow.Start(id, new Checking(3)),
                     SenderWork.StartWithOutcome => Work.Issue(new StartStepAndWait(command.Run)),
-                    SenderWork.SignalLegacy => LegacySignalWorkflow.Definition.Of(id).Signal(new CancelCheck(),
-                        delivered: new StopSignalled(), notDelivered: new StopNotDelivered()),
                     _ => target.Signal(new CancelCheck(), whenNotStarted: SignalWhenNotStarted.Acknowledge,
                         delivered: command.WrongOutcome == "delivered" ? new Checked(true) : new StopSignalled(),
                         notDelivered: command.WrongOutcome == "notDelivered" ? new Checked(true) : new StopNotDelivered()),
@@ -359,18 +431,6 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
                     Workflow.StartWithOutcome(new WorkflowId(start.Run), new Checking(3)),
                 answer: (_, outcome) => new CheckEnded(((CheckedRun)outcome.Value!).Count)));
 
-    private sealed class LegacySignalWorkflow : Workflow<int, CheckSignal, string>
-    {
-        internal static readonly WorkflowType<int, CheckSignal, string> Definition = Define<LegacySignalWorkflow>("legacy-signal-test");
-
-        protected override async Durable<string> Run(int input, WorkflowContext<CheckSignal> ctx)
-        {
-            if (input < 0)
-                await ctx.Wait(until: ctx.Now.AddHours(1));
-            return await ctx.Wait() is CancelCheck ? "cancelled" : "wrong signal";
-        }
-    }
-
     [Fact]
     public void Scenario_checks_entry_work_answers_signals_and_clock()
     {
@@ -386,14 +446,15 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     }
 
     [Fact]
-    public async Task A_signal_only_keeps_its_id_when_it_changes_the_run()
+    public async Task An_ignored_signal_keeps_its_id_and_redelivery_does_not_decide_it_again()
     {
         var run = Run("signals");
         Assert.IsType<Started>((await run.Start(new Checking(2), AskCancellation())).Value);
         Assert.IsType<AlreadyRunning>((await run.Start(new Checking(40), AskCancellation())).Value);
         Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(-2), "reused", AskCancellation()));
-        Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(3), "reused", AskCancellation()));
         Assert.Equal(WorkflowSignalStatus.Duplicate, await run.Signal(new AdjustCheck(3), "reused", AskCancellation()));
+        Assert.Equal(new Checking(2), (await run.GetStatusAsync(AskCancellation())).Step.Value);
+        Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(3), "new", AskCancellation()));
 
         var route = WorkTargetRoute.Get(Sys, true, Name.Value);
         await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -454,12 +515,12 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         var before = await ReadRun(id);
 
         Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new RouteCheck(1), "route", AskCancellation()));
-        Assert.Equal(before, await ReadRun(id));
+        AssertSameRun((before.View, before.SequenceNr + 1), await ReadRun(id));
         Assert.Equal(WorkflowRunState.Running, (await run.GetStatusAsync(AskCancellation())).State);
     }
 
     [Fact]
-    public async Task IgnoreAnswer_only_settles_work_and_redelivered_Ignore_writes_nothing()
+    public async Task IgnoreAnswer_settles_work_and_Ignore_only_writes_a_new_signal_id()
     {
         const string id = "ignore";
         var run = Run(id);
@@ -472,19 +533,29 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
             Assert.Empty((await AskRun<PendingWorkReply>(id, GetPendingWork.Instance)).Groups),
             cancellationToken: TestCancellation);
         var settled = await ReadRun(id);
-        Assert.Equal(before.View, settled.View);
+        Assert.Equal(new CheckEffect(17), Assert.Single(before.View.PendingWork).Effect);
+        Assert.Equal(before.View.Step, settled.View.Step);
+        Assert.Equal(before.View.NextWake, settled.View.NextWake);
+        Assert.Empty(settled.View.PendingWork);
         Assert.Equal(before.SequenceNr + 1, settled.SequenceNr);
         Assert.Empty(await Stored(id));
 
         for (var delivery = 0; delivery < 2; delivery++)
         {
-            Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(-1), "ignored", AskCancellation()));
-            Assert.Equal(settled, await ReadRun(id));
+            Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(-1), cancellationToken: AskCancellation()));
+            AssertSameRun(settled, await ReadRun(id));
         }
+
+        Assert.Equal(WorkflowSignalStatus.Accepted, await run.Signal(new AdjustCheck(-1), "ignored", AskCancellation()));
+        var recorded = await ReadRun(id);
+        Assert.Equal(settled.View, recorded.View);
+        Assert.Equal(settled.SequenceNr + 1, recorded.SequenceNr);
+        Assert.Equal(WorkflowSignalStatus.Duplicate, await run.Signal(new AdjustCheck(2), "ignored", AskCancellation()));
+        AssertSameRun(recorded, await ReadRun(id));
 
         await run.Signal(new Advance(), cancellationToken: AskCancellation());
         Assert.Equal(new Pausing(17), (await run.GetStatusAsync(AskCancellation())).Step!.Value);
-        Assert.Equal(settled.SequenceNr + 1, (await ReadRun(id)).SequenceNr);
+        Assert.Equal(recorded.SequenceNr + 1, (await ReadRun(id)).SequenceNr);
     }
 
     [Fact]
@@ -514,7 +585,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
             var status = await _reminders.GetReminderOccurrenceStatusAsync(old.Entity, old.Key, old.DueTimeUtc, AskCancellation());
             Assert.Equal(ReminderCompletionStatus.Delivered, status?.CompletionStatus);
         }, cancellationToken: TestCancellation);
-        Assert.Equal(before, await ReadRun(id));
+        AssertSameRun(before, await ReadRun(id));
 
         DeliverReminder(current);
         await AwaitAssertAsync(async () =>
@@ -532,7 +603,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         Assert.Equal(new Pausing(5), (await run.GetStatusAsync(AskCancellation())).Step!.Value);
         var before = await ReadRun(id);
         Assert.Equal(WorkflowSignalStatus.Duplicate, await run.Signal(new Advance(), "move", AskCancellation()));
-        Assert.Equal(before, await ReadRun(id));
+        AssertSameRun(before, await ReadRun(id));
     }
 
     [Fact]
@@ -545,7 +616,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         var before = await ReadRun(id);
         var error = await Assert.ThrowsAsync<ArgumentException>(() => AskRun<object>(id, new Checked(true)));
         Assert.Contains("Work answers come from recorded work.", error.Message);
-        Assert.Equal(before, await ReadRun(id));
+        AssertSameRun(before, await ReadRun(id));
     }
 
     [Fact]
@@ -556,7 +627,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         Assert.IsType<Started>((await run.Start(new Checking(5), AskCancellation())).Value);
         var running = await ReadRun(id);
         Assert.IsType<AlreadyRunning>((await run.Start(new Checking(7), AskCancellation())).Value);
-        Assert.Equal(running, await ReadRun(id));
+        AssertSameRun(running, await ReadRun(id));
 
         await run.Signal(new CancelCheck(), cancellationToken: AskCancellation());
         var stored = await run.WaitForOutcome(AskCancellation());
@@ -564,7 +635,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         AdvanceClockTo(UtcNow + Delay);
         var again = Assert.IsType<AlreadyFinished<CheckOutcome>>((await run.Start(new Checking(7), AskCancellation())).Value);
         Assert.Equal(stored, again.Outcome);
-        Assert.Equal(finished, await ReadRun(id));
+        AssertSameRun(finished, await ReadRun(id));
     }
 
     [Theory]
@@ -746,31 +817,6 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     }
 
     [Theory]
-    [InlineData(WorkflowSignalStatus.Accepted)]
-    [InlineData(WorkflowSignalStatus.Parked)]
-    public async Task A_durable_await_run_acknowledgement_delivers_the_stored_outcome(WorkflowSignalStatus status)
-    {
-        var run = LegacySignalWorkflow.Definition.Ref(Sys, new WorkflowId("legacy-target"));
-        if (status == WorkflowSignalStatus.Parked)
-        {
-            _reminders.Failing = true;
-            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => run.Start(-1, AskCancellation()));
-            Assert.Contains("reminder", failure.Message, StringComparison.OrdinalIgnoreCase);
-            _reminders.Failing = false;
-            Assert.Equal(WorkflowRunState.Parked, (await run.GetStatusAsync(AskCancellation())).State);
-            Assert.Equal(status, await run.Signal(new CancelCheck(), "while-parked", AskCancellation()));
-        }
-        else
-            await run.Start(1, AskCancellation());
-
-        var sender = DurableEntityRef<StopStep, Checking, Checking>("legacy-origin");
-        sender.Tell(new StopStep("legacy-target", Kind: SenderWork.SignalLegacy));
-        Assert.Equal(4, (await sender.WaitForStateAsync(state => state.Count == 2, AskCancellation())).SequenceNr);
-        if (status == WorkflowSignalStatus.Accepted)
-            Assert.Equal("cancelled", await run.WaitForOutcome(AskCancellation()));
-    }
-
-    [Theory]
     [InlineData("delivered")]
     [InlineData("notDelivered")]
     public async Task A_wrong_signal_outcome_type_is_refused_before_any_write(string argument)
@@ -927,7 +973,15 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
     private async Task<(StepRunView View, long SequenceNr)> ReadRun(string id)
     {
         var reply = await AskRun<EntityStateReply>(id, GetEntityState.Instance);
-        return (Assert.IsType<StepRunView>(reply.State), reply.SequenceNr);
+        var view = Assert.IsType<StepRunView>(reply.State);
+        return (view, reply.SequenceNr);
+    }
+
+    private static void AssertSameRun((StepRunView View, long SequenceNr) expected, (StepRunView View, long SequenceNr) actual)
+    {
+        Assert.Equal(expected.SequenceNr, actual.SequenceNr);
+        Assert.Equal(expected.View with { PendingWork = [] }, actual.View with { PendingWork = [] });
+        Assert.Equal(expected.View.PendingWork.AsEnumerable(), actual.View.PendingWork.AsEnumerable());
     }
 
     private Task<T> AskRun<T>(string id, object message, ActorSystem? system = null) =>
@@ -1007,7 +1061,7 @@ public sealed record OtherCheckEffect;
 public sealed record StopStep([property: AkkaField(0)] string Run, [property: AkkaField(1)] string? WrongOutcome = null,
     [property: AkkaField(2)] SenderWork Kind = SenderWork.Signal) : IStepCheckProtocol;
 
-public enum SenderWork { Signal, Start, StartWithOutcome, SignalLegacy, SignalViaTestRoute }
+public enum SenderWork { Signal, Start, StartWithOutcome, SignalViaTestRoute }
 
 [AkkaSerializable(Manifest = "start-step-and-wait-v1")]
 public sealed record StartStepAndWait([property: AkkaField(0)] string Run) : IStepCheckProtocol;

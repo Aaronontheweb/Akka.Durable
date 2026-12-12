@@ -9,7 +9,7 @@ Use .NET 11. Create a console project and add the core package.
 ```sh
 dotnet new console -n FirstEntity -f net11.0
 cd FirstEntity
-dotnet add package Aaron.Akka.Durable --version 0.2.0-alpha.9
+dotnet add package Aaron.Akka.Durable --prerelease
 dotnet add package Akka.Serialization.V2 --version 1.6.0-beta9
 dotnet add package Akka.Persistence.Hosting --version 1.6.0-beta9
 dotnet add package Microsoft.Extensions.Hosting --version 10.0.14

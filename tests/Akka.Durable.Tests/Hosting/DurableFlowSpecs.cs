@@ -1,10 +1,9 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using System.Threading.Channels;
 using Akka.Actor;
 using Akka.Hosting;
 using Akka.Durable.Streams;
 using Akka.Durable.Tests.Fixtures;
+using Akka.Durable.Tests.Fixtures.Campaigns;
 using Akka.Durable.TestKit;
 using Akka.Streams;
 using Akka.Streams.Dsl;
@@ -22,33 +21,31 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : DurableEntityTe
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
 
-    private Task<int> _price = Task.FromResult(100);
-
     protected override void ConfigureTestServices(HostBuilderContext context, IServiceCollection services) =>
-        services.AddSingleton<IAwaitPrice>(_ => new AwaitPriceService(_price))
-            .AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>()
-            .AddCounterServices();
+        services.AddSingleton<EffectRecorder>().AddSingleton<Gate>().AddScoped<ScopedRecorder>().AddCounterServices();
 
     protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
         builder.WithCustomSerializer(CounterSerializer.CreateSerializerDetails).WithDurableEntity(Counter.Definition)
-            .WithCustomSerializer(AwaitInvoiceSerializer.CreateSerializerDetails).WithDurableWorkflow(AwaitPriceV1.Definition);
+            .WithCustomSerializer(CampaignSerializer.CreateSerializerDetails).WithStepWorkflow(CampaignDelivery.Definition);
 
     private IMaterializer Materializer => Sys.Materializer();
 
-    private WorkflowRunRef<AwaitInvoice, AwaitInvoiceSignal, string> Run(WorkflowId id) => AwaitPriceV1.Definition.Ref(Sys, id);
-    private WorkflowRunRef<AwaitInvoice, AwaitInvoiceSignal, string> Run(string id) => Run(new WorkflowId(id));
+    private StepWorkflowRunRef<Invoice, CampaignFact, CampaignOutcome> Run(WorkflowId id) =>
+        CampaignDelivery.Definition.Ref(Sys, id);
 
-    private void HoldPrice() => _price = new TaskCompletionSource<int>().Task;
+    private StepWorkflowRunRef<Invoice, CampaignFact, CampaignOutcome> Run(string id) => Run(new WorkflowId(id));
 
-    private static string Say(Answer<StartResult<string>> answer) =>
+    private static Invoice First(string id) => new(id, DateTimeOffset.UtcNow.AddHours(1),
+        TimeSpan.FromHours(1), TimeSpan.FromHours(1), 2);
+
+    private static string Say(Answer<StartResult<CampaignOutcome>> answer) =>
         answer switch
         {
-            StartResult<string> result => result switch
+            StartResult<CampaignOutcome> result => result switch
             {
                 Started => "started",
                 AlreadyRunning => "already running",
-                AlreadyFinished<string> => "already finished",
-                AlreadyParked => "already parked",
+                AlreadyFinished<CampaignOutcome> => "already finished",
             },
             TimedOut => "timed out",
             Failed failed => failed.Error.Message,
@@ -79,16 +76,15 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : DurableEntityTe
     [Fact]
     public async Task Start_emits_while_the_workflow_still_runs_and_a_repeated_element_is_already_running()
     {
-        HoldPrice();
         var started = await Source.From(new[] { "s1", "s1" })
             .Via(DurableFlow.Start(
                 Run,
-                (string id) => (new WorkflowId(id), new AwaitInvoice(id)),
+                (string id) => (new WorkflowId(id), First(id)),
                 parallelism: 2,
                 Limit))
-            .RunWith(Sink.Seq<(string Input, Answer<StartResult<string>> Answer)>(), Materializer);
+            .RunWith(Sink.Seq<(string Input, Answer<StartResult<CampaignOutcome>> Answer)>(), Materializer);
 
-        // The price call never answers, so the checkout is still running when the stream is done.
+        // The due date is still ahead when the stream completes.
         Assert.Equal(["started", "already running"], started.Select(s => Say(s.Answer)));
         Assert.Equal(WorkflowRunState.Running, (await Run("s1").GetStatusAsync(AskCancellation())).State);
     }
@@ -96,18 +92,17 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : DurableEntityTe
     [Fact]
     public async Task Notify_delivers_a_signal_to_a_running_workflow()
     {
-        HoldPrice();
-        await Run("n1").Start(new AwaitInvoice("n1"), AskCancellation());
+        await Run("n1").Start(First("n1"), AskCancellation());
 
         var delivered = await Source.From(new[] { "n1", "n2" })
             .Via(DurableFlow.Notify(
                 Run,
-                (string id) => (new WorkflowId(id), (AwaitInvoiceSignal)new AwaitVoid("stop", "operator"), "void"),
+                (string id) => (new WorkflowId(id), (CampaignFact)new SendNow(), "void"),
                 parallelism: 2,
                 Limit))
             .RunWith(Sink.Seq<(string Input, Answer<WorkflowSignalStatus> Answer)>(), Materializer);
 
-        // "n1" runs, with its work in flight, so the signal is in the inbox. "n2" was never started.
+        // The signal reaches the running workflow. "n2" has no start.
         Assert.Equal(new[] { WorkflowSignalStatus.Accepted, WorkflowSignalStatus.NotStarted },
             delivered.Select(d => d.Answer.Value).Cast<WorkflowSignalStatus>());
     }
@@ -118,11 +113,10 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : DurableEntityTe
     [Fact]
     public async Task Until_on_a_workflow_emits_when_the_state_shows_up_and_times_out_for_one_that_never_does()
     {
-        HoldPrice();
         var workflow = Run("u1");
-        await workflow.Start(new AwaitInvoice("u1"), AskCancellation());
+        await workflow.Start(First("u1"), AskCancellation());
 
-        // The first wait never ends, because the price call stays open. It is first in the input and last in the output.
+        // The first wait never ends, because the deadline is still ahead. It is first in the input and last in the output.
         var answers = await Source.From(new[] { new Wait(ForFinish: true), new Wait(ForFinish: false) })
             .Via(DurableFlow.Until(
                 Run,
@@ -132,12 +126,12 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : DurableEntityTe
                     : status.State == WorkflowRunState.Running,
                 parallelism: 2,
                 timeout: TimeSpan.FromMilliseconds(500)))
-            .RunWith(Sink.Seq<(Wait Input, Answer<StateSnapshot<WorkflowRunStatus<string>>> Answer)>(), Materializer);
+            .RunWith(Sink.Seq<(Wait Input, Answer<StateSnapshot<StepWorkflowStatus<Invoice, CampaignOutcome>>> Answer)>(), Materializer);
 
         Assert.Equal(["running: state", "finished: timed out"], answers.Select(a =>
             $"{(a.Input.ForFinish ? "finished" : "running")}: {a.Answer switch
             {
-                StateSnapshot<WorkflowRunStatus<string>> => "state",
+                StateSnapshot<StepWorkflowStatus<Invoice, CampaignOutcome>> => "state",
                 TimedOut => "timed out",
                 Failed failed => failed.Error.Message,
             }}"));
@@ -188,14 +182,14 @@ public sealed class DurableFlowSpecs(ITestOutputHelper output) : DurableEntityTe
         var workflow = Run("watched");
 
         var watching = DurableSource.Watch(workflow)
-            .RunWith(Sink.Seq<StateSnapshot<WorkflowRunStatus<string>>>(), Materializer);
+            .RunWith(Sink.Seq<StateSnapshot<StepWorkflowStatus<Invoice, CampaignOutcome>>>(), Materializer);
 
-        await workflow.Start(new AwaitInvoice("watched"), AskCancellation());
+        await workflow.Start(First("watched"), AskCancellation());
 
-        await workflow.Signal(new AwaitVoid("complete", "operator"), "done", AskCancellation());
+        await workflow.Signal(new StopRequested("complete", "operator"), "done", AskCancellation());
 
         var snapshots = await watching.WaitAsync(Limit, TestCancellation);
         Assert.Equal(WorkflowRunState.Finished, snapshots[^1].State.State);
-        Assert.Equal("100/complete/operator", snapshots[^1].State.Outcome);
+        Assert.Equal(new CampaignStopped("complete"), snapshots[^1].State.Outcome.Value);
     }
 }

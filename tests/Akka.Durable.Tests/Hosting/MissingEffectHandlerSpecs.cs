@@ -1,5 +1,3 @@
-// slopwatch-ignore: SW002 This test intentionally exercises the durable-await compatibility API.
-#pragma warning disable CS0618
 using System.Collections.Concurrent;
 using Akka.Actor;
 using Akka.Durable.Tests.Fixtures;
@@ -35,21 +33,6 @@ internal static class LogCollector
 /// An effect with no registered handler is a deployment mistake: it is logged at error level, with the effect's
 /// type and the interface to register but never the effect's contents. A handler that throws is a different case.
 /// </summary>
-public sealed class WorkflowMissingServiceSpecs(ITestOutputHelper output) : Akka.Durable.TestKit.DurableEntityTestKit(output)
-{
-    protected override void ConfigureEntities(AkkaConfigurationBuilder builder, IServiceProvider provider) =>
-        builder.WithCustomSerializer(AwaitInvoiceSerializer.CreateSerializerDetails).WithDurableWorkflow(AwaitPriceV1.Definition);
-
-    [Fact]
-    public async Task A_missing_service_names_the_dependency_before_recording_the_start()
-    {
-        var run = AwaitPriceV1.Definition.Ref(Sys, new WorkflowId("missing-price"));
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => run.Start(new AwaitInvoice("test"), AskCancellation()));
-        Assert.Contains(nameof(IAwaitPrice), error.Message);
-        Assert.Equal(WorkflowRunState.NotStarted, (await run.GetStatusAsync(AskCancellation())).State);
-    }
-}
-
 public abstract class EntityMissingHandlerLogSpecs(ITestOutputHelper output) : CounterHostingSpec(output)
 {
     private const string Secret = "note-5b1e77d0";

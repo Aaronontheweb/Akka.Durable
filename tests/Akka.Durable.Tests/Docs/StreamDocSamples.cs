@@ -1,4 +1,5 @@
 using Akka.Durable.Streams;
+using Akka.Durable.Tests.Fixtures.Checkouts;
 
 using Akka.Streams;
 using Akka.Streams.Dsl;
@@ -31,10 +32,6 @@ public sealed record LabelOutcome(string File);
 
 /// <summary>A request from a support tool to try an order again.</summary>
 public sealed record RetryRequest(string Order, string Id);
-public sealed record OperatorSaidRetry;
-public readonly union CheckoutSignal(OperatorSaidRetry);
-public sealed record PlaceOrder(string Order, int Total);
-public sealed record CheckoutOutcome(string Order);
 public sealed record AbortPrinting;
 public readonly union LabelSignal(AbortPrinting);
 
@@ -51,10 +48,10 @@ public sealed record OrderView(string Status, string Detail)
 
 public static class StreamDocSamples
 {
-    // The checkout workflow is the one from the Workflows page.
+    // Resolve checkouts with id => Checkout.Definition.Ref(system, id).
     public static Task StartPerOrder(
         Source<OrderMessage, NotUsed> orders,
-        Func<WorkflowId, WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome>> checkouts,
+        Func<WorkflowId, StepWorkflowRunRef<CheckoutStep, CheckoutSignal, CheckoutOutcome>> checkouts,
         Action<OrderMessage> retry,
         IMaterializer materializer)
     {
@@ -62,7 +59,7 @@ public static class StreamDocSamples
         orders
             .Via(DurableFlow.Start(
                 checkouts,
-                (OrderMessage m) => (new WorkflowId(m.Order), new PlaceOrder(m.Order, m.Total)),
+                (OrderMessage m) => (new WorkflowId(m.Order), (CheckoutStep)new PlaceOrder(m.Order, m.Total)),
                 parallelism: 8,
                 timeout: TimeSpan.FromSeconds(5)))
             .RunForeach(r =>
@@ -79,7 +76,7 @@ public static class StreamDocSamples
 
     public static Task<Done> StartThenCommit(
         Source<OrderMessage, NotUsed> orders,
-        Func<WorkflowId, WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome>> checkouts,
+        Func<WorkflowId, StepWorkflowRunRef<CheckoutStep, CheckoutSignal, CheckoutOutcome>> checkouts,
         Sink<(OrderMessage Input, Answer<StartResult<CheckoutOutcome>> Answer), NotUsed> park,
         Sink<OrderMessage, Task<Done>> commit,
         IMaterializer materializer)
@@ -88,7 +85,7 @@ public static class StreamDocSamples
         return orders
             .Via(DurableFlow.Start(
                 checkouts,
-                (OrderMessage m) => (new WorkflowId(m.Order), new PlaceOrder(m.Order, m.Total)),
+                (OrderMessage m) => (new WorkflowId(m.Order), (CheckoutStep)new PlaceOrder(m.Order, m.Total)),
                 parallelism: 8,
                 timeout: TimeSpan.FromSeconds(5)))
             // A stored start is a value: Started, AlreadyRunning or AlreadyFinished.
@@ -124,7 +121,7 @@ public static class StreamDocSamples
 
     public static Task NotifyRetries(
         Source<RetryRequest, NotUsed> requests,
-        Func<WorkflowId, WorkflowRunRef<PlaceOrder, CheckoutSignal, CheckoutOutcome>> checkouts,
+        Func<WorkflowId, StepWorkflowRunRef<CheckoutStep, CheckoutSignal, CheckoutOutcome>> checkouts,
         Action<string> report,
         IMaterializer materializer)
     {
@@ -147,8 +144,8 @@ public static class StreamDocSamples
 
     public static Task<Done> PrintLabels(
         Source<Shipment, NotUsed> shipments,
-        Func<WorkflowId, WorkflowRunRef<PrintLabel, LabelSignal, LabelOutcome>> labels,
-        Sink<(Shipment Input, Answer<StateSnapshot<WorkflowRunStatus<LabelOutcome>>> Answer), NotUsed> followUp,
+        Func<WorkflowId, StepWorkflowRunRef<PrintLabel, LabelSignal, LabelOutcome>> labels,
+        Sink<(Shipment Input, Answer<StateSnapshot<StepWorkflowStatus<PrintLabel, LabelOutcome>>> Answer), NotUsed> followUp,
         Sink<Shipment, Task<Done>> attachToParcel,
         IMaterializer materializer)
     {

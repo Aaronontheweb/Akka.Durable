@@ -21,7 +21,10 @@ public sealed class EntityRequestFailedException(string reason) : Exception(reas
 // Scheduling effects are backed by Akka.Reminders: the reminder is persisted by the
 // reminder subsystem and delivered back to this entity at least once. Scheduling
 // runs before the journal write. Cancellation runs after it.
-public sealed record ScheduleEffect(string Key, TimeSpan Delay, object Message);
+public sealed record ScheduleEffect(string Key, TimeSpan Delay, object Message)
+{
+    internal DateTimeOffset? DueAt { get; init; }
+}
 public sealed record ScheduleRecurringEffect(string Key, TimeSpan InitialDelay, TimeSpan Interval, object Message);
 public sealed record CancelTimerEffect(string Key);
 

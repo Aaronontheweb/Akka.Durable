@@ -33,18 +33,21 @@ public readonly record struct StepContext(DateTimeOffset UtcNow)
 public sealed class StepBuilder<TStep, TSignal, TAnswer, TOutcome>
 {
     internal List<StepRules> Steps { get; } = [];
-    internal StepRules Common { get; } = new(typeof(object), null, null, false);
+    internal StepRules Common { get; } = new(typeof(object), null, null, null, false);
 
     internal StepBuilder() { }
 
     /// <summary>Declares a step. Use enter for one work item or enterAll for several.</summary>
     public StepBuilder<TStep, TSignal, TAnswer, TOutcome> Step<TCase>(
         Func<TCase, WorkItem>? enter = null, Func<TCase, IReadOnlyList<WorkItem>>? enterAll = null,
-        Func<TCase, TimeSpan>? wait = null,
+        Func<TCase, TimeSpan>? wait = null, Func<TCase, DateTimeOffset>? wakeAt = null,
         Func<StepHandlers<TCase>, StepHandlers<TCase>>? on = null, bool final = false) where TCase : notnull
     {
         if (enter is not null && enterAll is not null)
             throw new ArgumentException($"Step<{typeof(TCase).Name}> must pass only one of enter: and enterAll:.");
+
+        if (wait is not null && wakeAt is not null)
+            throw new ArgumentException($"Step<{typeof(TCase).Name}> must pass only one of wait: and wakeAt:.");
 
         Func<object, IReadOnlyList<WorkItem>>? entry = null;
         if (enter is not null)
@@ -52,7 +55,8 @@ public sealed class StepBuilder<TStep, TSignal, TAnswer, TOutcome>
         else if (enterAll is not null)
             entry = step => enterAll((TCase)step);
 
-        var rules = new StepRules(typeof(TCase), entry, wait is null ? null : step => wait((TCase)step), final)
+        var rules = new StepRules(typeof(TCase), entry, wait is null ? null : step => wait((TCase)step),
+            wakeAt is null ? null : step => wakeAt((TCase)step), final)
             { EnterMethod = enter?.Method ?? enterAll?.Method };
         on?.Invoke(new(rules));
         Steps.Add(rules);
@@ -147,7 +151,7 @@ public sealed class StepHandlers<TStep> : StepSignalHandlers<TStep>
 }
 
 internal sealed record StepRules(Type Type, Func<object, IReadOnlyList<WorkItem>>? Enter,
-    Func<object, TimeSpan>? Wait, bool Final)
+    Func<object, TimeSpan>? Wait, Func<object, DateTimeOffset>? WakeAt, bool Final)
 {
     internal MethodInfo? EnterMethod { get; init; }
     internal Dictionary<Type, List<StepRule>> Signals { get; } = [];

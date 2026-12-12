@@ -107,7 +107,7 @@ Nothing is published unless this line is there. The event stream is local to one
 
 A workflow runs on the same actor as an entity, so it is reported the same way. Its events and the commands that decided them are the library's own types, and their contents may change between releases. Do not depend on them. The entity type is the workflow type's name and the id is the workflow's id.
 
-A workflow reports its events. Its internal work and wake reminders do not produce work or timer observations. An entity that issues a typed `Start` or `Signal` produces work observations on the issuing entity.
+A step workflow reports its events, work and durable wakes. An entity that issues a typed `Start` or `Signal` produces work observations on the issuing entity.
 
 ## Example: telemetry
 
