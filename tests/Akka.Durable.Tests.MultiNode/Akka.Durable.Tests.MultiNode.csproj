@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Each test starts several processes. The runner needs VSTest and xUnit 3.2, so this project is not in the solution:
+       the solution's test runner is Microsoft.Testing.Platform. Build it, then run it with dotnet vstest. -->
+  <PropertyGroup>
+    <TargetFramework>$(NetTestVersion)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <PackageReference Include="Akka.MultiNode.TestAdapter" />
+    <PackageReference Include="Akka.Persistence.Sql.Hosting" />
+    <PackageReference Include="Akka.Reminders.Sqlite" />
+    <PackageReference Include="Akka.Serialization.V2" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <!-- Pulled in by linq2db; hide it from compilation so it does not clash with .NET's built-in System.Linq.AsyncEnumerable. -->
+    <PackageReference Include="System.Linq.Async" ExcludeAssets="compile" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Akka.Durable/Akka.Durable.csproj" />
+  </ItemGroup>
+</Project>
