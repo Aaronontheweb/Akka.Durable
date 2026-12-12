@@ -58,6 +58,8 @@ Use `Then` to attach recorded work. Handle its outcome in `OnOutcome`. See [Work
 
 Use `Schedule` to store a one-off timer in Akka.Reminders. Its command returns to `Decide`. The scheduler retries the timer until the entity handles it or cancels it. `ctx.Ignore()` also acknowledges the timer. A handler that always refuses the timer keeps it pending. The entity logs an error on every tenth refusal.
 
+A timer with the same key replaces the earlier one. The entity stores its timers in the order of its decisions, so the last decision wins. If the timer cannot be stored, the decision fails, nothing is written, and the caller gets an error. Do not store the entity's own timer from a service that work calls: [work has no order](work-and-continuations.md#work-has-no-order), so an old timer can replace a newer one.
+
 Pass an interval to `Schedule` for a recurring timer. Each occurrence keeps the scheduler's configured attempt limit. If you set `DefaultMaxDeliveryWindow` on the reminder scheduler, the window still expires a timer.
 
 ---

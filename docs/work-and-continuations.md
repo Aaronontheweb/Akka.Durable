@@ -11,9 +11,21 @@ ctx.Persist(new ChargeRequested(attempt))
     .Then(Work.Issue(new ConfirmCharge(attempt.PaymentId, attempt.Id)));
 ```
 
-Use `ctx.Then(work)` when there are no events. Work issued together can run in any order. Register an `Effect` handler for each issued record type. Hosting checks effect types it can find in the compiled command and outcome functions. A type discovered during a decision is checked before the journal write.
+Use `ctx.Then(work)` when there are no events. Register an `Effect` handler for each issued record type. Hosting checks effect types it can find in the compiled command and outcome functions. A type discovered during a decision is checked before the journal write.
 
 The journal holds the effect under its own serializer manifest. Give effect records explicit manifests, just as you do for events. The host checks effect manifests by default. Pass `requireExplicitNames: false` to allow names derived from CLR types. The sequence number of the work row supplies the work ID. Later records track attempts and settlement. On recovery, the runtime reads the effect record from the journal and uses the current handler for its type.
+
+## Work has no order
+
+Work can run in any order. This is true for work from one decision, and for work from different decisions of the same entity. The entity handles its next command while earlier work still runs. A failed attempt can also run again after newer work has finished.
+
+So do not let two pieces of work write the same value and expect the last one to win. Choose one of these:
+
+- **For a timer of the entity itself, use `Schedule`.** The entity stores its timers one at a time and handles no other command until they are stored. The last decision wins. See [Timers](state-commands-events-and-replies.md#timers).
+- **For two calls that depend on each other,** issue the second from `OnOutcome` when it handles the first answer.
+- **For repeated writes to another system,** send a version or a time with each write, and let that system refuse an older one.
+
+A guard (`guard:`) checks the current state before each attempt, so it can stop an old retry. It does not stop an attempt that is already running.
 
 ## Decide the outcome
 
