@@ -68,4 +68,4 @@ Direct entity asks and workflow starts or signals still use `Then`. To handle a 
 
 ## Move entities from 0.1
 
-Keep the effect record. Replace `Execute` and `Run` with `Then(Work.Issue(record))`. Move `AddEffectHandler` registration to the definition constructor with `effects:`. Use `WorkDelivery` and `Durable.Delivery` for delivery identity and `EntityOptions.WorkTimeout` for the attempt limit in time.
+Keep the effect record. Replace `Execute` and `Run` with `Then(Work.Issue(record))`. In 0.1, the effects of one decision ran in the order you declared them. Issued work [has no order](work-and-continuations.md#work-has-no-order). Move `AddEffectHandler` registration to the definition constructor with `effects:`. Use `WorkDelivery` and `Durable.Delivery` for delivery identity and `EntityOptions.WorkTimeout` for the attempt limit in time.
