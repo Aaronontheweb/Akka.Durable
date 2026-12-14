@@ -268,6 +268,159 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
 
     #endregion
 
+    #region Order
+
+    private string[] ProbeNames => [.. _world.ProbeCalls.Select(c => c.Effect.Name)];
+
+    [Fact]
+    public async Task A_retry_keeps_its_place_and_work_from_a_later_decision_for_the_same_receiver_waits_for_it()
+    {
+        // a fails once and is retried. b, from the next decision, runs only after a has answered.
+        _world.OnProbe = (probe, _) => probe.Name == "a" && _world.ProbeCalls.Count(c => c.Effect.Name == "a") == 1
+            ? throw new InvalidOperationException("not yet")
+            : Answer(probe.Name);
+        var entity = Spawn("in-order");
+
+        Say(entity, "issue:a");
+        await AwaitProbeCalls(1);
+        Say(entity, "issue:b");
+
+        await AwaitState(entity, s => s.Count == 202);
+        Assert.Equal(["a", "a", "b"], ProbeNames);
+        Assert.Equal(["answer:a", "answer:b"], _world.DecidedNow.Where(d => d.StartsWith("answer:", StringComparison.Ordinal)));
+        Assert.Empty(await PendingOf(entity));
+    }
+
+    [Fact]
+    public async Task Work_that_gives_up_lets_the_next_work_for_its_receiver_run()
+    {
+        _world.OnProbe = (probe, _) => probe.Name == "a" ? throw new InvalidOperationException("never") : Answer(probe.Name);
+        var entity = Spawn("gives-up");
+
+        Say(entity, "issue2:a,b");
+
+        await AwaitState(entity, s => s.Count == 1);
+        Assert.Equal(["a", "a", "a", "a", "b"], ProbeNames); // four attempts of a, then b
+        Assert.Equal(["issue2:a,b", "gaveup:a:gave up", "answer:b"], _world.DecidedNow);
+        Assert.Empty(await PendingOf(entity));
+    }
+
+    [Fact]
+    public async Task Work_for_another_receiver_does_not_wait()
+    {
+        _world.Hold("a");
+        var entity = Spawn("receivers");
+
+        Say(entity, "issue:a");
+        await AwaitProbeCalls(1);
+        Say(entity, "note:b");
+
+        await Eventually(() =>
+        {
+            Assert.Single(_world.NoteCalls);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(["a"], ProbeNames);
+        _world.Release("a");
+        await AwaitState(entity, s => s.Count == 101);
+    }
+
+    [Fact]
+    public async Task A_timed_out_attempt_that_still_runs_holds_its_receiver_until_it_ends()
+    {
+        // The first attempt of a ignores its cancellation and runs past the effect time-out. Its retry answers, so a
+        // settles. b must still wait until the first attempt has really ended.
+        var stillRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _world.OnProbe = async (probe, _) =>
+        {
+            if (probe.Name == "a" && _world.ProbeCalls.Count(c => c.Effect.Name == "a") == 1)
+                await stillRunning.Task;
+            return await Answer(probe.Name);
+        };
+        var entity = Spawn("lingering");
+
+        Say(entity, "issue2:a,b");
+        await Eventually(() =>
+        {
+            Assert.Contains("answer:a", _world.DecidedNow);
+            return Task.CompletedTask;
+        });
+        await ExpectNoMsgAsync(NoMsgWindow, Ct);
+        Assert.Equal(["a", "a"], ProbeNames);
+
+        stillRunning.SetResult();
+        await AwaitState(entity, s => s.Count == 2);
+        Assert.Equal(["a", "a", "b"], ProbeNames);
+    }
+
+    [Fact]
+    public async Task New_work_waits_for_a_timed_out_attempt_of_its_receiver_that_still_runs()
+    {
+        // a's first attempt runs past the time-out and its retry answers, so nothing is pending. b, issued then, must
+        // wait until the first attempt of a has really ended.
+        var stillRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _world.OnProbe = async (probe, _) =>
+        {
+            if (probe.Name == "a" && _world.ProbeCalls.Count(c => c.Effect.Name == "a") == 1)
+                await stillRunning.Task;
+            return await Answer(probe.Name);
+        };
+        var entity = Spawn("lingering-new");
+
+        Say(entity, "issue:a");
+        await AwaitState(entity, s => s.Count == 101);
+        Say(entity, "issue:b");
+        await AwaitState(entity, s => s.Count == 201);
+        await ExpectNoMsgAsync(NoMsgWindow, Ct);
+        Assert.Equal(["a", "a"], ProbeNames);
+
+        stillRunning.SetResult();
+        await AwaitState(entity, s => s.Count == 202);
+        Assert.Equal(["a", "a", "b"], ProbeNames);
+    }
+
+    [Fact]
+    public async Task The_end_of_a_timed_out_attempt_does_not_start_its_item_again_while_the_answer_waits_for_its_decision()
+    {
+        // a's first attempt runs past the time-out. Its second answers, but the journal refuses the decision on the
+        // answer, so the answer is held for another try. When the first attempt ends, a must not run a third time.
+        var stillRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondTry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _world.OnProbe = async (probe, _) =>
+        {
+            var tries = _world.ProbeCalls.Count(c => c.Effect.Name == probe.Name);
+            if (probe.Name == "a" && tries == 1) await stillRunning.Task;
+            if (probe.Name == "a" && tries == 2) await secondTry.Task;
+            return await Answer(probe.Name);
+        };
+        var entity = Spawn("held-answer");
+
+        Say(entity, "issue2:a,b");
+        await Eventually(() =>
+        {
+            Assert.Equal(["a", "a"], ProbeNames);
+            return Task.CompletedTask;
+        });
+
+        await WithJournalWrite(write => write.RejectIf(entry => entry.Payload is CounterEvent), async () =>
+        {
+            secondTry.SetResult();
+            await Eventually(() =>
+            {
+                Assert.Contains("answer:a", _world.DecidedNow);
+                return Task.CompletedTask;
+            });
+            stillRunning.SetResult();
+            await ExpectNoMsgAsync(NoMsgWindow, Ct);
+            Assert.Equal(["a", "a"], ProbeNames);
+        });
+
+        await AwaitState(entity, s => s.Count == 2);
+        Assert.Equal(["a", "a", "b"], ProbeNames);
+    }
+
+    #endregion
+
     #region Running out
 
     [Fact]
@@ -510,12 +663,17 @@ public sealed class OutboxSpecs(ITestOutputHelper output) : PersistenceTestKit(o
         var entity = Spawn("wake-first");
         await StateOf(entity);
 
+        // Two receivers, so the second effect runs while the first is held.
         await WithJournalWrite(write => write.SetInterceptorAsync(new RecordWhen(p => p is StoredEffect, () => order.Enqueue("journal"))), async () =>
         {
             Say(entity, "issue:a");
             await AwaitProbeCalls(1);
-            Say(entity, "issue:b");
-            await AwaitProbeCalls(2);
+            Say(entity, "note:b");
+            await Eventually(() =>
+            {
+                Assert.Single(_world.NoteCalls);
+                return Task.CompletedTask;
+            });
         });
 
         Assert.Equal(["reminder:durable-work-wake", "journal", "journal"], order);

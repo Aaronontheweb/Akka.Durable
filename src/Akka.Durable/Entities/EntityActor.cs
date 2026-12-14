@@ -247,11 +247,15 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             Validate(pending.Work, recovering: true);
 
             var policy = PolicyOf(pending.Work);
-            if (policy.Allows(pending.Attempt + 1))
-                _retryAt[pending.Sequence] = RetryWakeAt(pending.Work, NextAttemptAt(pending.StartedAt, policy, pending.Attempt));
-            else
+            if (!policy.Allows(pending.Attempt + 1))
                 // The last permitted attempt started in an earlier incarnation and its result was never applied.
                 exhausted.Add((pending, WorkStage.OutcomeUnknown));
+            else if (IsHead(pending))
+                // Work that never started is due now. Started work waits for the attempt that may still run.
+                _retryAt[pending.Sequence] = RetryWakeAt(pending.Work, pending.Attempt == 0
+                    ? _timeProvider.Now
+                    : NextAttemptAt(pending.StartedAt, policy, pending.Attempt));
+            // Other work waits for the work before it to the same receiver.
         }
 
         FinishInOrder(exhausted, Context.System.DeadLetters, then: () =>
@@ -293,6 +297,8 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
         Command<Carried>(carried => HandleForeign(carried.Command, Sender, carried.Headers));
 
         Command<EffectCompleted>(HandleEffectCompleted);
+        Command<TryLingers>(Lingering);
+        Command<ExpireWaitingWork>(_ => ExpireWaiting());
         Command<RetryDue>(HandleRetryDue);
         Command<ContinueWork>(continuation =>
         {
@@ -467,6 +473,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     {
         if (completed.Incarnation != _lifetime.Token) return;
         _inFlight = Math.Max(0, _inFlight - 1);
+        _running.Remove(completed.Sequence);
         SettleAttempt(completed);
     }
 
@@ -532,7 +539,8 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             return;
         }
 
-        var earliestIssued = issued.Select(item => NextAttemptAt(now, PolicyOf(item.Record), 1))
+        // A deadline before the first backstop wakes the entity at the deadline, so work that waits its turn expires on time.
+        var earliestIssued = issued.Select(item => RetryWakeAt(item.Record, NextAttemptAt(now, PolicyOf(item.Record), 1)).At)
             .DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
         var storeWake = earliestIssued != DateTimeOffset.MaxValue && (!_wakeStored || earliestIssued < _wakeDue);
 
@@ -720,6 +728,8 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     {
         if (!_pending.Remove(settled.Id, out var finished)) return;
         Forget(settled.Id);
+        _running.Remove(settled.Id);
+        Advance(LineOf(finished.Work));
         _workAlerts.Remove(settled.Id);
         var stage = (WorkStage)settled.Stage;
         if (stage is WorkStage.GaveUp or WorkStage.OutcomeUnknown)
@@ -788,6 +798,13 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             !_retryAt.ContainsKey(due.Sequence))
             return;
 
+        // Earlier work for the same receiver is still pending: this work starts when that settles.
+        if (!IsHead(pending))
+        {
+            _retryAt.Remove(due.Sequence);
+            return;
+        }
+
         var origin = OriginOf(due.Sequence);
         var attempt = new WorkAttemptStarted(due.Sequence, due.Attempt, _timeProvider.Now);
         Commit(Decisions.None<TCommand, TEvent>(), origin, reminder: null, Trigger.None, [attempt],
@@ -801,7 +818,9 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     private void StartAttempt(long sequence, List<(PendingWork, WorkStage)> rejected)
     {
-        if (_pending.TryGetValue(sequence, out var pending) && StartWork(pending, pending.Work) is { } stage)
+        // Work that waits for earlier work to the same receiver (attempt 0) starts when that work settles.
+        if (_pending.TryGetValue(sequence, out var pending) && pending.Attempt > 0 &&
+            StartWork(pending, pending.Work) is { } stage)
             rejected.Add((pending, stage));
     }
 
@@ -837,6 +856,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             AckReminder(envelope);
             foreach (var retry in ready)
                 Self.Tell(retry, Self);
+            Self.Tell(ExpireWaitingWork.Instance, Self);
             StopIfRequested();
         });
     }
@@ -844,12 +864,16 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     private DateTimeOffset NextWake()
     {
         var earliest = DateTimeOffset.MaxValue;
-        foreach (var pending in _pending.Values)
+        foreach (var pending in Heads())
         {
+            // Work at the head that has not started waits for a timed-out attempt that still runs. The wake is a
+            // backstop for a crash: after it, recovery starts that work.
             var due = _retryAt.TryGetValue(pending.Sequence, out var at)
-                ? at.At : NextAttemptAt(pending.StartedAt, PolicyOf(pending.Work), pending.Attempt);
+                ? at.At : pending.Attempt == 0 ? _timeProvider.Now + _options.WorkTimeout
+                : NextAttemptAt(pending.StartedAt, PolicyOf(pending.Work), pending.Attempt);
             if (due < earliest) earliest = due;
         }
+        if (WaitingDeadline() is { } deadline && deadline < earliest) earliest = deadline;
 
         return earliest;
     }
@@ -857,16 +881,22 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     private DateTimeOffset NextWakeAfterDelivery(DateTimeOffset now)
     {
         var earliest = DateTimeOffset.MaxValue;
-        foreach (var pending in _pending.Values)
+        foreach (var pending in Heads())
         {
             var policy = PolicyOf(pending.Work);
             var due = _retryAt.TryGetValue(pending.Sequence, out var at)
                 ? at.At > now ? at.At : NextAttemptAt(now, policy, pending.Attempt + 1)
+                : pending.Attempt == 0 ? now + _options.WorkTimeout
                 : NextAttemptAt(pending.StartedAt, policy, pending.Attempt);
             if (due <= now)
                 due = now + WakeMargin;
             if (due < earliest)
                 earliest = due;
+        }
+        if (WaitingDeadline() is { } deadline)
+        {
+            var due = deadline <= now ? now + WakeMargin : deadline;
+            if (due < earliest) earliest = due;
         }
         return earliest;
     }
@@ -1024,13 +1054,13 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
 
     private void StartHandler(
         AsyncServiceScope scope, Func<CancellationToken, Task<object?>> invoke, string operation,
-        long sequence, int attempt, ImmutableDictionary<string, string>? headers)
+        long sequence, int attempt, ImmutableDictionary<string, string>? headers, string? line = null)
     {
         var self = Self;
         var lifetime = _lifetime.Token;
         var log = _log;
         _inFlight++;
-        _ = InvokeAsync(scope, (_, ct) => invoke(ct), headers).ContinueWith(t =>
+        _ = InvokeAsync(scope, (_, ct) => invoke(ct), headers, line).ContinueWith(t =>
         {
             // This incarnation is gone. Its successor recovers the pending work.
             if (lifetime.IsCancellationRequested) return;
@@ -1058,12 +1088,16 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     /// <param name="scope">The service scope that owns the work's dependencies.</param>
     /// <param name="invoke">Runs the work in that scope.</param>
     /// <param name="headers">The headers the propagators restore inside the task that runs the work, or null.</param>
+    /// <param name="line">The receiver of the work. Its next work waits while a timed-out attempt still runs.</param>
     private async Task<EffectOutcome> InvokeAsync(
         AsyncServiceScope scope,
         Func<IServiceProvider, CancellationToken, Task<object?>> invoke,
-        ImmutableDictionary<string, string>? headers)
+        ImmutableDictionary<string, string>? headers,
+        string? line = null)
     {
         var limit = _options.WorkTimeout;
+        var self = Self;
+        var incarnation = _lifetime.Token;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         cts.CancelAfter(limit);
 
@@ -1112,7 +1146,11 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             }
             else
             {
-                ReleaseWhenComplete(task, scope, cts, _log);
+                // The receiver's next work waits until this attempt really ends. Told before the outcome, so the
+                // entity knows of it before the attempt settles.
+                if (line is not null) self.Tell(new TryLingers(incarnation, line, Ended: false), self);
+                ReleaseWhenComplete(task, scope, cts, _log,
+                    line is null ? null : () => self.Tell(new TryLingers(incarnation, line, Ended: true), self));
             }
         }
     }
@@ -1129,7 +1167,7 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
     }
 
     private static void ReleaseWhenComplete(
-        Task task, AsyncServiceScope scope, CancellationTokenSource cts, ILoggingAdapter log)
+        Task task, AsyncServiceScope scope, CancellationTokenSource cts, ILoggingAdapter log, Action? ended = null)
     {
         // TaskScheduler.Default: this may run after the actor that started it has stopped.
         _ = task.ContinueWith(async t =>
@@ -1144,6 +1182,10 @@ internal sealed partial class EntityActor<TState, [DynamicallyAccessedMembers(Re
             catch (Exception ex)
             {
                 log.Error(ex, "Failed to dispose the DI scope of a timed-out effect");
+            }
+            finally
+            {
+                ended?.Invoke();
             }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
     }

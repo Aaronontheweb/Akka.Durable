@@ -1,3 +1,11 @@
+#### 0.2.0-beta.2 December 14th 2026 ####
+
+- An entity's work runs in order for each receiver: the effect type, the target entity of an ask, or the target workflow of a signal. Work for one receiver runs one item at a time, in the order it was issued, and a failed item keeps its place. Before, work ran in any order, and a retry could land after newer work. See [Work runs in order for each receiver](docs/work-and-continuations.md#work-runs-in-order-for-each-receiver).
+- A workflow start has a receiver of its own, so a signal that waits for the start never holds it up. An effect that starts a workflow and waits for its outcome has that workflow as its receiver.
+- The next work for a receiver waits until a timed-out attempt really ends.
+- Work that waits its turn still gives up at its deadline.
+- Step workflows are unchanged: the work of one step runs side by side.
+
 #### 0.2.0-beta.1 December 12th 2026 ####
 
 - Step workflows replace the durable await engine. See [Migrate to 0.2](docs/migrating-to-0.2.md#move-to-beta1).
