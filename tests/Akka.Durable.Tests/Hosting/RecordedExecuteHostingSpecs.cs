@@ -80,16 +80,23 @@ public abstract class RecordedExecuteHostingSpec(ITestOutputHelper output) : Pro
     [InlineData("a,b")]
     [InlineData("b,a")]
     [InlineData("a,a")]
-    public async Task Pending_effects_come_back_in_the_order_they_were_issued(string names)
+    public async Task Two_effects_of_one_type_from_one_decision_run_one_at_a_time_in_the_order_they_were_issued(string names)
     {
-        World.Hold(names.Split(','));
+        var (first, second) = (names.Split(',')[0], names.Split(',')[1]);
+        World.Hold(first, second);
 
         Say("order", $"issue2:{names}");
-        await AwaitProbeCalls(2);
+        await AwaitProbeCalls(1);
 
+        // The second waits for the first, which is held.
         var pending = await PendingWork<CounterCommand>("order");
         Assert.Equal(2, Assert.Single(pending).Count);
-        Assert.Equal(names.Split(',').Order(), World.ProbeCalls.Select(call => call.Effect.Name).Order());
+        await ExpectNoMsgAsync(NoMsgWindow, TestCancellation);
+        Assert.Equal([first], World.ProbeCalls.Select(call => call.Effect.Name));
+
+        World.Release(first);
+        await AwaitProbeCalls(2);
+        Assert.Equal([first, second], World.ProbeCalls.Select(call => call.Effect.Name));
         Assert.Equal(2, World.ProbeCalls.Select(call => call.Delivery.Id).Distinct().Count());
     }
 

@@ -15,17 +15,27 @@ Use `ctx.Then(work)` when there are no events. Register an `Effect` handler for 
 
 The journal holds the effect under its own serializer manifest. Give effect records explicit manifests, just as you do for events. The host checks effect manifests by default. Pass `requireExplicitNames: false` to allow names derived from CLR types. The sequence number of the work row supplies the work ID. Later records track attempts and settlement. On recovery, the runtime reads the effect record from the journal and uses the current handler for its type.
 
-## Work has no order
+## Work runs in order for each receiver
 
-Work can run in any order. This is true for work from one decision, and for work from different decisions of the same entity. The entity handles its next command while earlier work still runs. A failed attempt can also run again after newer work has finished.
+An entity decides its commands one at a time. Its work runs in the same order, for each receiver. The receiver is:
 
-So do not let two pieces of work write the same value and expect the last one to win. Choose one of these:
+- the effect type, for an effect;
+- the target entity, for an ask;
+- the target workflow, for a signal.
 
-- **For a timer of the entity itself, use `Schedule`.** The entity stores its timers one at a time and handles no other command until they are stored. The last decision wins. See [Timers](state-commands-events-and-replies.md#timers).
-- **For two calls that depend on each other,** issue the second from `OnOutcome` when it handles the first answer.
-- **For repeated writes to another system,** send a version or a time with each write, and let that system refuse an older one.
+Work for one receiver runs one item at a time, in the order the entity issued it. This is true for work from one decision, and for work from different decisions. A failed item keeps its place. Later work for the same receiver waits until the item is answered, gives up, is skipped by its guard, or expires. So when two decisions write the same value through the same effect, the last decision wins.
 
-A guard (`guard:`) checks the current state before each attempt, so it can stop an old retry. It does not stop an attempt that is already running.
+Work for different receivers runs side by side. An effect that keeps failing holds up only its own effect type. If one call must follow a call of another type, issue the second from `OnOutcome` when it handles the first answer.
+
+A workflow start has a receiver of its own, for each workflow. A signal to a workflow that has not started can wait for the start, so the start never waits behind the signal. An effect that starts a workflow and waits for its outcome also has that workflow as its receiver, so two such effects for different workflows do not wait for each other.
+
+Work that waits its turn still gives up at its deadline (`notAfter:`), even while the work before it keeps failing.
+
+The order holds after a restart: the runtime reads it from the journal. Work that had not started before the restart starts when the work before it settles.
+
+An attempt that runs past `EntityOptions.WorkTimeout` counts as failed, but the next work for its receiver waits until it really ends. The entity cannot see an attempt that an earlier run of it started: after the entity passivates or restarts, after a shard hand-off times out, or on a node that has left the cluster. If a write must never go back, also send a version with it, and let the other system refuse an older one.
+
+A step workflow runs the work of one step side by side, as `enterAll` asks. It settles a step's work before the next step issues more.
 
 ## Decide the outcome
 

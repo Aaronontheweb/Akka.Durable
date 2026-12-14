@@ -9,6 +9,12 @@ namespace Akka.Durable;
 internal sealed partial class EntityActor<TState, TCommand, TEvent>
 {
     private readonly Dictionary<long, DateTimeOffset> _workAlerts = [];
+
+    // Work whose attempt runs in this incarnation.
+    private readonly HashSet<long> _running = [];
+
+    // Timed-out attempts that still run, by receiver. The next work for that receiver waits for them.
+    private readonly Dictionary<string, int> _lingering = [];
     private readonly Dictionary<long, string> _stepWorkErrors = [];
     private bool _retryWakeWriteFailed;
     private IStoredWork Issue(WorkItem item, DateTimeOffset now, ImmutableDictionary<string, string>? headers)
@@ -106,8 +112,162 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
                 "and register it with WithCustomSerializer before issuing the work.");
     }
 
-    private void Track(IStoredWork work, long sequence) =>
-        _pending[sequence] = new PendingWork(sequence, work, 1, work.Options.IssuedAt);
+    /// <summary>
+    /// The receiver of a work item. An entity's work for one receiver runs one item at a time, in the order it was
+    /// issued: the effect type for an effect, the target entity for an ask, and the target workflow for a signal.
+    /// </summary>
+    /// <remarks>
+    /// A workflow's start has a receiver of its own, for each workflow. A signal to a workflow that has not started can
+    /// wait for the start, so the start must never wait behind the signal. An effect that starts a workflow stays
+    /// pending until that workflow finishes, so its receiver is that one workflow, not the effect type.
+    /// </remarks>
+    private string LineOf(IStoredWork work) => work switch
+    {
+        StoredEffect effect when _definition.Effects.TryGetValue(effect.Effect.GetType(), out var registration) &&
+                                 registration.Start?.Invoke(effect.Effect) is { } start =>
+            $"start:{start.Type.Value}/{start.Id.Value}",
+        StoredEffect effect => "effect:" + (effect.Effect.GetType().FullName ?? effect.Effect.GetType().Name),
+        StoredAsk ask => $"entity:{ask.EntityType}/{ask.EntityId}",
+        StoredSignal signal => $"signal:{signal.WorkflowType}/{signal.WorkflowId}",
+        StoredStart start => $"start:{start.WorkflowType}/{start.WorkflowId}",
+        _ => "operation:" + work.Operation,
+    };
+
+    /// <summary>
+    /// True for an entity: its work runs in order per receiver. A step workflow runs the work of one step side by side,
+    /// as <c>enterAll</c> asks, and settles a step's work before the next step issues more.
+    /// </summary>
+    private bool OrdersWork => _definition.StepWorkflow is null;
+
+    /// <summary>True when no earlier work for the same receiver is pending.</summary>
+    private bool IsHead(PendingWork pending)
+    {
+        if (!OrdersWork) return true;
+        var line = LineOf(pending.Work);
+        foreach (var other in _pending.Values)
+        {
+            if (other.Sequence >= pending.Sequence) return true;
+            if (LineOf(other.Work) == line) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Records issued work. Its first attempt starts at once when no earlier work for its receiver is pending.
+    /// Otherwise it waits with attempt 0 until the work before it settles. Replay applies the same rule, so a
+    /// recovered entity knows which work never started.
+    /// </summary>
+    /// <remarks>
+    /// New work also waits while a timed-out attempt for its receiver still runs. Replay cannot see that attempt, so
+    /// if the process stops before this work starts, recovery counts its first attempt as started: it is tried again,
+    /// or gives up as <see cref="WorkStage.OutcomeUnknown"/> when its policy allows no second attempt.
+    /// </remarks>
+    private void Track(IStoredWork work, long sequence)
+    {
+        var line = LineOf(work);
+        var waits = OrdersWork && (_pending.Values.Any(other => LineOf(other.Work) == line) ||
+                                   (_lingering.TryGetValue(line, out var lingering) && lingering > 0));
+        _pending[sequence] = new PendingWork(sequence, work, waits ? 0 : 1, work.Options.IssuedAt);
+    }
+
+    /// <summary>The first pending work for each receiver, in issue order.</summary>
+    private IEnumerable<PendingWork> Heads()
+    {
+        if (!OrdersWork)
+        {
+            foreach (var pending in _pending.Values) yield return pending;
+            yield break;
+        }
+
+        var seen = new HashSet<string>();
+        foreach (var pending in _pending.Values)
+            if (seen.Add(LineOf(pending.Work)))
+                yield return pending;
+    }
+
+    /// <summary>
+    /// Starts the next work for a receiver once the work before it has settled and no timed-out attempt of it still
+    /// runs. The start goes through <see cref="RetryDue"/>, which records the attempt before it runs.
+    /// </summary>
+    /// <param name="line">The receiver.</param>
+    /// <param name="startedToo">
+    /// True after a settlement: the next work also starts if an earlier build started it out of order. False when a
+    /// timed-out attempt ends: the first work may be that attempt's own item, whose answer can be waiting for a
+    /// decision, so only work that never started is started.
+    /// </param>
+    private void Advance(string line, bool startedToo = true)
+    {
+        if (!OrdersWork) return;
+        if (_lingering.TryGetValue(line, out var lingering) && lingering > 0) return;
+        PendingWork? next = null;
+        foreach (var pending in _pending.Values)
+        {
+            if (LineOf(pending.Work) != line) continue;
+            next = pending;
+            break;
+        }
+
+        if (next is null || _running.Contains(next.Sequence) || _retryAt.ContainsKey(next.Sequence)) return;
+        if (next.Attempt > 0 && !startedToo) return;
+        _retryAt[next.Sequence] = RetryWakeAt(next.Work, _timeProvider.Now);
+        Self.Tell(new RetryDue(next.Sequence, next.Attempt + 1), Self);
+    }
+
+    private void Lingering(TryLingers lingers)
+    {
+        if (lingers.Incarnation != _lifetime.Token) return;
+        var count = (_lingering.TryGetValue(lingers.Line, out var current) ? current : 0) + (lingers.Ended ? -1 : 1);
+        if (count > 0)
+        {
+            _lingering[lingers.Line] = count;
+            return;
+        }
+
+        _lingering.Remove(lingers.Line);
+        if (lingers.Ended) Advance(lingers.Line, startedToo: false);
+    }
+
+    /// <summary>
+    /// When the next wake is due for work that waits for its turn: the earliest deadline (<c>notAfter</c>) among them,
+    /// so that work expires on time even while the work before it keeps failing. Null when there is none.
+    /// </summary>
+    private DateTimeOffset? WaitingDeadline()
+    {
+        DateTimeOffset? earliest = null;
+        foreach (var pending in _pending.Values)
+        {
+            if (pending.Attempt != 0 || _retryAt.ContainsKey(pending.Sequence)) continue;
+            if (DeadlineOf(pending.Work) is not { } deadline) continue;
+            var due = deadline.ToUniversalTime().AddTicks(1);
+            if (earliest is null || due < earliest) earliest = due;
+        }
+        return earliest;
+    }
+
+    private DateTimeOffset? DeadlineOf(IStoredWork work) =>
+        work is StoredEffect effect && _definition.Effects.TryGetValue(effect.Effect.GetType(), out var registration)
+            ? registration.Deadline?.Invoke(effect.Effect)
+            : null;
+
+    /// <summary>Gives up work that waits for its turn and whose deadline has passed, in issue order.</summary>
+    private void ExpireWaiting()
+    {
+        var now = _timeProvider.Now;
+        var expired = new List<(PendingWork, WorkStage)>();
+        foreach (var pending in _pending.Values)
+            if (pending.Attempt == 0 && !_running.Contains(pending.Sequence) && !_retryAt.ContainsKey(pending.Sequence) &&
+                DeadlineOf(pending.Work) is { } deadline && now > deadline)
+                expired.Add((pending, WorkStage.Expired));
+        if (expired.Count > 0) FinishInOrder(expired, Context.System.DeadLetters);
+    }
+
+    private sealed record ExpireWaitingWork : INoSerializationVerificationNeeded
+    {
+        public static readonly ExpireWaitingWork Instance = new();
+    }
+
+    /// <summary>A timed-out attempt still runs (<c>Ended</c> false) or has really ended (true).</summary>
+    private sealed record TryLingers(CancellationToken Incarnation, string Line, bool Ended) : INoSerializationVerificationNeeded;
 
     private void Track(WorkAttemptStarted attempt)
     {
@@ -129,8 +289,9 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         var system = Context.System;
         ObserveWork(pending.Sequence, work, WorkStage.AttemptStarted, pending.Attempt);
         var scope = _services.CreateAsyncScope();
+        _running.Add(pending.Sequence);
         StartHandler(scope, ct => DeliverWork(system, work, registration, scope.ServiceProvider, delivery, ct),
-            work.Operation, pending.Sequence, pending.Attempt, work.Options.Headers);
+            work.Operation, pending.Sequence, pending.Attempt, work.Options.Headers, LineOf(work));
         return null;
     }
 

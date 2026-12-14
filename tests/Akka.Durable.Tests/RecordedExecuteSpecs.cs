@@ -154,21 +154,24 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
     }
 
     [Fact]
-    public async Task Several_interrupted_effects_give_up_one_by_one_in_the_order_they_were_issued()
+    public async Task An_interrupted_effect_gives_up_and_the_one_behind_it_that_never_started_then_runs()
     {
         // Names in reverse alphabetical order, so that sorting by anything but issue order is seen.
         _world.Hold("b", "a");
         var entity = Spawn("several");
         Say(entity, "issue2:b,a");
-        await AwaitProbeCalls(2);
+        await AwaitProbeCalls(1);
         await Kill(entity);
+        _world.Release("a");
 
-        var state = await Recover("several");
+        var entityAgain = Spawn("several");
+        await AwaitState(entityAgain, s => s.Count == 1);
 
-        Assert.Equal(
-            ["issue2:b,a", "gaveup:b:gave up", "gaveup:a:gave up"], _world.DecidedNow);
-        Assert.Equal("a:gave up", state.LastGaveUp); // the last decision saw the state the first one left
-        Assert.Equal(2, _world.ProbeCalls.Count);
+        Assert.Equal(["issue2:b,a", "gaveup:b:gave up", "answer:a"], _world.DecidedNow);
+        Assert.Equal("b:gave up", (await StateOf(entityAgain)).LastGaveUp);
+        // b ran once, before the crash. a never started before it, so its first attempt runs after recovery.
+        Assert.Equal([("b", 1), ("a", 1)], _world.ProbeCalls.Select(c => (c.Effect.Name, c.Delivery.Attempt)));
+        Assert.Empty(await PendingOf(entityAgain));
     }
 
     [Fact]
@@ -446,17 +449,24 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         _world.Hold(names);
         var entity = Spawn("many");
         Say(entity, $"many:{count}");
-        await AwaitProbeCalls(count);
+        await AwaitProbeCalls(1);
 
         Assert.Equal(count, Assert.Single(await PendingOf(entity)).Count);
         Assert.Equal(names, (await ReadRows("counter-many")).Select(row => row.Payload).OfType<StoredEffect>()
             .Select(call => Assert.IsType<Probe>(call.Effect).Name));
-        Assert.Equal(count, _world.ProbeCalls.Select(c => c.Delivery.Id).Distinct().Count());
         await Kill(entity);
+        foreach (var name in names) _world.Release(name);
 
-        await Recover("many");
+        var recovered = Spawn("many");
+        await AwaitState(recovered, s => s.Count == count - 1);
 
-        Assert.Equal(names.Select(name => $"gaveup:{name}:gave up"), GaveUpDecisions(_world.Decided));
+        // e0 was running at the crash and gives up. The rest never started, and run after it one at a time, in order.
+        Assert.Equal(["gaveup:e0:gave up"], GaveUpDecisions(_world.Decided));
+        Assert.Equal(names.Skip(1).Select(name => $"answer:{name}"),
+            _world.DecidedNow.Where(d => d.StartsWith("answer:", StringComparison.Ordinal)));
+        Assert.Equal(names, _world.ProbeCalls.Select(c => c.Effect.Name));
+        Assert.Equal(count, _world.ProbeCalls.Select(c => c.Delivery.Id).Distinct().Count());
+        Assert.Empty(await PendingOf(recovered));
     }
 
     [Fact]
@@ -466,13 +476,13 @@ public sealed class RecordedExecuteSpecs(ITestOutputHelper output) : Persistence
         var entity = Spawn("twins");
 
         Say(entity, "issue2:a,a");
-        await AwaitProbeCalls(2);
+        await AwaitProbeCalls(1);
 
         Assert.Equal(2, Assert.Single(await PendingOf(entity)).Count);
-        Assert.Equal(2, _world.ProbeCalls.Select(c => c.Delivery.Id).Distinct().Count());
 
         _world.Release("a");
         await AwaitState(entity, s => s.Count == 2);
+        Assert.Equal(2, _world.ProbeCalls.Select(c => c.Delivery.Id).Distinct().Count());
         Assert.Empty(await PendingOf(entity));
     }
 

@@ -816,6 +816,28 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
         }
     }
 
+    [Fact]
+    public async Task Effects_that_start_different_runs_and_wait_for_their_outcomes_do_not_wait_for_each_other()
+    {
+        // Each effect stays pending until its run finishes. Its receiver is that run, not the effect type, so the
+        // second run starts while the first still runs.
+        var (first, second) = (Run("waits-1"), Run("waits-2"));
+        var sender = DurableEntityRef<StopStep, Checking, Checking>("start-two");
+        sender.Tell(new StopStep("waits-1", Kind: SenderWork.StartWithOutcome));
+        sender.Tell(new StopStep("waits-2", Kind: SenderWork.StartWithOutcome));
+
+        foreach (var run in new[] { first, second })
+            await AwaitAssertAsync(async () =>
+                Assert.Equal(new Checking(3), (await run.GetStatusAsync(AskCancellation())).Step!.Value),
+                cancellationToken: TestCancellation);
+        Assert.Equal(WorkflowRunState.Running, (await first.GetStatusAsync(AskCancellation())).State);
+
+        foreach (var run in new[] { first, second })
+            await run.Signal(new CancelCheck(), cancellationToken: AskCancellation());
+        await AwaitAssertAsync(async () => Assert.Empty(await sender.GetPendingWorkAsync(AskCancellation())),
+            cancellationToken: TestCancellation);
+    }
+
     [Theory]
     [InlineData("delivered")]
     [InlineData("notDelivered")]
