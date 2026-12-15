@@ -10,7 +10,7 @@
     <!-- Akka.MultiNode.TestAdapter is built for xUnit 3.2. -->
     <XunitVersion Condition="'$(MSBuildProjectName)' == 'Akka.Durable.Tests.MultiNode'">3.2.2</XunitVersion>
     <XunitRunnerVersion Condition="'$(MSBuildProjectName)' == 'Akka.Durable.Tests.MultiNode'">3.1.5</XunitRunnerVersion>
-    <TestSdkVersion>18.12.0</TestSdkVersion>
+    <TestSdkVersion>18.13.0</TestSdkVersion>
   </PropertyGroup>
   <!-- App dependencies -->
   <ItemGroup>
