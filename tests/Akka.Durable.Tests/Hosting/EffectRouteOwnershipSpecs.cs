@@ -262,14 +262,14 @@ public static class Orders
         effects: effects =>
         {
             var registered = effects
-                .Effect((IStockService service, StockReservation e) => service.Send(e, Durable.Token),
+                .Effect((EffectContext context, IStockService service, StockReservation e) => service.Send(e, context.Token),
                     answer: (_, result) => result)
-                .Effect((BuyerNoticeService service, BuyerNotice e) => service.Send(e, Durable.Token));
+                .Effect((EffectContext context, BuyerNoticeService service, BuyerNotice e) => service.Send(e, context.Token));
             return extra is null ? registered : extra(registered);
         });
 
     public static EntityDefinition<OrderState, OrderCommand, OrderEvent, StockReserved> WithPlainNotice =>
-        CreateDefinition(effects => effects.Effect((PlainBuyerNoticeService service, PlainBuyerNotice e) => service.Send(e, Durable.Token)));
+        CreateDefinition(effects => effects.Effect((EffectContext context, PlainBuyerNoticeService service, PlainBuyerNotice e) => service.Send(e, context.Token)));
 
     private static Decision<OrderCommand, OrderEvent> Decide(OrderState state, OrderCommand command, OrderContext ctx) =>
         command switch
@@ -309,18 +309,18 @@ public static class Shipments
         effects: effects =>
         {
             var registered = effects
-                .Effect((CarrierBookingService service, CarrierBooking e) => service.Send(e, Durable.Token),
+                .Effect((EffectContext context, CarrierBookingService service, CarrierBooking e) => service.Send(e, context.Token),
                     answer: (_, result) => result)
-                .Effect((DispatchNoticeService service, DispatchNotice e) => service.Send(e, Durable.Token));
+                .Effect((EffectContext context, DispatchNoticeService service, DispatchNotice e) => service.Send(e, context.Token));
             return extra is null ? registered : extra(registered);
         });
 
     public static EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked> WithPlainBooking =>
-        CreateDefinition(effects => effects.Effect((PlainCarrierBookingService service, PlainCarrierBooking e) => service.Send(e, Durable.Token),
+        CreateDefinition(effects => effects.Effect((EffectContext context, PlainCarrierBookingService service, PlainCarrierBooking e) => service.Send(e, context.Token),
             answer: (_, result) => result));
 
     public static EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, CarrierBooked> WithPlainDispatch =>
-        CreateDefinition(effects => effects.Effect((PlainDispatchNoticeService service, PlainDispatchNotice e) => service.Send(e, Durable.Token)));
+        CreateDefinition(effects => effects.Effect((EffectContext context, PlainDispatchNoticeService service, PlainDispatchNotice e) => service.Send(e, context.Token)));
 
     private static Decision<ShipmentCommand, ShipmentEvent> Decide(
         ShipmentState state, ShipmentCommand command, ShipmentContext ctx) =>

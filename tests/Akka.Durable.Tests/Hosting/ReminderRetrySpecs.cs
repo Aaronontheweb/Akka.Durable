@@ -28,7 +28,7 @@ public sealed class ReminderRetrySpecs(ITestOutputHelper output) : CounterHostin
 
     // The reminder's command issues work. Its continuation receives the time to wait and rearms the same key.
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition => Counter.CreateDefinition(effects: effects => effects
-        .Effect((UnavailableMailer mailer, Noop _) => mailer.Send(Durable.Token),
+        .Effect((EffectContext context, UnavailableMailer mailer, Noop _) => mailer.Send(context.Token),
             answer: (_, delay) => new WakeMailSent(delay))) with
     {
         InitialState = id =>

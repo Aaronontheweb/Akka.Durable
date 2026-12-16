@@ -2,6 +2,16 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
+## Move to beta.3
+
+An effect handler takes the attempt's `EffectContext` as its first parameter. The static `Durable` class is removed.
+
+- Add `EffectContext context` before the service: `(ICourier courier, BookCourier effect)` becomes `(EffectContext context, ICourier courier, BookCourier effect)`.
+- Replace `Durable.Token` with `context.Token`, and `Durable.Delivery` with `context.Delivery`.
+- A handler that takes `EffectContext` in place of a service, to ask another entity, keeps its shape: `(EffectContext context, ReserveStock effect)`.
+
+A handler in the old shape no longer compiles. Nothing changes at run time, and no stored format changes.
+
 ## Move to beta.1
 
 Beta.1 removes the durable await engine. Start new step workflow runs with new journal and reminder identities. Beta.1 cannot recover a run written by the await engine. Finish any pending start or signal work from an entity to an await workflow before the upgrade. Beta.1 cannot recover that work.
@@ -53,8 +63,8 @@ ctx.Persist(new ReceiptRequested(receipt.Id))
 
 // In the entity constructor
 effects: e => e
-    .Effect((IReceiptSender sender, SendReceipt effect) =>
-            sender.SendAsync(effect.Id, effect.Address, Durable.Token),
+    .Effect((EffectContext context, IReceiptSender sender, SendReceipt effect) =>
+            sender.SendAsync(effect.Id, effect.Address, context.Token),
         answer: effect => new ReceiptSent(effect.Id),
         gaveUp: (effect, failure) => new ReceiptFailed(effect.Id, failure.Reason.ToString()),
         retry: Retry.Every(TimeSpan.FromSeconds(5), 2))
@@ -68,4 +78,4 @@ Direct entity asks and workflow starts or signals still use `Then`. To handle a 
 
 ## Move entities from 0.1
 
-Keep the effect record. Replace `Execute` and `Run` with `Then(Work.Issue(record))`. In 0.1, the effects of one decision ran in the order you declared them. Issued work [runs in order for each receiver](work-and-continuations.md#work-runs-in-order-for-each-receiver). Move `AddEffectHandler` registration to the definition constructor with `effects:`. Use `WorkDelivery` and `Durable.Delivery` for delivery identity and `EntityOptions.WorkTimeout` for the attempt limit in time.
+Keep the effect record. Replace `Execute` and `Run` with `Then(Work.Issue(record))`. In 0.1, the effects of one decision ran in the order you declared them. Issued work [runs in order for each receiver](work-and-continuations.md#work-runs-in-order-for-each-receiver). Move `AddEffectHandler` registration to the definition constructor with `effects:`. Use `WorkDelivery` and `context.Delivery` for delivery identity and `EntityOptions.WorkTimeout` for the attempt limit in time.

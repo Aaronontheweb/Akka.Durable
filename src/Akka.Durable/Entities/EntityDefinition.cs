@@ -125,7 +125,7 @@ public record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.
         Effects.TryGetValue(type, out var effect) ? effect : throw new InvalidOperationException(MissingHandler(type));
 
     private string MissingHandler(Type type) => $"Entity [{TypeName.Value}] has no effect handler for {type}. " +
-        $"Add effects: e => e.Effect((YourService service, {type.Name} effect) => ...) to the entity constructor.";
+        $"Add effects: e => e.Effect((EffectContext context, YourService service, {type.Name} effect) => ...) to the entity constructor.";
 
     internal void ValidateEffects(bool requireExplicitNames)
     {

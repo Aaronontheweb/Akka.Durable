@@ -21,9 +21,9 @@ public sealed class GiveUpCommandWithEffectSpecs(ITestOutputHelper output) : Cou
 {
     private static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent> WithMail =
         Counter.CreateDefinition(effects: effects => effects
-            .Effect((Mail mail, PublishMail _) => mail.Publish(),
+            .Effect((EffectContext context, Mail mail, PublishMail _) => mail.Publish(),
                 gaveUp: (_, _) => new GiveUpMailFailed(null), retry: Retry.Once)
-            .Effect((Mail mail, NoHandler e) => mail.Send(e.Note),
+            .Effect((EffectContext context, Mail mail, NoHandler e) => mail.Send(e.Note),
                 gaveUp: (e, _) => new GiveUpMailFailed(e.Note), retry: Retry.Once)) with { Decide = Decide, OnOutcome = OnOutcome };
 
     protected override ShardedHosting? Sharding => null;

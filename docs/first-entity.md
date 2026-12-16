@@ -104,13 +104,13 @@ public static class Shipment
     public static readonly EntityDefinition<ShipmentState, ShipmentCommand, ShipmentEvent, BookingOutcome> Definition =
         new(new EntityTypeName("shipment"), _ => new ShipmentState(), Decide, OnOutcome, Evolve,
             effects: e => e
-                .Effect((ICourier courier, BookCourier effect) =>
-                        courier.Book(effect.Request.Destination, Durable.Delivery.Id, Durable.Token),
+                .Effect((EffectContext context, ICourier courier, BookCourier effect) =>
+                        courier.Book(effect.Request.Destination, context.Delivery.Id, context.Token),
                     answer: (effect, tracking) => new CourierBooked(effect.Request, tracking),
                     gaveUp: (effect, failure) => new CourierGaveUp(effect.Request, failure.Reason),
                     retry: Retry.Every(TimeSpan.FromSeconds(1), attempts: 3))
-                .Effect((INotifier notifier, NotifyBooking effect) =>
-                    notifier.Send(effect.Destination, effect.Tracking, Durable.Token)));
+                .Effect((EffectContext context, INotifier notifier, NotifyBooking effect) =>
+                    notifier.Send(effect.Destination, effect.Tracking, context.Token)));
 
     private static ShipmentDecision Decide(ShipmentState state, ShipmentCommand command,
         ShipmentContext ctx) =>

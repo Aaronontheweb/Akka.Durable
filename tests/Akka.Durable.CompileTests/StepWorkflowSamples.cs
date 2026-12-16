@@ -78,8 +78,8 @@ public static class CardPaymentWorkflow
                 .InEveryStep(o => o
                     .Signal<CancelRequested>((_, cancel, ctx) => ctx.Finish(new CardPaymentStopped(cancel.Reason)))),
             effects: e => e
-                .Effect((ICardCharges charges, StartCharge effect) =>
-                        charges.Start(effect.Payment, Durable.Delivery.Id, Durable.Token),
+                .Effect((EffectContext context, ICardCharges charges, StartCharge effect) =>
+                        charges.Start(effect.Payment, context.Delivery.Id, context.Token),
                     answer: (_, id) => new ChargeStarted(id),
                     gaveUp: (_, failure) => new ChargeUnavailable(failure.Reason),
                     retry: Retry.Every(TimeSpan.FromSeconds(10), attempts: 5)));

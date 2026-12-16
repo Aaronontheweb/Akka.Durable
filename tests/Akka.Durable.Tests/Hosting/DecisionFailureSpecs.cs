@@ -24,7 +24,7 @@ public sealed class DecisionFailureSpecs(ITestOutputHelper output) : CounterHost
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
         Counter.CreateDefinition(effects: effects => effects
-            .Effect((IComputeService service, Compute effect) => service.Compute(effect.Request, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, IComputeService service, Compute effect) => service.Compute(effect.Request, context.Delivery, context.Token),
                 answer: (effect, answer) =>
                 {
                     if (effect.Request.By == 8 && ++_answerCalls <= 2) throw new SwitchExpressionException();

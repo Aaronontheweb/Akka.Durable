@@ -55,11 +55,11 @@ let definition =
         effects = (fun effects ->
             effects
                 .Effect(
-                    (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, Durable.Token)),
+                    (fun (context: EffectContext) (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, context.Token)),
                     answer = (fun effect result -> Computed (effect.Request, result)),
                     gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
                     retry = Retry.Once)
-                .Effect(fun (service: Notifier) (effect: NotifyTotal) -> service.Send(effect.Total, Durable.Token))))
+                .Effect(fun (context: EffectContext) (service: Notifier) (effect: NotifyTotal) -> service.Send(effect.Total, context.Token))))
 
 
 [<Fact>]
@@ -145,7 +145,7 @@ let ``an outcome can fail the ask without a request value`` () =
             definition.Evolve,
             effects = (fun effects ->
                 effects.Effect(
-                    (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, Durable.Token)),
+                    (fun (context: EffectContext) (service: Calculator) (effect: Compute) -> service.Compute(effect.Request.Amount, context.Token)),
                     answer = (fun effect result -> Computed (effect.Request, result)),
                     gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
                     retry = Retry.Once)))
@@ -197,9 +197,9 @@ let ``the scenario finds missing effect registrations in FSharp functions`` orig
             EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve,
             effects = (fun effects ->
                 if origin = "decide" then
-                    effects.Effect(fun (_: Notifier) (_: NotifyTotal) -> Task.CompletedTask)
+                    effects.Effect(fun (context: EffectContext) (_: Notifier) (_: NotifyTotal) -> Task.CompletedTask)
                 else
-                    effects.Effect(fun (_: Calculator) (_: Compute) -> Task.CompletedTask)))
+                    effects.Effect(fun (context: EffectContext) (_: Calculator) (_: Compute) -> Task.CompletedTask)))
     let error = Assert.Throws<System.InvalidOperationException>(fun () -> DeciderScenario.For(incomplete) |> ignore)
     let expected = if origin = "decide" then "Compute" else "NotifyTotal"
     Assert.Contains("no effect handler", error.Message)
@@ -211,7 +211,7 @@ let ``registration rejects an inferred object effect parameter`` () =
         Assert.Throws<System.InvalidOperationException>(fun () ->
             EntityDefinition<State, Command, Event, Outcome>(
                 EntityTypeName("fsharp-calculator"), (fun _ -> Empty), decide, onOutcome, evolve,
-                effects = (fun effects -> effects.Effect(fun (_: Notifier) _ -> Task.CompletedTask)))
+                effects = (fun effects -> effects.Effect(fun (context: EffectContext) (_: Notifier) _ -> Task.CompletedTask)))
             |> ignore)
     Assert.Contains("Type the effect parameter", error.Message)
 

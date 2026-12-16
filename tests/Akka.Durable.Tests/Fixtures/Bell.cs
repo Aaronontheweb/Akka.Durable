@@ -67,14 +67,14 @@ public static class Bell
         new EntityDefinition<BellState, BellCommand, BellEvent, BellCompleted>(new EntityTypeName("bell"), _ => new BellState([]), Decide, OnOutcome,
             (state, e) => e switch { Heard heard => new BellState(state.Log.Add(heard.Line)) },
         effects: effects => effects
-            .Effect((BellService service, Ring e) => service.Ring(e.Name, e.Volume, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, BellService service, Ring e) => service.Ring(e.Name, e.Volume, context.Delivery, context.Token),
                 answer: (e, _) => new BellCompleted($"sounded:{e.Name}"),
                 gaveUp: (e, g) => new BellCompleted($"ring-failed:{e.Name}:{g.Reason}"), retry: Retry.Once)
-            .Effect((BellService service, Flash e) => service.Flash(e.Name, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, BellService service, Flash e) => service.Flash(e.Name, context.Delivery, context.Token),
                 answer: (e, _) => new BellCompleted($"sounded:{e.Name}"),
                 gaveUp: (e, _) => new BellCompleted($"flash-failed:{e.Name}"),
                 retry: Retry.Every(TimeSpan.FromMilliseconds(100), 3))
-            .Effect((BellService service, Whisper e) => service.Whisper(e.Name, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, BellService service, Whisper e) => service.Whisper(e.Name, context.Delivery, context.Token),
                 gaveUp: (e, _) => new BellCompleted($"whisper-failed:{e.Name}"), retry: Retry.Once));
 
     private static BellDecision Decide(BellState state, BellCommand command, BellContext context) =>

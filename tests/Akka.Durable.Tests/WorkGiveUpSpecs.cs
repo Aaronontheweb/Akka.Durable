@@ -42,7 +42,7 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
     {
         var clock = new FrozenClock(Sys.Scheduler);
         var definition = Counter.CreateDefinition(effects: effects => effects
-            .Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
+            .Effect((EffectContext context, Calculator service, FailBefore _) => (Task)service.Fail(),
                 gaveUp: (_, failure) => new EffectGaveUpNoted($"{failure.Reason}:{failure.Error}"), retry: Retry.Once,
                 guard: (_, e) => e.Guard, notAfter: e => e.Deadline)) with
         {
@@ -71,7 +71,7 @@ public sealed class WorkGiveUpSpecs(ITestOutputHelper output) : PersistenceTestK
         // The first item never succeeds and never gives up. The second, for the same receiver, waits behind it and
         // must still give up when its deadline passes.
         var definition = Counter.CreateDefinition(effects: effects => effects
-            .Effect((Calculator service, FailBefore _) => (Task)service.Fail(),
+            .Effect((EffectContext context, Calculator service, FailBefore _) => (Task)service.Fail(),
                 gaveUp: (_, failure) => new EffectGaveUpNoted($"{failure.Reason}:{failure.Error}"),
                 retry: Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200)),
                 notAfter: e => e.Deadline)) with

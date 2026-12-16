@@ -56,7 +56,7 @@ public static class CrashWorkflow
             .Step<Confirmation>(enter: Work.Issue, on: rules => rules.Ignore<Approve>()
                 .Answer<Confirmed>((step, reply, ctx) => ctx.Finish(new PaymentOutcome($"{step.Charge}/{reply.Value}")))),
             effects => effects
-                .Effect((CrashProvider provider, StartCharge _) => provider.Charge(Durable.Delivery, Durable.Token),
+                .Effect((EffectContext context, CrashProvider provider, StartCharge _) => provider.Charge(context.Delivery, context.Token),
                     answer: (_, paid) => new Charged(paid),
                     retry: Retry.UntilAcknowledged(TimeSpan.FromMilliseconds(30), TimeSpan.FromMilliseconds(30)))
                 .Effect((EffectContext context, Confirmation step) =>

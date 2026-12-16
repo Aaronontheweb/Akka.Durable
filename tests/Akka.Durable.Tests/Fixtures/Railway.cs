@@ -67,7 +67,7 @@ public static class Railway
         new EntityTypeName("railway"), _ => new RailwayState(0), Decide, OnOutcome,
         (state, e) => e switch { Added added => state with { Count = state.Count + added.Value } },
         effects: effects => effects
-            .Effect((ScopedCalculator service, Calculate e) => service.TryCalculateAsync(e.By, Durable.Token),
+            .Effect((EffectContext context, ScopedCalculator service, Calculate e) => service.TryCalculateAsync(e.By, context.Token),
                 answer: (e, result) => result switch
                 {
                     Calculated value => new CalculationAnswered(e.Request, value.Result, null),

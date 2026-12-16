@@ -95,7 +95,7 @@ public sealed class TypedContractSpecs
     [InlineData("ctx.None().Send(new EntityId(\"other\"), new Increment(1));", "CS1061")]
     [InlineData("ctx.None().Tell(new EntityId(\"other\"), new Increment(1));", "CS1501")]
     [InlineData("Counter.Definition.Uses(null);", "CS1061")]
-    [InlineData("Counter.Definition.Effect((Gate gate, Noop _) => Task.CompletedTask);", "CS1061")]
+    [InlineData("Counter.Definition.Effect((EffectContext context, Gate gate, Noop _) => Task.CompletedTask);", "CS1061")]
     [InlineData("Counter.Definition.WorkflowEffect<Noop, int>(null, null);", "CS1061")]
     [InlineData("var old = Counter.Definition with { GaveUp = notice => new Noop() };", "CS0117")]
     public void Removed_entity_effect_members_are_not_callable(string body, string diagnosticId) =>

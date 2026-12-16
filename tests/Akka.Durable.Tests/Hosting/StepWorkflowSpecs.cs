@@ -36,7 +36,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
                     .Wake((_, ctx) => ctx.Finish(new CheckFailedRun("woke", null)))
                     .Answer<Checked>((_, _, ctx) => ctx.Finish(new CheckFailedRun("answered", null)))
                     .Answer<Unavailable>((_, failure, ctx) => ctx.Finish(new CheckFailedRun(failure.Reason, failure.Error)))),
-            effects: e => e.Effect((StepCheckService service, CheckEffect request) => service.Check(request, Durable.Delivery, Durable.Token),
+            effects: e => e.Effect((EffectContext context, StepCheckService service, CheckEffect request) => service.Check(request, context.Delivery, context.Token),
                 answer: (_, passed) => new Checked(passed),
                 gaveUp: (_, failure) => new Unavailable(failure.Reason.ToString(), failure.Error),
                 retry: Retry.Once, guard: (_, effect) => effect.Count != -2, notAfter: effect => effect.Count == -1 ? DateTimeOffset.UnixEpoch : null));
@@ -76,7 +76,7 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
                 .InEveryStep(rules => rules
                     .Signal<CancelCheck>((_, _, ctx) => ctx.Finish(new CheckedRun(-1, ctx.UtcNow)))
                     .Signal<RouteCheck>((_, _, ctx) => ctx.Finish(new CheckedRun(3, ctx.UtcNow)))),
-            effects: e => e.Effect((StepCheckService service, CheckEffect request) => service.Check(request, Durable.Delivery, Durable.Token),
+            effects: e => e.Effect((EffectContext context, StepCheckService service, CheckEffect request) => service.Check(request, context.Delivery, context.Token),
                 answer: (_, passed) => new Checked(passed),
                 gaveUp: (_, _) => new Unavailable(), retry: Retry.Every(TimeSpan.FromMilliseconds(10), attempts: 3)));
 
@@ -870,8 +870,8 @@ public sealed class StepWorkflowSpecs(ITestOutputHelper output) : DurableStepWor
                         Work.Issue(new OtherCheckEffect()),
                     })
                     .Step<Pausing>(),
-                effects: e => e.Effect((StepCheckService service, CheckEffect effect) =>
-                        service.Check(effect, Durable.Delivery, Durable.Token), answer: (_, passed) => new Checked(passed)));
+                effects: e => e.Effect((EffectContext context, StepCheckService service, CheckEffect effect) =>
+                        service.Check(effect, context.Delivery, context.Token), answer: (_, passed) => new Checked(passed)));
 
         using var services = new ServiceCollection().BuildServiceProvider();
         var scenario = Assert.Throws<InvalidOperationException>(() => StepScenario.For(invalid, services));

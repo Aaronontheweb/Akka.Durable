@@ -52,7 +52,7 @@ public sealed class StepWakeBehaviorSpecs(ITestOutputHelper output) : DurableSte
             .Step<TimedStep>(wakeAt: step => step.Due,
                 on: rules => rules.Wake((_, ctx) => ctx.Finish(new CheckedRun(1, ctx.UtcNow)))),
             effects: effects => effects.Effect(
-                (StepCheckService service, CheckEffect effect) => service.Check(effect, Durable.Delivery, Durable.Token),
+                (EffectContext context, StepCheckService service, CheckEffect effect) => service.Check(effect, context.Delivery, context.Token),
                 answer: (_, passed) => new Checked(passed),
                 retry: Retry.UntilAcknowledged(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1))));
         builder.WithCustomSerializer(StepCheckSerializer.CreateSerializerDetails)

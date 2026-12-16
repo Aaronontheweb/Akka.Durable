@@ -37,8 +37,15 @@ public sealed class EffectBuilder<TState>
 
     /// <summary>Registers work that acknowledges success when its handler completes.</summary>
     public EffectBuilder<TState> Effect<TService, TEffect>(
-        Func<TService, TEffect, Task> handle, UnboundedRetry? retry = null)
+        Func<EffectContext, TService, TEffect, Task> handle, UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
+        new(_entity, Effects.Add(_entity,
+            EffectRegistration<TState>.Create(EffectHandlers.Box(handle), null, null, retry, null, null)));
+
+    /// <summary>Registers work that needs no service and acknowledges success when its handler completes.</summary>
+    public EffectBuilder<TState> Effect<TEffect>(
+        Func<EffectContext, TEffect, Task> handle, UnboundedRetry? retry = null)
+        where TEffect : notnull =>
         new(_entity, Effects.Add(_entity,
             EffectRegistration<TState>.Create(EffectHandlers.Box(handle), null, null, retry, null, null)));
 }
@@ -56,14 +63,20 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
 
     /// <summary>Registers a handler that returns a result and maps it to an outcome.</summary>
     public EffectBuilder<TState, TOutcome> Effect<TService, TEffect, TResult>(
-        Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer, UnboundedRetry? retry = null)
+        Func<EffectContext, TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer, UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
+        Register(EffectHandlers.Box(handle), Bind(answer), null, retry, null, null, typeof(TResult), answer.Method);
+
+    /// <summary>Registers a handler that needs no service, returns a result and maps it to an outcome.</summary>
+    public EffectBuilder<TState, TOutcome> Effect<TEffect, TResult>(
+        Func<EffectContext, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer, UnboundedRetry? retry = null)
+        where TEffect : notnull =>
         Register(EffectHandlers.Box(handle), Bind(answer), null, retry, null, null, typeof(TResult), answer.Method);
 
     // One overload per handler shape for all stop conditions lets F# infer the give-up lambda's parameter types.
     /// <summary>Registers a result handler that can give up on retry exhaustion, guard rejection or expiry.</summary>
     public EffectBuilder<TState, TOutcome> Effect<TService, TEffect, TResult>(
-        Func<TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer,
+        Func<EffectContext, TService, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer,
         Func<TEffect, WorkGaveUp, TOutcome> gaveUp, RetryPolicy? retry = null,
         Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
         where TService : notnull where TEffect : notnull
@@ -72,19 +85,48 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
         return Register(EffectHandlers.Box(handle), Bind(answer), gaveUp, retry, guard, notAfter, typeof(TResult), answer.Method);
     }
 
+    /// <summary>Registers a result handler that needs no service and can give up on retry exhaustion, guard rejection or expiry.</summary>
+    public EffectBuilder<TState, TOutcome> Effect<TEffect, TResult>(
+        Func<EffectContext, TEffect, Task<TResult>> handle, Func<TEffect, TResult, TOutcome> answer,
+        Func<TEffect, WorkGaveUp, TOutcome> gaveUp, RetryPolicy? retry = null,
+        Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
+        where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(gaveUp);
+        return Register(EffectHandlers.Box(handle), Bind(answer), gaveUp, retry, guard, notAfter, typeof(TResult), answer.Method);
+    }
+
     /// <summary>Registers a handler that completes without a result. The optional answer maps the effect to an outcome.</summary>
     public EffectBuilder<TState, TOutcome> Effect<TService, TEffect>(
-        Func<TService, TEffect, Task> handle, Func<TEffect, TOutcome>? answer = null,
+        Func<EffectContext, TService, TEffect, Task> handle, Func<TEffect, TOutcome>? answer = null,
         UnboundedRetry? retry = null)
         where TService : notnull where TEffect : notnull =>
         Register(EffectHandlers.Box(handle), BindCompletion(answer), null, retry, null, null, answerMethod: answer?.Method);
 
+    /// <summary>Registers a handler that needs no service and completes without a result. The optional answer maps the effect to an outcome.</summary>
+    public EffectBuilder<TState, TOutcome> Effect<TEffect>(
+        Func<EffectContext, TEffect, Task> handle, Func<TEffect, TOutcome>? answer = null,
+        UnboundedRetry? retry = null)
+        where TEffect : notnull =>
+        Register(EffectHandlers.Box(handle), BindCompletion(answer), null, retry, null, null, answerMethod: answer?.Method);
+
     /// <summary>Registers a handler without a result that can give up on retry exhaustion, guard rejection or expiry.</summary>
     public EffectBuilder<TState, TOutcome> Effect<TService, TEffect>(
-        Func<TService, TEffect, Task> handle, Func<TEffect, WorkGaveUp, TOutcome> gaveUp,
+        Func<EffectContext, TService, TEffect, Task> handle, Func<TEffect, WorkGaveUp, TOutcome> gaveUp,
         Func<TEffect, TOutcome>? answer = null, RetryPolicy? retry = null,
         Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
         where TService : notnull where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(gaveUp);
+        return Register(EffectHandlers.Box(handle), BindCompletion(answer), gaveUp, retry, guard, notAfter, answerMethod: answer?.Method);
+    }
+
+    /// <summary>Registers a handler that needs no service, has no result, and can give up on retry exhaustion, guard rejection or expiry.</summary>
+    public EffectBuilder<TState, TOutcome> Effect<TEffect>(
+        Func<EffectContext, TEffect, Task> handle, Func<TEffect, WorkGaveUp, TOutcome> gaveUp,
+        Func<TEffect, TOutcome>? answer = null, RetryPolicy? retry = null,
+        Func<TState, TEffect, bool>? guard = null, Func<TEffect, DateTimeOffset?>? notAfter = null)
+        where TEffect : notnull
     {
         ArgumentNullException.ThrowIfNull(gaveUp);
         return Register(EffectHandlers.Box(handle), BindCompletion(answer), gaveUp, retry, guard, notAfter, answerMethod: answer?.Method);
@@ -97,7 +139,7 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
     {
         ArgumentNullException.ThrowIfNull(start);
         ArgumentNullException.ThrowIfNull(answer);
-        return Add(EffectRegistration<TState>.Create<EffectContext, TEffect>(
+        return Add(EffectRegistration<TState>.Create(
             EffectHandlers.Box((EffectContext context, TEffect effect) => context.Start(start(effect))),
             Bind(answer), null, null, null, null) with
         {
@@ -133,11 +175,11 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
             ? throw new InvalidOperationException($"The effect mapping returned an uninitialized {typeof(TOutcome)}.")
             : outcome;
 
-    private EffectBuilder<TState, TOutcome> Register<TService, TEffect>(
-        Func<TService, TEffect, Task<object?>> handle, Func<object, object?, object>? answer,
+    private EffectBuilder<TState, TOutcome> Register<TEffect>(
+        EffectHandler<TEffect> handle, Func<object, object?, object>? answer,
         Func<TEffect, WorkGaveUp, TOutcome>? gaveUp, RetryPolicy? retry,
         Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter, Type? resultType = null, MethodInfo? answerMethod = null)
-        where TService : notnull where TEffect : notnull =>
+        where TEffect : notnull =>
         Add(EffectRegistration<TState>.Create(handle, answer,
             gaveUp is null ? null : (effect, failure) => RequireOutcome(gaveUp((TEffect)effect, failure)),
             retry, guard, notAfter) with
@@ -150,30 +192,61 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
         new(_entity, Effects.Add(_entity, registration));
 }
 
+/// <summary>A boxed handler: the service it needs (null for none), and how to run it.</summary>
+internal sealed record EffectHandler<TEffect>(Type? ServiceType, Func<EffectContext, object?, TEffect, Task<object?>> Run)
+    where TEffect : notnull;
+
 internal static class EffectHandlers
 {
-    internal static Func<TService, TEffect, Task<object?>> Box<TService, TEffect>(Func<TService, TEffect, Task> handle)
+    internal static EffectHandler<TEffect> Box<TService, TEffect>(Func<EffectContext, TService, TEffect, Task> handle)
+        where TService : notnull where TEffect : notnull
     {
         ArgumentNullException.ThrowIfNull(handle);
-        return async (service, effect) =>
+        RejectContextAsService<TService, TEffect>();
+        return new(typeof(TService), async (context, service, effect) =>
         {
-            await handle(service, effect).ConfigureAwait(false);
+            await handle(context, (TService)service!, effect).ConfigureAwait(false);
             return null;
-        };
+        });
     }
 
-    internal static Func<TService, TEffect, Task<object?>> Box<TService, TEffect, TResult>(
-        Func<TService, TEffect, Task<TResult>> handle)
+    internal static EffectHandler<TEffect> Box<TService, TEffect, TResult>(Func<EffectContext, TService, TEffect, Task<TResult>> handle)
+        where TService : notnull where TEffect : notnull
     {
         ArgumentNullException.ThrowIfNull(handle);
-        return async (service, effect) =>
-        {
-            var value = await handle(service, effect).ConfigureAwait(false);
-            if (value is IUnion { Value: null })
-                throw new InvalidOperationException($"Effect {typeof(TEffect).Name} returned an uninitialized reply union.");
-            return value;
-        };
+        RejectContextAsService<TService, TEffect>();
+        return new(typeof(TService), async (context, service, effect) =>
+            Checked<TEffect>(await handle(context, (TService)service!, effect).ConfigureAwait(false)));
     }
+
+    internal static EffectHandler<TEffect> Box<TEffect>(Func<EffectContext, TEffect, Task> handle) where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        return new(null, async (context, _, effect) =>
+        {
+            await handle(context, effect).ConfigureAwait(false);
+            return null;
+        });
+    }
+
+    internal static EffectHandler<TEffect> Box<TEffect, TResult>(Func<EffectContext, TEffect, Task<TResult>> handle) where TEffect : notnull
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        return new(null, async (context, _, effect) => Checked<TEffect>(await handle(context, effect).ConfigureAwait(false)));
+    }
+
+    // The context is always the first parameter. As the service it would be resolved from DI and fail at host start.
+    private static void RejectContextAsService<TService, TEffect>()
+    {
+        if (typeof(TService) == typeof(EffectContext))
+            throw new InvalidOperationException($"The handler of {typeof(TEffect).Name} takes EffectContext twice. " +
+                $"Take it once, as the first parameter: (EffectContext context, {typeof(TEffect).Name} effect) => ...");
+    }
+
+    private static object? Checked<TEffect>(object? value) =>
+        value is IUnion { Value: null }
+            ? throw new InvalidOperationException($"Effect {typeof(TEffect).Name} returned an uninitialized reply union.")
+            : value;
 
     internal static ImmutableDictionary<Type, EffectRegistration<TState>> Add<TState>(
         this ImmutableDictionary<Type, EffectRegistration<TState>> effects,
@@ -182,7 +255,7 @@ internal static class EffectHandlers
         var type = registration.EffectType;
         if (type == typeof(object))
             throw new InvalidOperationException($"Entity [{entity.Value}] registers an effect handler for object. " +
-                "Type the effect parameter in the handler lambda, for example (YourService service, YourEffect effect) => ...");
+                "Type the effect parameter in the handler lambda, for example (EffectContext context, YourService service, YourEffect effect) => ...");
         if (effects.ContainsKey(type))
             throw new InvalidOperationException($"Entity [{entity.Value}] registers Effect<{type.Name}> twice.");
         return effects.Add(type, registration);
@@ -252,14 +325,14 @@ internal sealed record EffectRegistration<TState>(
 
     internal RegisteredEffect Inspect() => new(EffectType, Retry, GaveUp is not null, Guard is not null, Deadline);
 
-    internal static EffectRegistration<TState> Create<TService, TEffect>(
-        Func<TService, TEffect, Task<object?>> handle, Func<object, object?, object>? answer,
+    internal static EffectRegistration<TState> Create<TEffect>(
+        EffectHandler<TEffect> handle, Func<object, object?, object>? answer,
         Func<object, WorkGaveUp, object>? gaveUp, RetryPolicy? retry,
         Func<TState, TEffect, bool>? guard, Func<TEffect, DateTimeOffset?>? notAfter)
-        where TService : notnull where TEffect : notnull =>
-        new(typeof(TEffect), typeof(TService) == typeof(EffectContext) ? null : typeof(TService),
-            (effect, services, context) => handle(
-                typeof(TService) == typeof(EffectContext) ? (TService)(object)context : services.GetRequiredService<TService>(),
+        where TEffect : notnull =>
+        new(typeof(TEffect), handle.ServiceType,
+            (effect, services, context) => handle.Run(context,
+                handle.ServiceType is { } serviceType ? services.GetRequiredService(serviceType) : null,
                 (TEffect)effect),
             answer, gaveUp, retry ?? Akka.Durable.Retry.Default,
             guard is null ? null : (state, effect) => guard(state, (TEffect)effect),

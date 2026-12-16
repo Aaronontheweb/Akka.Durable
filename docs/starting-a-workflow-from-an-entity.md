@@ -54,8 +54,8 @@ Use the full effect form when you need the status itself, such as when `Accepted
 
 ```csharp
 effects: e => e
-    .Effect((EffectContext target, StopPayment effect) =>
-            target.Signal(CardPaymentWorkflow.Definition.Of(new WorkflowId(effect.RunId)),
+    .Effect((EffectContext context, StopPayment effect) =>
+            context.Signal(CardPaymentWorkflow.Definition.Of(new WorkflowId(effect.RunId)),
                 effect.Signal, SignalWhenNotStarted.Acknowledge),
         answer: (_, status) => new StopDelivered(status))
 ```

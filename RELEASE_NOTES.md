@@ -1,3 +1,8 @@
+#### 0.2.0-beta.3 December 15th 2026 ####
+
+- An effect handler takes the attempt's `EffectContext` as its first parameter: `(EffectContext context, YourService service, YourEffect effect) => ...`, or `(EffectContext context, YourEffect effect) => ...` with no service. `Durable.Token` and `Durable.Delivery` are removed: use `context.Token` and `context.Delivery`. See [Migrate to 0.2](docs/migrating-to-0.2.md#move-to-beta3).
+- No stored format changes.
+
 #### 0.2.0-beta.2 December 14th 2026 ####
 
 - An entity's work runs in order for each receiver: the effect type, the target entity of an ask, or the target workflow of a signal. Work for one receiver runs one item at a time, in the order it was issued, and a failed item keeps its place. Before, work ran in any order, and a retry could land after newer work. See [Work runs in order for each receiver](docs/work-and-continuations.md#work-runs-in-order-for-each-receiver).

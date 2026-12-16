@@ -164,10 +164,10 @@ public static class Checkout
             .InEveryStep(on => on.Ignore<OperatorSaidAbandon>().Ignore<OperatorSaidRetry>()
                 .Signal<CancelRequested>((_, cancel, ctx) => ctx.Finish(new OrderCancelled(cancel.Reason)))),
             effects => effects
-                .Effect((ICheckoutServices service, Reserve reserve) => service.Reserve(reserve.Order, Durable.Delivery, Durable.Token),
+                .Effect((EffectContext context, ICheckoutServices service, Reserve reserve) => service.Reserve(reserve.Order, context.Delivery, context.Token),
                     answer: (_, value) => new ReserveResult(value),
                     gaveUp: (_, failure) => new CheckoutFailure(failure.Error), retry: Retry.Once)
-                .Effect((ICheckoutServices service, Charging charge) => service.Charge(charge.Order, charge.Total, Durable.Delivery, Durable.Token),
+                .Effect((EffectContext context, ICheckoutServices service, Charging charge) => service.Charge(charge.Order, charge.Total, context.Delivery, context.Token),
                     answer: (_, value) => new ChargeResult(value))
-                .Effect((ICheckoutServices service, OpenTicket ticket) => service.OpenTicket(ticket.Order, ticket.Error, Durable.Delivery, Durable.Token)));
+                .Effect((EffectContext context, ICheckoutServices service, OpenTicket ticket) => service.OpenTicket(ticket.Order, ticket.Error, context.Delivery, context.Token)));
 }

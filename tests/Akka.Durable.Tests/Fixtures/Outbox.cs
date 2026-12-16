@@ -49,7 +49,7 @@ public static class Outbox
         new EntityDefinition<OutboxState, OutboxCommand, OutboxEvent, MailCompleted>(
             new EntityTypeName("outbox"), _ => new OutboxState([]), Decide, OnOutcome, Evolve,
         effects: effects => effects
-            .Effect((MailService service, SendMail e) => service.Deliver(e.Name, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, MailService service, SendMail e) => service.Deliver(e.Name, context.Delivery, context.Token),
                 answer: (e, attempt) => new MailCompleted($"delivered:{e.Name}:{attempt}"),
                 gaveUp: (e, _) => new MailCompleted($"gaveup:{e.Name}"), retry: Policy));
 

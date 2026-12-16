@@ -75,7 +75,7 @@ public sealed class GiveUpStartupSpecs
     [InlineData("a deadline")]
     public async Task A_stop_condition_without_a_give_up_mapping_fails_at_host_start(string condition)
     {
-        var definition = Counter.CreateDefinition(effects: effects => effects.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token)));
+        var definition = Counter.CreateDefinition(effects: effects => effects.Effect((EffectContext context, Gate gate, Noop _) => gate.WaitAsync(context.Token)));
         var effect = definition.Effects[typeof(Noop)];
         var invalid = condition switch
         {
