@@ -12,7 +12,7 @@ public sealed class WorkInspectionSpecs
     public void A_pure_test_can_inspect_the_effect_and_drive_both_outcomes()
     {
         var definition = Counter.CreateDefinition(effects: effects => effects
-            .Effect((Calculator service, Calculate e) => service.Add(e.Value, Durable.Token, Durable.Delivery, e.Label),
+            .Effect((EffectContext context, Calculator service, Calculate e) => service.Add(e.Value, context.Token, context.Delivery, e.Label),
                 answer: (e, result) => new Computed(new IncrementViaService(e.Offset, false), result),
                 gaveUp: (e, failure) => new ComputeGaveUp(new IncrementViaService(e.Offset, false), failure.Reason.ToString(), failure.Delivery.Attempt),
                 retry: Retry.Once)) with

@@ -9,8 +9,8 @@ public sealed record PublishPayment(string PaymentId);
 
 // In the entity constructor
 effects: e => e
-    .Effect((IBillingEvents events, PublishPayment effect) =>
-        events.PublishAsync(effect.PaymentId, Durable.Delivery.Id, Durable.Token))
+    .Effect((EffectContext context, IBillingEvents events, PublishPayment effect) =>
+        events.PublishAsync(effect.PaymentId, context.Delivery.Id, context.Token))
 
 // In Decide
 ctx.Persist(new PaymentRecorded(payment.Id))
@@ -21,6 +21,8 @@ The entity writes the effect and its events together. Each attempt resolves the 
 
 A handler that returns `Task` acknowledges work when it completes. Use the three-type entity definition for work that only needs acknowledgement. The default policy retries until the handler succeeds. Its wait starts at one second and doubles up to one minute.
 
-The whole handler can run again if an attempt loses its answer. Use `Durable.Delivery.Id` as the idempotency key. It stays the same across attempts. Pass `Durable.Token` to operations that can be cancelled.
+Every handler takes the attempt's `EffectContext` as its first parameter. After it come the service, which the host resolves from dependency injection, and the effect record. A handler that needs no service takes only the context and the effect.
+
+The whole handler can run again if an attempt loses its answer. Use `context.Delivery.Id` as the idempotency key. It stays the same across attempts. Pass `context.Token` to operations that can be cancelled. The token is cancelled when the attempt runs past its time-out. An attempt that keeps running holds up the next work for the same receiver until it ends.
 
 See [Continuing from an outcome](effects-with-outcomes.md) to map the result and handle it in `OnOutcome`.

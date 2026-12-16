@@ -62,8 +62,8 @@ public sealed class WorkContractSpecs
                         ChargeAnswered => ctx.Ignore(),
                         ChargeFailed => ctx.Ignore(),
                     }, (state, _) => state,
-                    effects: effects => effects.Effect((ICharges service, ConfirmCharge effect) =>
-                        service.Confirm(effect.Request.Payment, effect.Card, effect.Request.Attempt, Durable.Token),
+                    effects: effects => effects.Effect((EffectContext context, ICharges service, ConfirmCharge effect) =>
+                        service.Confirm(effect.Request.Payment, effect.Card, effect.Request.Attempt, context.Token),
                     answer: OnConfirmed, gaveUp: OnConfirmGaveUp,
                     retry: ChargePolicy,
                     guard: (_, e) => e.Request.Attempt > 0,
@@ -184,7 +184,9 @@ public sealed class WorkContractSpecs
         if (valid)
             Assert.Empty(Problems(compilation));
         else
-            Assert.Contains(Problems(compilation), diagnostic => diagnostic.Id is "CS0123" or "CS1503" or "CS0411");
+            // A handler has two shapes, with and without a service. With no applicable overload, C# can report the
+            // error inside another lambda of the call (CS1061) in place of the give-up argument. It still fails to build.
+            Assert.Contains(Problems(compilation), diagnostic => diagnostic.Id is "CS0123" or "CS1503" or "CS0411" or "CS1061");
     }
 
     [Theory]

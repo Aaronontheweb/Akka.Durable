@@ -112,7 +112,7 @@ let definition =
                           .Ignore<Paid>()))),
         effects = (fun effects ->
             effects.Effect(
-                (fun (receipts: Receipts) (effect: ConfirmPayment) -> receipts.Confirm(effect.Receipt)),
+                (fun (_: EffectContext) (receipts: Receipts) (effect: ConfirmPayment) -> receipts.Confirm(effect.Receipt)),
                 answer = (fun _ confirmation -> ConfirmationReceived { Confirmation = confirmation }))))
 
 let createHost () =

@@ -17,8 +17,8 @@ public readonly union InvoiceOutcome(RecipientChecked, RecipientCheckFailed);
 
 // In the entity constructor
 effects: e => e
-    .Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
-            directory.LookupAsync(effect.Request.Recipient, Durable.Token),
+    .Effect((EffectContext context, IRecipientDirectory directory, VerifyRecipient effect) =>
+            directory.LookupAsync(effect.Request.Recipient, context.Token),
         answer: (effect, result) => new RecipientChecked(effect.Request, result),
         gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
         retry: Retry.Once)

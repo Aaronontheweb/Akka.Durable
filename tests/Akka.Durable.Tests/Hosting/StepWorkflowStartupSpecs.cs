@@ -105,7 +105,7 @@ public sealed class StepWorkflowStartupSpecs
             steps: steps => steps.Step<Checking>(enter: Issue,
                 on: rules => ignoreAnswer ? rules.IgnoreAnswer<Checked>() : rules, final: true),
             effects: effects => effects.Effect(
-                (StepCheckService service, CheckEffect effect) => service.Check(effect, Durable.Delivery, Durable.Token),
+                (EffectContext context, StepCheckService service, CheckEffect effect) => service.Check(effect, context.Delivery, context.Token),
                 answer: (_, passed) => new Checked(passed)));
 
     private static WorkItem Issue(Checking step) => Work.Issue(new CheckEffect(step.Count));

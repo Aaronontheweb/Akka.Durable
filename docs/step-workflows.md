@@ -67,7 +67,7 @@ public interface ICardCharges
 }
 ```
 
-Declare `Charging` first. On entry it issues `StartCharge`. The service uses `Durable.Delivery.Id` to recognize repeats. When it accepts the request, the run stays in `Charging` until a signal arrives. A declined charge can send the run to `WaitingToRetry`. Its wake enters `Charging` with the next attempt number. The cancellation rule goes in `InEveryStep` so it works in both steps.
+Declare `Charging` first. On entry it issues `StartCharge`. The service uses `context.Delivery.Id` to recognize repeats. When it accepts the request, the run stays in `Charging` until a signal arrives. A declined charge can send the run to `WaitingToRetry`. Its wake enters `Charging` with the next attempt number. The cancellation rule goes in `InEveryStep` so it works in both steps.
 
 ```csharp
 public static class CardPaymentWorkflow
@@ -89,8 +89,8 @@ public static class CardPaymentWorkflow
                 .InEveryStep(o => o
                     .Signal<CancelRequested>((_, cancel, ctx) => ctx.Finish(new CardPaymentStopped(cancel.Reason)))),
             effects: e => e
-                .Effect((ICardCharges charges, StartCharge effect) =>
-                        charges.Start(effect.Payment, Durable.Delivery.Id, Durable.Token),
+                .Effect((EffectContext context, ICardCharges charges, StartCharge effect) =>
+                        charges.Start(effect.Payment, context.Delivery.Id, context.Token),
                     answer: (_, id) => new ChargeStarted(id),
                     gaveUp: (_, failure) => new ChargeUnavailable(failure.Reason),
                     retry: Retry.Every(TimeSpan.FromSeconds(10), attempts: 5)));

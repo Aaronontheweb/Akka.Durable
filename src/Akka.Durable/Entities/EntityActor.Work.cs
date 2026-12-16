@@ -304,7 +304,7 @@ internal sealed partial class EntityActor<TState, TCommand, TEvent>
         {
             case StoredEffect effect:
                 var context = new EffectContext(system, delivery, cancellationToken, headers);
-                return await Durable.Invoke(context, () => registration!.Invoke(effect.Effect, services, context)).ConfigureAwait(false);
+                return await registration!.Invoke(effect.Effect, services, context).ConfigureAwait(false);
             case StoredAsk ask:
                 await WorkTargetRoute.Get(system, workflow: false, ask.EntityType)
                     .Ask(ask.EntityId, ask.Command, headers, cancellationToken).ConfigureAwait(false);

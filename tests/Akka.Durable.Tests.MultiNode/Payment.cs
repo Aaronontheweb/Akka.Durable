@@ -61,7 +61,7 @@ public static class PaymentWorkflow
                 .Step<Booking>(enter: Work.Issue, on: rules => rules
                     .Answer<Booked>((_, booked, ctx) => ctx.Finish(new Paid(booked.Receipt)))),
             effects => effects
-                .Effect((CardService cards, Charge step) => cards.Charge(step.Run, Durable.Delivery.Id, Durable.Token),
+                .Effect((EffectContext context, CardService cards, Charge step) => cards.Charge(step.Run, context.Delivery.Id, context.Token),
                     answer: (_, receipt) => new Charged(receipt),
                     retry: Retry.UntilAcknowledged(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5)))
                 .Effect((EffectContext context, Booking step) =>

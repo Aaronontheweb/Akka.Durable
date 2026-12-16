@@ -110,8 +110,8 @@ let definition =
         (fun state (Added value) -> { Total = state.Total + value }),
         effects = (fun effects ->
             effects.Effect(
-                (fun (service: Calculator) (effect: Compute) ->
-                    service.Compute(effect.Request.Amount, Durable.Delivery.Id, Durable.Token)),
+                (fun (context: EffectContext) (service: Calculator) (effect: Compute) ->
+                    service.Compute(effect.Request.Amount, context.Delivery.Id, context.Token)),
                 answer = (fun effect result -> Computed (effect.Request, result)),
                 gaveUp = (fun effect failure -> Failed (effect.Request, failure.Reason)),
                 retry = Retry.Once)))
@@ -130,7 +130,20 @@ let createHost (calculator: Calculator) =
 
 Return the decision from `ctx` directly. Use `ctx.Ignore()` to acknowledge a command or outcome without a change. Use `ctx.Stash()` to defer it until a decision calls `UnstashAll()`. Use `ctx.Unhandled()` for a command the entity does not handle.
 
-Use `Durable.Delivery.Id` as the idempotency key when you call the service. The key stays the same when the effect runs again.
+Use `context.Delivery.Id` as the idempotency key when you call the service. The key stays the same when the effect runs again.
+
+Every handler takes the attempt's `EffectContext` first, then the service and the effect. Pass `context.Token` to the service, so that an attempt stops when it runs past its time-out.
+
+A handler with no result can have two shapes: with a service, or with only the context and the effect. F# then cannot infer the types of its `gaveUp`, `guard` and `notAfter` lambdas. Annotate them:
+
+```fsharp
+effects.Effect(
+    (fun (context: EffectContext) (notifier: Notifier) (effect: NotifyTotal) -> notifier.Send(effect.Total, context.Token)),
+    gaveUp = (fun (effect: NotifyTotal) (failure: WorkGaveUp) -> NotifyFailed failure.Reason),
+    retry = Retry.Once)
+```
+
+A handler that returns a result does not need the annotations.
 
 The journal stores effect records and events. Add `Microsoft.Extensions.Hosting` for the host and `Akka.Persistence.Hosting` for the journal. Start the host before resolving an entity ref.
 

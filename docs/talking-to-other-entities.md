@@ -13,8 +13,8 @@ To handle a typed reply, issue an effect record with the destination and command
 
 ```csharp
 effects: e => e
-    .Effect((EffectContext target, ReadStock effect) =>
-            target.Ask(Stock.Definition.At(new EntityId(effect.Item)), new GetStock()),
+    .Effect((EffectContext context, ReadStock effect) =>
+            context.Ask(Stock.Definition.At(new EntityId(effect.Item)), new GetStock()),
         answer: (effect, reply) => new StockRead(effect.Item, reply.Available))
 ```
 

@@ -31,8 +31,8 @@ public sealed record VerifyRecipient(IssueInvoice Request);
 
 // In the entity constructor
 effects: e => e
-    .Effect((IRecipientDirectory directory, VerifyRecipient effect) =>
-            directory.LookupAsync(effect.Request.Recipient, Durable.Token),
+    .Effect((EffectContext context, IRecipientDirectory directory, VerifyRecipient effect) =>
+            directory.LookupAsync(effect.Request.Recipient, context.Token),
         answer: (effect, result) => new RecipientChecked(effect.Request, result),
         gaveUp: (effect, failure) => new RecipientCheckFailed(effect.Request, failure.Reason),
         retry: Retry.Once)
@@ -97,7 +97,7 @@ ctx.Persist(new InvoicePaid(payment))
     .Then(Work.Issue(new PublishPayment(payment.Id)));
 ```
 
-The effect and the event commit together. The default policy retries until the handler succeeds. Give the receiver the stable ID in `Durable.Delivery.Id` so it can recognize retries. See [Work and outcomes](docs/work-and-continuations.md).
+The effect and the event commit together. The default policy retries until the handler succeeds. Give the receiver the stable ID in `context.Delivery.Id` so it can recognize retries. See [Work and outcomes](docs/work-and-continuations.md).
 
 ## Run a durable workflow
 

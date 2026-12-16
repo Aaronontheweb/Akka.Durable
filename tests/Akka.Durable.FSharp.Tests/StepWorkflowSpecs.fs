@@ -40,7 +40,7 @@ let definition =
                           .Ignore<Paid>()))),
         effects = (fun effects ->
             effects.Effect(
-                (fun (receipts: Receipts) (effect: ConfirmPayment) -> receipts.Confirm(effect.Receipt)),
+                (fun (context: EffectContext) (receipts: Receipts) (effect: ConfirmPayment) -> receipts.Confirm(effect.Receipt)),
                 answer = (fun _ confirmation -> ConfirmationReceived { Confirmation = confirmation }))))
 
 [<Fact>]

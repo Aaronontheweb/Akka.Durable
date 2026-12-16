@@ -74,7 +74,7 @@ let definition =
             | Failed _ -> ctx.None()),
         (fun state (Added value) -> state + value),
         effects = (fun effects -> effects.Effect(
-            (fun (service: Calculator) (effect: Compute) -> service.Compute(effect.Amount)),
+            (fun (context: EffectContext) (service: Calculator) (effect: Compute) -> service.Compute(effect.Amount)),
             answer = (fun _ result -> Computed result),
             gaveUp = (fun _ (failure: WorkGaveUp) -> Failed failure.Reason),
             retry = Retry.Once)))
@@ -93,7 +93,8 @@ let definition =
 [<InlineData("result with bounded retries", true, "retry = Retry.Once", "FS0041")>]
 [<InlineData("result with a guard", true, "guard = (fun _ _ -> true)", "FS0507")>]
 [<InlineData("result with a deadline", true, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))", "FS0507")>]
-[<InlineData("completion with bounded retries", false, "retry = Retry.Once", "FS0193")>]
+// A handler without a result has two shapes, with and without a service, so F# needs the give-up lambda's types.
+[<InlineData("completion with bounded retries", false, "retry = Retry.Once", "FS0041")>]
 [<InlineData("completion with a guard", false, "guard = (fun _ _ -> true)", "FS0507")>]
 [<InlineData("completion with a deadline", false, "notAfter = (fun _ -> Nullable(DateTimeOffset.UnixEpoch))", "FS0507")>]
 let ``FSharp effects that can give up require a mapper`` (_caseName: string) withResult (stop: string) (diagnostic: string) = task {
@@ -111,7 +112,7 @@ let definition =
         (fun _ _ ctx -> ctx.Ignore()), (fun state _ -> state),
         effects = (fun effects -> effects.Effect((fun (_: EffectContext) (_: Send) -> {handler}, {stop}GIVE_UP)))
 """
-    let! baseline, diagnostics = compile (source.Replace("GIVE_UP", ", gaveUp = (fun effect failure -> effect.Value + failure.Delivery.Attempt)"))
+    let! baseline, diagnostics = compile (source.Replace("GIVE_UP", ", gaveUp = (fun (effect: Send) (failure: WorkGaveUp) -> effect.Value + failure.Delivery.Attempt)"))
     Assert.True((baseline = 0), diagnostics)
     let! code, output = compile (source.Replace("GIVE_UP", ""))
     Assert.NotEqual(0, code)

@@ -108,11 +108,11 @@ public static class ProbeEntity
         ProbeWorld world, EntityOptions? options = null, RetryPolicy? computePolicy = null)
     {
         var definition = Counter.CreateDefinition(effects: effects => effects
-            .Effect((ProbeService service, Probe e) => service.Call(e, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, ProbeService service, Probe e) => service.Call(e, context.Delivery, context.Token),
                 answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.ProbePolicy)
-            .Effect((ProbeService service, ShortProbe e) => service.Call(e.Request, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, ProbeService service, ShortProbe e) => service.Call(e.Request, context.Delivery, context.Token),
                 answer: (_, answer) => new ProbeAnswered(answer), gaveUp: (e, _) => new ProbeFailed(e.Request.Name), retry: Retry.Once)
-            .Effect((NoteService service, Note e) => service.Call(e, Durable.Delivery, Durable.Token),
+            .Effect((EffectContext context, NoteService service, Note e) => service.Call(e, context.Delivery, context.Token),
                 gaveUp: (e, _) => new ProbeFailed(e.Name), retry: world.NotePolicy)) with
         {
             Decide = (state, command, ctx) => Decide(world, state, command, ctx),

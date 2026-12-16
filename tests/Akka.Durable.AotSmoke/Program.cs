@@ -30,7 +30,7 @@ var definition = new EntityDefinition<int, Command, Event, Outcome>(new EntityTy
         CalculationFailed => ctx.Ignore(),
     }, (_, evt) => evt is Added added ? added.Value : 0,
     effects: effects => effects
-        .Effect((Calculator service, Compute e) => service.CalculateAsync(e.Value, e.Mode, Durable.Token),
+        .Effect((EffectContext context, Calculator service, Compute e) => service.CalculateAsync(e.Value, e.Mode, context.Token),
             answer: (_, result) => new Calculated(result), gaveUp: (_, _) => new CalculationFailed(), retry: Retry.Once));
 var issued = definition.Decide(0, command, context);
 var work = issued.WorkItems().Single();
@@ -57,7 +57,7 @@ if (WorkValues.Decode(WorkValues.Encode(SmokeMode.Calculate)) is not SmokeMode.C
 var delivery = new WorkDelivery("smoke", 1);
 var effectContext = new EffectContext(null!, delivery, CancellationToken.None, null);
 var effect = definition.EffectFor(stored.Effect.GetType());
-var result = await Durable.Invoke(effectContext, () => effect.Invoke(stored.Effect, provider, effectContext));
+var result = await effect.Invoke(stored.Effect, provider, effectContext);
 var completed = effect.Answer!(stored.Effect, result);
 if (definition.DecideOutcome(0, completed, context with { Work = delivery }) is not
     Handled<Command, Event> { Events: [{ Value: Added { Value: 3 } }] })
@@ -71,7 +71,7 @@ StepWorkflow<SmokeStep, SmokeStepSignal, SmokeStepFailure, SmokeStepOutcome> ste
                 .Ignore<SmokeAdvance>()
                 .Answer<SmokeStepFailure>((step, failure, ctx) => ctx.Finish(new SmokeFinished(step.Value, failure.Error)))
                 .Wake((step, ctx) => ctx.Finish(new SmokeFinished(step.Value)))),
-        effects: e => e.Effect((Calculator service, SmokeFail _) => service.FailAsync(),
+        effects: e => e.Effect((EffectContext context, Calculator service, SmokeFail _) => service.FailAsync(),
             gaveUp: (_, failure) => new SmokeStepFailure(failure.Error), retry: Retry.Once));
 
 steps.Validate(provider, EffectNames.ExplicitManifest);
@@ -108,7 +108,7 @@ var stepEffectContext = new EffectContext(null!, stepDelivery, ct, null);
 object gaveUp;
 try
 {
-    await Durable.Invoke(stepEffectContext, () => registered.Invoke(failedEffect, provider, stepEffectContext));
+    await registered.Invoke(failedEffect, provider, stepEffectContext);
     throw new InvalidOperationException("The smoke service should fail.");
 }
 catch (InvalidOperationException error) when (error.Message == "smoke effect failed")

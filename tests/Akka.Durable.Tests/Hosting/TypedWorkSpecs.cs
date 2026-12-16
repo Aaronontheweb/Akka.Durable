@@ -46,12 +46,12 @@ public sealed class TypedWorkSpecs : IDisposable
         Counter.CreateDefinition(effects: effects =>
         {
             var registered = effects
-                .Effect((ICalculator calculator, DoubleRequest e) => calculator.Double(e.Request.By, e.Request, Durable.Delivery, Durable.Token),
+                .Effect((EffectContext context, ICalculator calculator, DoubleRequest e) => calculator.Double(e.Request.By, e.Request, context.Delivery, context.Token),
                     answer: (e, value) => new Doubled(e, value),
                     gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
                     guard: (state, _) => !state.Locked, notAfter: e => e.Deadline);
             return includeUnregisteredGate
-                ? registered.Effect((Gate gate, Noop _) => gate.WaitAsync(Durable.Token))
+                ? registered.Effect((EffectContext context, Gate gate, Noop _) => gate.WaitAsync(context.Token))
                 : registered;
         }) with
         {
@@ -169,7 +169,7 @@ public sealed class TypedWorkSpecs : IDisposable
 
         var failure = await StartupProbe.Start(_ => { }, builder => StartupProbe.HostCounter(builder, definition));
         Assert.Contains(StartupProbe.Messages(failure), message =>
-            message.Contains("no effect handler for") && message.Contains($"Add effects: e => e.Effect((YourService service, {effect} effect)"));
+            message.Contains("no effect handler for") && message.Contains($"Add effects: e => e.Effect((EffectContext context, YourService service, {effect} effect)"));
     }
 
     [Fact]
@@ -397,7 +397,7 @@ public sealed class TypedWorkSpecs : IDisposable
         var second = new EntityDefinition<CounterState, Noop, CounterEvent>(
             new("second-counter"), counter.InitialState, (_, _, ctx) => ctx.Ignore(), counter.Evolve,
             effects: effects => effects
-                .Effect((ScopedRecorder recorder, Announcement _) => Task.CompletedTask));
+                .Effect((EffectContext context, ScopedRecorder recorder, Announcement _) => Task.CompletedTask));
 
         var registered = new ServiceCollection();
         AddPartialServices(registered);
@@ -455,7 +455,7 @@ public sealed class TypedWorkSpecs : IDisposable
     {
         public static readonly EntityDefinition<CounterState, CounterCommand, CounterEvent, CounterOutcome> Definition =
             Counter.CreateDefinition(effects: effects => effects
-                .Effect((IRenamedCalculator calculator, DoubleRequest e) => calculator.Calculate(e.Request, Durable.Delivery, Durable.Token),
+                .Effect((EffectContext context, IRenamedCalculator calculator, DoubleRequest e) => calculator.Calculate(e.Request, context.Delivery, context.Token),
                     answer: (e, value) => new Doubled(e, value),
                     gaveUp: (e, _) => new DoubleFailed(e.Request), retry: Policy,
                     guard: (state, _) => !state.Locked, notAfter: e => e.Deadline)) with

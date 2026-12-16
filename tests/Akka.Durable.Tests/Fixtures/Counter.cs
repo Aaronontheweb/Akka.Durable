@@ -176,20 +176,20 @@ public static class Counter
             {
                 if (registerCompute)
                     builder = builder
-                        .Effect((IComputeService service, Compute e) => service.Compute(e.Request, Durable.Delivery, Durable.Token),
+                        .Effect((EffectContext context, IComputeService service, Compute e) => service.Compute(e.Request, context.Delivery, context.Token),
                             answer: (e, result) => new Computed(e.Request, result),
                             gaveUp: (e, failure) => new ComputeGaveUp(e.Request, failure.Reason.ToString(), failure.Delivery.Attempt, failure.Error), retry: Retry.Once);
                 builder = builder
-                    .Effect((ScopedRecorder recorder, IncrementAndRecord e) => recorder.RecordAsync($"run:{e.By}", Durable.Token),
+                    .Effect((EffectContext context, ScopedRecorder recorder, IncrementAndRecord e) => recorder.RecordAsync($"run:{e.By}", context.Token),
                         answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
-                    .Effect((ComputeService service, IncrementThenFail _) => service.Fail(),
+                    .Effect((EffectContext context, ComputeService service, IncrementThenFail _) => service.Fail(),
                         answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
-                    .Effect((Gate gate, WaitForGate _) => gate.WaitAsync(Durable.Token), answer: e => new CounterWorkFinished(e))
-                    .Effect((Gate gate, WaitForGateWithTimeout _) => gate.WaitAsync(Durable.Token),
+                    .Effect((EffectContext context, Gate gate, WaitForGate _) => gate.WaitAsync(context.Token), answer: e => new CounterWorkFinished(e))
+                    .Effect((EffectContext context, Gate gate, WaitForGateWithTimeout _) => gate.WaitAsync(context.Token),
                         answer: e => new CounterWorkFinished(e), gaveUp: (e, _) => new CounterWorkFinished(e), retry: Retry.Once)
-                    .Effect((ComputeService service, Explode _) => service.Fail(),
+                    .Effect((EffectContext context, ComputeService service, Explode _) => service.Fail(),
                         gaveUp: (_, _) => new EffectGaveUpNoted("explode:gave up"), retry: Retry.Once)
-                    .Effect((ComputeService service, Announcement e) => service.Announce(e.Text, Durable.Delivery, Durable.Token));
+                    .Effect((EffectContext context, ComputeService service, Announcement e) => service.Announce(e.Text, context.Delivery, context.Token));
                 return effects is null ? builder : effects(builder);
             });
 

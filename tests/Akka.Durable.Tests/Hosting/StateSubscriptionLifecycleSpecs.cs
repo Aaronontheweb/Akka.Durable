@@ -169,7 +169,7 @@ public abstract class StateSubscriptionGatedRunSpecs(ITestOutputHelper output) :
 
     protected override EntityDefinition<CounterState, CounterCommand, CounterEvent> Definition =>
         Counter.CreateDefinition(effects: effects => effects
-            .Effect((Gate gate, Increment _) => gate.WaitAsync(Durable.Token),
+            .Effect((EffectContext context, Gate gate, Increment _) => gate.WaitAsync(context.Token),
                 answer: e => new GateFinished(e))) with
         {
             Decide = (state, command, ctx) => command switch

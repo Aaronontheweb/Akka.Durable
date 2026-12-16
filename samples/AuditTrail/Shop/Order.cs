@@ -60,8 +60,8 @@ public static class Order
         (_, answer, ctx) => ctx.Persist(new StockConfirmed(answer.Reserved)),
         Evolve,
         effects: effects => effects
-            .Effect((EffectContext target, ReserveStock effect) =>
-                    target.Ask(Stock.Definition.At(new EntityId(effect.Item)), new Reserve(effect.OrderId)),
+            .Effect((EffectContext context, ReserveStock effect) =>
+                    context.Ask(Stock.Definition.At(new EntityId(effect.Item)), new Reserve(effect.OrderId)),
                 answer: (_, _) => new ReservationAnswered(true),
                 gaveUp: (_, _) => new ReservationAnswered(false), retry: Retry.Once));
 
