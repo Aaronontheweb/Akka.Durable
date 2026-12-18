@@ -1,4 +1,4 @@
-#### 0.2.0-beta.3 December 15th 2026 ####
+#### 0.2.0-beta.3 December 18th 2026 ####
 
 - An effect handler takes the attempt's `EffectContext` as its first parameter: `(EffectContext context, YourService service, YourEffect effect) => ...`, or `(EffectContext context, YourEffect effect) => ...` with no service. `Durable.Token` and `Durable.Delivery` are removed: use `context.Token` and `context.Delivery`. See [Migrate to 0.2](docs/migrating-to-0.2.md#move-to-beta3).
 - Built against Akka.NET 1.6.0-beta10. NuGet sorts `1.6.0-beta10` below `1.6.0-beta2` through `1.6.0-beta9`. Reference the Akka.NET packages you use at `1.6.0-beta10` explicitly: an update to "latest" does not offer it.
