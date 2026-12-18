@@ -1,6 +1,9 @@
 #### 0.2.0-beta.3 December 15th 2026 ####
 
 - An effect handler takes the attempt's `EffectContext` as its first parameter: `(EffectContext context, YourService service, YourEffect effect) => ...`, or `(EffectContext context, YourEffect effect) => ...` with no service. `Durable.Token` and `Durable.Delivery` are removed: use `context.Token` and `context.Delivery`. See [Migrate to 0.2](docs/migrating-to-0.2.md#move-to-beta3).
+- Built against Akka.NET 1.6.0-beta10. NuGet sorts `1.6.0-beta10` below `1.6.0-beta2` through `1.6.0-beta9`. Reference the Akka.NET packages you use at `1.6.0-beta10` explicitly: an update to "latest" does not offer it.
+- Akka.NET 1.6.0-beta10 sets `akka.actor.ask-timeout` to 5 seconds; before, it had no limit. A token you pass to `Ask`, `GetStateAsync`, `GetPendingWorkAsync`, or to a workflow run ref's `Start`, `Signal` or `GetStatusAsync`, alone decides how long the call waits. Without a token, the ask timeout decides. See [Sending commands](docs/sending-commands.md).
+- Work that asks another entity, or starts or signals a workflow, waits for `EntityOptions.WorkTimeout` and never for the ask timeout. Under the 5 second default, a receiver slower than 5 seconds would have failed the attempt early. Its last attempt would have given up with `RetriesExhausted` and not `OutcomeUnknown`, though the receiver could still act on it.
 - No stored format changes.
 
 #### 0.2.0-beta.2 December 14th 2026 ####

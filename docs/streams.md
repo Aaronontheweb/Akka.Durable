@@ -88,7 +88,7 @@ return changes
     .RunForeach(report, materializer);
 ```
 
-The command's type gives the reply type, so no type arguments are needed. Akka's own ask timeout, `akka.actor.ask-timeout`, is a timeout too: the answer is `TimedOut`. Its default is no limit.
+The command's type gives the reply type, so no type arguments are needed. The stage's `timeout` alone limits each call. Akka's own ask timeout, `akka.actor.ask-timeout`, does not apply.
 
 ## Notify
 

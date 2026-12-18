@@ -6,6 +6,8 @@ Inject `IEntityRefs<InvoiceCommand>` as shown in the [README](../README.md#injec
 
 Use the same ID for later commands to the same invoice, and a different ID for another invoice. Calling `Get` again does not reset its state. `Ask` waits for a reply; `Tell` sends without waiting for one. [State-aware references](reading-state.md) support both messaging and state reads.
 
+Pass a cancellation token to `Ask`. The token alone decides how long `Ask` waits. When the token fires, `Ask` throws `OperationCanceledException`. Without a token, Akka's `akka.actor.ask-timeout` decides. Its default is 5 seconds. When it ends the wait, `Ask` throws `AskTimeoutException`. The same rule holds for `GetStateAsync` and `GetPendingWorkAsync`, and for a workflow run ref's `Start`, `Signal` and `GetStatusAsync`. A wait that ends does not cancel the command: the entity can still decide it.
+
 `Ask` infers its return type from `IReplies<TCommand, TReply>`. Tell-only commands have no interface and cannot be asked. `IEntityRef<TCommand>` does not implement `ICanTell`, so Akka.NET's unchecked Ask extension methods cannot bypass the contract.
 
 Use `IReplies<TCommand, TReply>` as a marker on the case. Akka.Durable sends a case directly if it already is a command. Otherwise it looks for one public constructor or one public static factory on the command type. The member must take exactly the case type. A factory must return the command type. C# unions supply the constructor. F# discriminated unions supply the factory.
