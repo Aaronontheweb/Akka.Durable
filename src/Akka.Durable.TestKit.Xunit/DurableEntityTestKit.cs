@@ -105,7 +105,7 @@ public abstract class DurableEntityTestKit(
     {
         var region = ActorRegistry.For(Sys).Get<EntityRegion<TCommand>>();
         var reply = await region.Ask<PendingWorkReply>(
-            new ShardingEnvelope(entityId, GetPendingWork.Instance), AskCancellation());
+            new ShardingEnvelope(entityId, GetPendingWork.Instance), System.Threading.Timeout.InfiniteTimeSpan, AskCancellation());
         return reply.Groups.IsDefault ? [] : reply.Groups;
     }
 

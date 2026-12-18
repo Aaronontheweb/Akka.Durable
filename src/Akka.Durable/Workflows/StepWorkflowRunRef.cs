@@ -79,7 +79,8 @@ public sealed class StepWorkflowRunRef<TStep, TSignal, TOutcome>
     {
         // A read carries no headers, as on an entity ref: the run accepts only starts and signals with headers.
         var reply = (EntityStateReply)await _route.Actor.Ask<object>(
-            new ShardingEnvelope(Id.Value, GetEntityState.Instance), cancellationToken).ConfigureAwait(false);
+            new ShardingEnvelope(Id.Value, GetEntityState.Instance), AskWait.For(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         return Read(reply).State;
     }
 
@@ -133,5 +134,6 @@ public sealed class StepWorkflowRunRef<TStep, TSignal, TOutcome>
     }
 
     private Task<object> Ask(object message, CancellationToken cancellationToken) =>
-        _route.Actor.Ask<object>(new ShardingEnvelope(Id.Value, _route.Headers?.Wrap(message) ?? message), cancellationToken);
+        _route.Actor.Ask<object>(new ShardingEnvelope(Id.Value, _route.Headers?.Wrap(message) ?? message),
+            AskWait.For(cancellationToken), cancellationToken);
 }

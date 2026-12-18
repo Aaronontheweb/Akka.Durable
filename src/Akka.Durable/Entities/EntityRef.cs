@@ -18,7 +18,8 @@ internal sealed class EntityRef<[DynamicallyAccessedMembers(ReplyCommand.Convers
     public Task<TReply> Ask<TReply>(IReplies<TCommand, TReply> command, CancellationToken cancellationToken = default)
         where TReply : notnull
     {
-        return region.Ask<TReply>(new ShardingEnvelope(id.Value, headers.Wrap(ReplyCommand<TCommand>.Convert(command)!)), cancellationToken);
+        return region.Ask<TReply>(new ShardingEnvelope(id.Value, headers.Wrap(ReplyCommand<TCommand>.Convert(command)!)),
+            AskWait.For(cancellationToken), cancellationToken);
     }
 }
 
@@ -46,14 +47,14 @@ internal sealed class EntityRef<[DynamicallyAccessedMembers(ReplyCommand.Convers
     public async Task<StateSnapshot<TState>> GetStateAsync(CancellationToken cancellationToken = default)
     {
         var reply = await region.Ask<EntityStateReply>(
-            new ShardingEnvelope(id.Value, GetEntityState.Instance), cancellationToken);
+            new ShardingEnvelope(id.Value, GetEntityState.Instance), AskWait.For(cancellationToken), cancellationToken);
         return Read(reply);
     }
 
     public async Task<IReadOnlyList<PendingWorkGroup>> GetPendingWorkAsync(CancellationToken cancellationToken = default)
     {
         var reply = await region.Ask<PendingWorkReply>(
-            new ShardingEnvelope(id.Value, GetPendingWork.Instance), cancellationToken);
+            new ShardingEnvelope(id.Value, GetPendingWork.Instance), AskWait.For(cancellationToken), cancellationToken);
         return reply.Groups;
     }
 

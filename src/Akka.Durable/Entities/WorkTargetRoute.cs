@@ -27,8 +27,13 @@ internal sealed record WorkTargetRoute(IActorRef Actor, Type Protocol, Type? Inp
         throw new InvalidOperationException($"Durable work target '{name}' is missing. Host it using {registration}.");
     }
 
+    /// <summary>
+    /// Sends work to an entity or a workflow and waits for its reply. The token alone ends the wait: it carries
+    /// <see cref="EntityOptions.WorkTimeout"/>. Akka's ask timeout does not apply, so it cannot end an attempt early
+    /// with an error that does not say the outcome is unknown.
+    /// </summary>
     public Task<object> Ask(string id, object command, ImmutableDictionary<string, string>? headers,
         CancellationToken cancellationToken) =>
         Actor.Ask<object>(new ShardingEnvelope(id, headers is null ? command : new Carried(command, headers)),
-            cancellationToken);
+            System.Threading.Timeout.InfiniteTimeSpan, cancellationToken);
 }
