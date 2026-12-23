@@ -87,6 +87,21 @@ public sealed class HeaderHostingSpecs(ITestOutputHelper output) : DurableEntity
         Assert.All(Seen.Work, e => HeaderAssert.Request("req-h", e.Headers));
         await AwaitAssertAsync(() => Assert.Equal(0, Propagator.Open), cancellationToken: TestCancellation);
     }
+
+    [Fact]
+    public async Task A_ref_from_the_definition_carries_headers_like_an_injected_ref()
+    {
+        var order = Orders.Definition.Ref(Sys, new EntityId("o-ref"));
+
+        RequestIdPropagator.Current = "req-ref";
+        await order.Ask(new OpenOrder(), AskCancellation());
+        RequestIdPropagator.Current = null;
+
+        var opened = Assert.Single(Seen.Events, e => e.EntityType == Orders.Definition.TypeName);
+        Assert.IsType<OrderOpened>(opened.Event);
+        HeaderAssert.Request("req-ref", opened.Headers);
+        Assert.Equal(1, (await order.GetStateAsync(AskCancellation())).SequenceNr);
+    }
 }
 
 /// <summary>

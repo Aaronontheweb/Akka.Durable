@@ -181,10 +181,10 @@ internal sealed class StepEngine(
                         yield return $"Step<{step.Type.Name}> needs Answer<{answer.Name}> or IgnoreAnswer<{answer.Name}> for {type.Name}.";
             }
 
-            var calls = ActiveRules(step).SelectMany(rule => EntityWorkTypes.CallsFrom(rule.Method!))
-                .Where(call => call.DeclaringType == typeof(StepContext)).ToArray();
+            var allCalls = ActiveRules(step).SelectMany(rule => EntityWorkTypes.CallsFrom(rule.Method!)).ToArray();
+            var calls = allCalls.Where(call => call.DeclaringType == typeof(StepContext)).ToArray();
             var targets = calls.Where(call => call.Name == nameof(StepContext.Go))
-                .Select(call => call.GetGenericArguments()[0]).Distinct().ToArray();
+                .SelectMany(call => GoTargets(call.GetGenericArguments()[0], allCalls)).Distinct().ToArray();
             graph[step.Type] = targets;
             foreach (var target in targets.Where(target => !_steps.ContainsKey(target)))
                 yield return $"Step<{step.Type.Name}> goes to {target.Name}. Declare it with Step<{target.Name}>.";
@@ -201,6 +201,16 @@ internal sealed class StepEngine(
                 foreach (var target in targets) pending.Push(target);
         foreach (var type in _steps.Keys.Where(type => !reached.Contains(type)))
             yield return $"Step<{type.Name}> is unreachable from the initial step {steps[0].Type.Name}.";
+    }
+
+    // An F# union case reaches Go as its union. The case factory the rule calls names the step record.
+    // When the rule builds the case elsewhere, any case of the union is a possible target.
+    private static IEnumerable<Type> GoTargets(Type target, IReadOnlyList<MethodBase> calls)
+    {
+        if (!FSharpMetadata.IsUnion(target)) return [target];
+        var cases = calls.Where(call => call.DeclaringType == target)
+            .Select(FSharpMetadata.CasePayload).OfType<Type>().ToArray();
+        return cases.Length > 0 ? cases : FSharpMetadata.CasePayloads(target);
     }
 
     private IEnumerable<Type> AnswerCases(EffectRegistration<StepRunState> effect) =>

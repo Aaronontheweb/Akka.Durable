@@ -122,19 +122,17 @@ internal sealed record StepProtocol<[DynamicallyAccessedMembers(ReplyCommand.Con
 
     internal static StepProtocol<T> Default => Protocol.Value;
 
+    internal static bool IsFSharpUnion { get; } = Mapping(typeof(T), SumType) is not null;
+
     private static StepProtocol<T> Create() =>
-        Mapping(typeof(T), SumType) is not null
+        IsFSharpUnion
             ? FSharpUnion()
             : new(CaseTypes(), Unwrap, ReplyCommand<T>.ConvertCase);
 
-    // F# emits these SourceConstructFlags in CompilationMappingAttribute metadata.
-    private const int KindMask = 31, SumType = 1, RecordType = 2, Field = 4, UnionCase = 8;
-    private const string MappingAttribute = "Microsoft.FSharp.Core.CompilationMappingAttribute";
+    private const int SumType = FSharpMetadata.SumType, RecordType = FSharpMetadata.RecordType,
+        Field = FSharpMetadata.Field, UnionCase = FSharpMetadata.UnionCase;
 
-    private static CustomAttributeData? Mapping(MemberInfo member, int kind) =>
-        member.GetCustomAttributesData().FirstOrDefault(attribute => attribute.AttributeType.FullName == MappingAttribute &&
-            attribute.ConstructorArguments.Count > 0 &&
-            attribute.ConstructorArguments[0].Value is int flags && (flags & KindMask) == kind);
+    private static CustomAttributeData? Mapping(MemberInfo member, int kind) => FSharpMetadata.Mapping(member, kind);
 
     private static StepProtocol<T> FSharpUnion()
     {
@@ -198,4 +196,31 @@ internal sealed record StepProtocol<[DynamicallyAccessedMembers(ReplyCommand.Con
         null or IUnion { Value: null } => throw new ArgumentException($"Expected an initialized {typeof(T)}."),
         _ => input,
     };
+}
+
+/// <summary>Reads the metadata the F# compiler puts on unions and records.</summary>
+internal static class FSharpMetadata
+{
+    // F# emits these SourceConstructFlags in CompilationMappingAttribute metadata.
+    internal const int KindMask = 31, SumType = 1, RecordType = 2, Field = 4, UnionCase = 8;
+    private const string MappingAttribute = "Microsoft.FSharp.Core.CompilationMappingAttribute";
+
+    internal static CustomAttributeData? Mapping(MemberInfo member, int kind) =>
+        member.GetCustomAttributesData().FirstOrDefault(attribute => attribute.AttributeType.FullName == MappingAttribute &&
+            attribute.ConstructorArguments.Count > 0 &&
+            attribute.ConstructorArguments[0].Value is int flags && (flags & KindMask) == kind);
+
+    internal static bool IsUnion(Type type) => Mapping(type, SumType) is not null;
+
+    /// <summary>The payload type of a union case factory, such as <c>Step.NewConfirming(Confirming)</c>.</summary>
+    internal static Type? CasePayload(MethodBase method) =>
+        method is MethodInfo { IsStatic: true } factory && Mapping(factory, UnionCase) is not null &&
+        factory.GetParameters() is [{ ParameterType: var payload }] ? payload : null;
+
+    /// <summary>The payload types of every case of a union.</summary>
+    // slopwatch-ignore: SW002 F# union case reflection requires preserved compiler metadata on the standard runtime.
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The graph check runs only on the standard runtime.")]
+    internal static Type[] CasePayloads(Type union) =>
+        union.GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Select(CasePayload).OfType<Type>().Distinct().ToArray();
 }

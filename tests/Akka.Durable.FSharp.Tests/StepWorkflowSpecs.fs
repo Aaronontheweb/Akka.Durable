@@ -180,3 +180,69 @@ let ``signal acknowledgements accept FSharp entity outcome cases without backtic
     Assert.Equal({ RunId = "payment" }, Assert.IsType<StopUnavailable>(signal.NotDelivered))
     scenario.WhenAnswered(work, WorkflowSignalStatus.Accepted).ThenPersisted(1) |> ignore
     scenario.WhenAnswered(work, WorkflowSignalStatus.NotStarted).ThenPersisted(2) |> ignore
+
+let unionCaseDefinition =
+    StepWorkflow<Step, Signal, Answer, Outcome>(
+        WorkflowName "fsharp-payment-cases",
+        steps = (fun steps ->
+            steps.Step<Waiting>(
+                wait = (fun _ -> TimeSpan.FromHours 1.),
+                on = (fun on ->
+                    on.Signal<Paid>(fun _ paid ctx -> ctx.Go(ConfirmingPayment { Receipt = paid.Receipt }))
+                      .Wake(fun waiting ctx -> ctx.Finish(PaymentFinished { Confirmation = waiting.Payment }))))
+                .Step<Confirming>(
+                    enter = (fun step -> Work.Issue { Receipt = step.Receipt }),
+                    on = (fun on ->
+                        on.Answer<PaymentConfirmed>(fun _ answer ctx ->
+                            ctx.Finish(PaymentFinished { Confirmation = answer.Confirmation }))
+                          .Signal<Paid>(fun _ paid ctx -> ctx.Stay(ConfirmingPayment { Receipt = paid.Receipt }))))),
+        effects = (fun effects ->
+            effects.Effect(
+                (fun (_: EffectContext) (receipts: Receipts) (effect: ConfirmPayment) -> receipts.Confirm(effect.Receipt)),
+                answer = (fun _ confirmation -> ConfirmationReceived { Confirmation = confirmation }))))
+
+[<Fact>]
+let ``step decisions accept FSharp union cases`` () =
+    let waiting = WaitingForPayment { Payment = "payment" }
+    let confirming = ConfirmingPayment { Receipt = "receipt" }
+    let scenario = StepScenario.For(unionCaseDefinition)
+    scenario.Given(waiting).WhenSignal(PaymentReceived { Receipt = "receipt" })
+        .ThenMovedTo(confirming).ThenIssued({ Receipt = "receipt" }: ConfirmPayment) |> ignore
+    scenario.Given(confirming).WhenSignal(PaymentReceived { Receipt = "second" })
+        .ThenStayedWith(ConfirmingPayment { Receipt = "second" }) |> ignore
+    scenario.Given(confirming).WhenAnswer(ConfirmationReceived { Confirmation = "confirmed" })
+        .ThenFinishedWith(PaymentFinished { Confirmation = "confirmed" }) |> ignore
+    scenario.Given(waiting).WhenWake()
+        .ThenFinishedWith(PaymentFinished { Confirmation = "payment" }) |> ignore
+
+[<Fact>]
+let ``a case of the wrong union fails the decision`` () =
+    let wrong =
+        StepWorkflow<Step, Signal, NoMessage, Outcome>(
+            WorkflowName "fsharp-payment-wrong-case",
+            steps = (fun steps ->
+                steps.Step<Waiting>(on = (fun on ->
+                    on.Signal<Paid>(fun _ _ ctx -> ctx.Go(PaymentFinished { Confirmation = "not a step" }))))
+                    .Step<Confirming>(final = true)))
+    let error = Assert.ThrowsAny<Exception>(fun () ->
+        StepScenario.For(wrong).Given(WaitingForPayment { Payment = "payment" })
+            .WhenSignal(PaymentReceived { Receipt = "receipt" }) |> ignore)
+    Assert.Contains("PaymentResult", error.Message)
+
+[<Akka.Serialization.V2.AkkaSerializable(Manifest = "fsharp-start-run-v1")>]
+type StartRun = { RunId: string }
+
+[<Fact>]
+let ``a workflow effect without an answer passes the run's outcome to the entity`` () =
+    let entity =
+        EntityDefinition<int, string, int, Outcome>(
+            EntityTypeName "fsharp-starter", (fun _ -> 0),
+            (fun _ id ctx -> ctx.Then(Work.Issue { RunId = id })),
+            (fun _ (PaymentFinished result) ctx -> ctx.Persist result.Confirmation.Length),
+            (fun state next -> state + next),
+            effects = (fun effects ->
+                effects.WorkflowEffect(fun (start: StartRun) ->
+                    definition.StartWithOutcome(WorkflowId start.RunId, WaitingForPayment { Payment = start.RunId }))))
+    let scenario = DeciderScenario.For(entity)
+    let work = scenario.When("run-1").SingleEffect<StartRun>()
+    scenario.WhenAnswered(work, PaymentFinished { Confirmation = "abc" }).ThenPersisted(3) |> ignore

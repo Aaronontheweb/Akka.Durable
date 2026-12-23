@@ -102,13 +102,13 @@ let definition =
             steps.Step<Waiting>(
                 wait = (fun _ -> TimeSpan.FromHours 1.),
                 on = (fun on ->
-                    on.Signal<Paid>(fun _ paid ctx -> ctx.Go ({ Receipt = paid.Receipt }: Confirming))
-                      .Wake(fun waiting ctx -> ctx.Finish ({ Confirmation = waiting.Payment }: PaymentResult))))
+                    on.Signal<Paid>(fun _ paid ctx -> ctx.Go(ConfirmingPayment { Receipt = paid.Receipt }))
+                      .Wake(fun waiting ctx -> ctx.Finish(PaymentFinished { Confirmation = waiting.Payment }))))
                 .Step<Confirming>(
                     enter = (fun step -> Work.Issue { Receipt = step.Receipt }),
                     on = (fun on ->
                         on.Answer<PaymentConfirmed>(fun _ answer ctx ->
-                            ctx.Finish ({ Confirmation = answer.Confirmation }: PaymentResult))
+                            ctx.Finish(PaymentFinished { Confirmation = answer.Confirmation }))
                           .Ignore<Paid>()))),
         effects = (fun effects ->
             effects.Effect(
@@ -147,7 +147,7 @@ let ``a paid signal enters confirmation and the answer finishes the run`` () =
 
 Add `Microsoft.Extensions.Hosting` for the host, `Akka.Persistence.Hosting` for the in-memory journal and `Aaron.Akka.Durable.TestKit` for the scenario. Call `createHost()` and start the host before resolving a run with `definition.Ref(system, id)`. Pass the first case to `run.Start(WaitingForPayment { Payment = "payment" }, ct)`.
 
-`Step<Confirming>` gives F# the types of `step` and `on`. The annotations on the records passed to `Go` and `Finish` select the intended record when field names are shared. Those methods accept any record type. The effect lambda names its service and effect types so F# selects the intended `Effect` overload.
+`Step<Confirming>` gives F# the types of `step` and `on`. Pass a union case to `Go`, `Stay` and `Finish`. The case names the record, so F# needs no annotation when records share field names. The host reads the case to check which steps a rule can enter. The effect lambda names its service and effect types so F# selects the intended `Effect` overload.
 
 The step engine stores the case records. The step, signal, answer and outcome unions give the definition its types.
 

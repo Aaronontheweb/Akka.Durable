@@ -105,10 +105,13 @@ public static class DurableEntityHostingExtensions
                 .Select(effect => new EffectSurface(effect.Inspect(), effect.Answer is not null)).ToArray()));
 
         return builder.HostEntity<TState, TCommand, TEvent, EntityRegion<TCommand>>(definition, sharding,
-            (system, registry, region) =>
+            (system, registry, resolver, region) =>
             {
                 registry.Register<EntityRegion<TCommand, TState, TEvent>>(region);
-                WorkTargetRoute.Register(system, workflow: false, definition.TypeName.Value, new(region, typeof(TCommand)));
+                // Keep the header propagation with the route, so Definition.Ref carries headers like an injected ref.
+                var headers = resolver.GetService<IServiceProvider>().GetService<HeaderPropagation>();
+                WorkTargetRoute.Register(system, workflow: false, definition.TypeName.Value,
+                    new(region, typeof(TCommand), Headers: headers));
             });
     }
 
@@ -162,7 +165,7 @@ public static class DurableEntityHostingExtensions
         this AkkaConfigurationBuilder builder,
         EntityDefinition<TState, TCommand, TEvent> definition,
         ShardedHosting? sharding,
-        Action<ActorSystem, IActorRegistry, IActorRef>? alsoRegister = null)
+        Action<ActorSystem, IActorRegistry, IDependencyResolver, IActorRef>? alsoRegister = null)
     {
         Func<string, Props> EntityProps(ActorSystem system, IDependencyResolver resolver)
         {
@@ -223,7 +226,8 @@ public static class DurableEntityHostingExtensions
 
             return alsoRegister is null
                 ? builder
-                : builder.WithActors(async (system, registry) => alsoRegister(system, registry, await registry.GetAsync<TRegion>()));
+                : builder.WithActors(async (system, registry, resolver) =>
+                    alsoRegister(system, registry, resolver, await registry.GetAsync<TRegion>()));
         }
 
         return builder.WithActors((system, registry, resolver) =>
@@ -233,7 +237,7 @@ public static class DurableEntityHostingExtensions
                 Props.Create(() => new LocalEntityHost(entityProps, stopMessage, passivateIdleAfter)),
                 LocalEntityHost.ActorName(definition.TypeName));
             registry.Register<TRegion>(host);
-            alsoRegister?.Invoke(system, registry, host);
+            alsoRegister?.Invoke(system, registry, resolver, host);
         });
     }
 

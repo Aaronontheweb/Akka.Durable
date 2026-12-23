@@ -1,3 +1,4 @@
+using Akka.Actor;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -102,6 +103,19 @@ public record EntityDefinition<TState, [DynamicallyAccessedMembers(ReplyCommand.
 
     /// <summary>Addresses an entity of this type for durable work.</summary>
     public EntityTarget<TCommand> At(EntityId id) => new(TypeName, id);
+
+    /// <summary>
+    /// A reference to one entity of this type in a started host. It carries headers like an injected
+    /// <see cref="IDurableEntityRefs{TCommand,TState,TEvent}"/>. Inject that interface in application code.
+    /// </summary>
+    public IDurableEntityRef<TCommand, TState, TEvent> Ref(ActorSystem system, EntityId id)
+    {
+        ArgumentNullException.ThrowIfNull(system);
+        var route = WorkTargetRoute.Get(system, workflow: false, TypeName.Value);
+        if (route.Protocol != typeof(TCommand))
+            throw new InvalidOperationException($"Entity '{TypeName.Value}' is hosted with a different protocol.");
+        return new EntityRef<TCommand, TState, TEvent>(id, route.Actor, system, route.Headers ?? HeaderPropagation.None);
+    }
 
     internal ImmutableDictionary<Type, EffectRegistration<TState>> Effects { get; init; } =
         ImmutableDictionary<Type, EffectRegistration<TState>>.Empty;
