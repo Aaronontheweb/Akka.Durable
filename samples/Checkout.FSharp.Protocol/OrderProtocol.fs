@@ -3,7 +3,7 @@ namespace Checkout
 open Akka.Durable
 open Akka.Serialization.V2
 
-// The state is a union, so the reply to PlaceOrder is the state itself.
+// PlaceOrder replies with the state itself: the union already says where the order stands.
 [<AkkaSerializable(Manifest = "order-state-v1")>]
 type OrderState =
     | New
@@ -14,13 +14,15 @@ type OrderState =
     interface ICheckoutPayload
 
 // Commands: place the order and hear back its state, or pass on the payment provider's callback.
-// PlaceOrder names OrderCommand as its reply's command type, so the two are declared together.
+// PlaceOrder's IReplies names OrderCommand, and OrderCommand names PlaceOrder,
+// so they are declared together with `and`.
 [<AkkaSerializable(Manifest = "order-command-v1")>]
 type OrderCommand =
     | PlaceOrder of PlaceOrder
     | ReceivePayment of ReceivePayment
     interface ICheckoutPayload
 
+// A case record is stored inside its union, so it needs no manifest of its own.
 and [<AkkaSerializable>] PlaceOrder =
     { [<AkkaField(0)>] Total: decimal }
     interface IReplies<OrderCommand, OrderState>

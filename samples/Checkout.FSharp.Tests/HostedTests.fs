@@ -55,7 +55,7 @@ type HostedTests(output: ITestOutputHelper) =
         let ct = this.AskCancellation()
         let order = Order.definition.Ref(this.Sys, EntityId "order-43")
         let payment = PaymentWorkflow.definition.Ref(this.Sys, WorkflowId "order-43")
-        let run = ReminderEntity(PaymentWorkflow.definition.Name.Value, "order-43")
+        let paymentWait = ReminderEntity(PaymentWorkflow.definition.Name.Value, "order-43")
         task {
             let! _ = order.Ask({ Total = 99.95m }, ct)
             let! _ =
@@ -63,7 +63,7 @@ type HostedTests(output: ITestOutputHelper) =
                     (fun status -> status.State <> WorkflowRunState.NotStarted), ct)
 
             // The hour-long wait is a row in the reminder store. Deliver it now instead of waiting.
-            let! waits = reminders.GetRemindersForEntityAsync(run, ct = ct)
+            let! waits = reminders.GetRemindersForEntityAsync(paymentWait, ct = ct)
             this.Deliver(Assert.Single waits)
 
             let! _ = order.WaitForStateAsync((fun state -> state.IsExpired), ct)

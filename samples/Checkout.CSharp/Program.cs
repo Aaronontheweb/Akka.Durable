@@ -5,11 +5,14 @@ using Akka.Persistence.Hosting;
 using Checkout;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddDurableEntities();
 builder.Services.AddSingleton<IPaymentGateway, DemoGateway>();
 builder.Services.AddAkka("checkout", akka => akka
+    .ConfigureLoggers(loggers => loggers.LogLevel = Akka.Event.LogLevel.WarningLevel)
     .WithInMemoryJournal()
     .WithDurableEntityReminders(reminders => reminders.WithInMemoryStorage())
     .WithCustomSerializer(CheckoutSerializer.CreateSerializerDetails)

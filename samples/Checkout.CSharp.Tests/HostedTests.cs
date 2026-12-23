@@ -57,8 +57,9 @@ public sealed class HostedTests(ITestOutputHelper output) : DurableStepWorkflowT
         await payment.WaitForStatusAsync(status => status.State != WorkflowRunState.NotStarted, ct);
 
         // The hour-long wait is a row in the reminder store. Deliver it now instead of waiting.
-        var run = new ReminderEntity(PaymentWorkflow.Definition.Name.Value, "order-43");
-        DeliverReminder(Assert.Single(await _reminders.GetRemindersForEntityAsync(run, ct: ct)));
+        var paymentWait = new ReminderEntity(PaymentWorkflow.Definition.Name.Value, "order-43");
+        var waits = await _reminders.GetRemindersForEntityAsync(paymentWait, ct: ct);
+        DeliverReminder(Assert.Single(waits));
 
         await order.WaitForStateAsync(state => state.Status == OrderStatus.Expired, ct);
     }

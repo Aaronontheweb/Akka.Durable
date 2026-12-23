@@ -40,7 +40,16 @@ public sealed class DecisionTests
             .ThenFinishedWith(new PaymentExpired("order-42"));
 
     [Fact]
-    public void Placing_an_order_starts_a_payment_run_named_after_it()
+    public void A_repeated_payment_while_confirming_is_ignored() =>
+        StepScenario.For(PaymentWorkflow.Definition)
+            .Given(Confirming)
+            .WhenSignal(new PaymentReceived("receipt-7"))
+            .ThenIgnored();
+
+    // .Issue and .Signal check the work a decision issued.
+    // The hosted tests check that the payment run is named after the order.
+    [Fact]
+    public void Placing_an_order_issues_a_payment_for_it()
     {
         var place = new PlaceOrder(99.95m);
 
@@ -76,12 +85,17 @@ public sealed class DecisionTests
     [Fact]
     public void The_order_records_how_the_payment_ended()
     {
-        var startPayment = Work.Issue(new StartPayment("order-42"));
+        var scenario = DeciderScenario.For(Order.Definition);
+        var startPayment = scenario.When(new PlaceOrder(99.95m)).SingleEffect<StartPayment>();
+        var placed = scenario.Given(new OrderPlaced(99.95m));
+
         PaymentOutcome settled = new PaymentSettled("confirmed-7");
         PaymentOutcome expired = new PaymentExpired("order-42");
-        var placed = DeciderScenario.For(Order.Definition).Given(new OrderPlaced(99.95m));
+        PaymentOutcome failed = new PaymentFailed(WorkGiveUpReason.RetriesExhausted);
 
         placed.WhenAnswered(startPayment, settled).ThenPersisted(new OrderPaid("confirmed-7"));
         placed.WhenAnswered(startPayment, expired).ThenPersisted(new OrderExpired());
+        placed.WhenAnswered(startPayment, failed)
+            .ThenPersisted(new OrderFailed(WorkGiveUpReason.RetriesExhausted));
     }
 }

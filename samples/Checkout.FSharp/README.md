@@ -5,14 +5,14 @@ An order takes payment through a workflow. The same sample is in C# in [Checkout
 - The `Order` entity places an order. It starts a `payment` workflow run with the order's ID and replies at once. It waits for the run's outcome.
 - The payment provider calls back with a receipt. The order passes it to its run as a `PaymentReceived` signal. If the run has not started yet, the signal waits for it.
 - The run waits up to an hour for the payment. If none comes, the run finishes as `PaymentExpired`.
-- When the payment comes, the run asks the payment gateway to confirm it, then finishes as `PaymentSettled`. If the gateway stays down for ten attempts, the run finishes as `PaymentFailed`.
+- When the payment comes, the run asks the payment gateway to confirm it, then finishes as `PaymentSettled`. If the gateway stays down or never answers after ten attempts, the run finishes as `PaymentFailed`.
 - The order records the run's outcome as `OrderPaid`, `OrderExpired` or `OrderFailed`.
 
 The order learns the outcome by asking the run again until it has finished. The answer can come up to a minute after the run finishes.
 
 The journal and the reminders are in memory, so nothing else needs to run.
 
-The order's state is a union, so `PlaceOrder` replies with the state itself. The C# sample replies with an `OrderReply` record.
+`PlaceOrder` replies with the order's state itself: the union already says where the order stands. The C# sample replies with an `OrderReply` record. Each case of the F# state keeps only what it needs, so `Paid` drops the total that the C# state record keeps.
 
 | Project | Contents |
 | --- | --- |

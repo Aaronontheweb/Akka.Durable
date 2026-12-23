@@ -36,6 +36,8 @@ public static class PaymentWorkflow
                     (EffectContext context, IPaymentGateway gateway, ConfirmWithGateway effect) =>
                         gateway.Confirm(effect.Receipt, context.Delivery.Id, context.Token),
                     answer: (_, confirmation) => new GatewayConfirmed(confirmation),
+                    // OutcomeUnknown means the gateway may have confirmed.
+                    // Keep the reason so someone can check.
                     gaveUp: (_, failure) => new GatewayUnavailable(failure.Reason),
                     retry: Retry.Backoff(
                         TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1), attempts: 10)));

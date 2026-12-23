@@ -43,7 +43,17 @@ let ``an unpaid run expires when its wait ends`` () =
     |> ignore
 
 [<Fact>]
-let ``placing an order starts a payment run named after it`` () =
+let ``a repeated payment while confirming is ignored`` () =
+    StepScenario.For(PaymentWorkflow.definition)
+        .Given(confirming)
+        .WhenSignal(PaymentReceived { Receipt = "receipt-7" })
+        .ThenIgnored()
+    |> ignore
+
+// .Issue and .Signal check the work a decision issued.
+// The hosted tests check that the payment run is named after the order.
+[<Fact>]
+let ``placing an order issues a payment for it`` () =
     let place = { Total = 99.95m }
 
     DeciderScenario.For(Order.definition).ForEntity(EntityId "order-42")
@@ -78,8 +88,9 @@ let ``the order passes a payment to its run`` () =
 
 [<Fact>]
 let ``the order records how the payment ended`` () =
-    let startPayment = Work.Issue({ OrderId = "order-42" }: StartPayment)
-    let placed = DeciderScenario.For(Order.definition).Given(OrderPlaced 99.95m)
+    let scenario = DeciderScenario.For(Order.definition)
+    let startPayment = scenario.When(PlaceOrder { Total = 99.95m }).SingleEffect<StartPayment>()
+    let placed = scenario.Given(OrderPlaced 99.95m)
 
     placed.WhenAnswered(startPayment, PaymentSettled { Confirmation = "confirmed-7" })
         .ThenPersisted(OrderPaid "confirmed-7")
@@ -87,4 +98,8 @@ let ``the order records how the payment ended`` () =
 
     placed.WhenAnswered(startPayment, PaymentExpired { OrderId = "order-42" })
         .ThenPersisted(OrderExpired)
+    |> ignore
+
+    placed.WhenAnswered(startPayment, PaymentFailed { Reason = WorkGiveUpReason.RetriesExhausted })
+        .ThenPersisted(OrderFailed WorkGiveUpReason.RetriesExhausted)
     |> ignore

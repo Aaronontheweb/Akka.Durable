@@ -10,7 +10,8 @@ public enum OrderStatus { New = 0, Placed = 1, Paid = 2, Expired = 3, Failed = 4
 public sealed record OrderState(
     [property: AkkaField(0)] OrderStatus Status = OrderStatus.New,
     [property: AkkaField(1)] decimal Total = 0,
-    [property: AkkaField(2)] string? Confirmation = null) : ICheckoutPayload;
+    [property: AkkaField(2)] string? Confirmation = null,
+    [property: AkkaField(3)] WorkGiveUpReason? FailureReason = null) : ICheckoutPayload;
 
 // Commands: place the order and hear back its status, or pass on the payment provider's callback.
 [AkkaSerializable(Manifest = "place-order-v1")]

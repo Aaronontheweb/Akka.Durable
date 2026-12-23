@@ -3,7 +3,7 @@ namespace Checkout
 open Akka.Durable
 open Akka.Serialization.V2
 
-/// Every serialized type implements ICheckoutPayload, so one generated serializer covers them all.
+// Every serialized type implements ICheckoutPayload, so one generated serializer covers them all.
 type ICheckoutPayload = interface end
 
 // Manifests and AkkaField numbers are the stored format. Never reuse or renumber them.

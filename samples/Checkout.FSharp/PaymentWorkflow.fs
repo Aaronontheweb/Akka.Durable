@@ -42,6 +42,8 @@ let definition =
                      (effect: ConfirmWithGateway) ->
                     gateway.Confirm(effect.Receipt, context.Delivery.Id, context.Token)),
                 answer = (fun _ confirmation -> GatewayConfirmed { Confirmation = confirmation }),
+                // OutcomeUnknown means the gateway may have confirmed.
+                // Keep the reason so someone can check.
                 gaveUp = (fun _ failure -> GatewayUnavailable { Reason = failure.Reason }),
                 retry =
                     Retry.Backoff(

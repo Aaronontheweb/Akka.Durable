@@ -5,7 +5,7 @@ An order takes payment through a workflow. The same sample is in F# in [Checkout
 - The `Order` entity places an order. It starts a `payment` workflow run with the order's ID and replies at once. It waits for the run's outcome.
 - The payment provider calls back with a receipt. The order passes it to its run as a `PaymentReceived` signal. If the run has not started yet, the signal waits for it.
 - The run waits up to an hour for the payment. If none comes, the run finishes as `PaymentExpired`.
-- When the payment comes, the run asks the payment gateway to confirm it, then finishes as `PaymentSettled`. If the gateway stays down for ten attempts, the run finishes as `PaymentFailed`.
+- When the payment comes, the run asks the payment gateway to confirm it, then finishes as `PaymentSettled`. If the gateway stays down or never answers after ten attempts, the run finishes as `PaymentFailed`.
 - The order records the run's outcome as `OrderPaid`, `OrderExpired` or `OrderFailed`.
 
 The order learns the outcome by asking the run again until it has finished. The answer can come up to a minute after the run finishes.

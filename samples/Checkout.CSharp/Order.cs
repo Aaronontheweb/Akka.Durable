@@ -43,7 +43,8 @@ public static class Order
             OrderPaid paid =>
                 state with { Status = OrderStatus.Paid, Confirmation = paid.Confirmation },
             OrderExpired => state with { Status = OrderStatus.Expired },
-            OrderFailed => state with { Status = OrderStatus.Failed },
+            OrderFailed failed =>
+                state with { Status = OrderStatus.Failed, FailureReason = failed.Reason },
         };
 
     public static readonly EntityDefinition<OrderState, OrderCommand, OrderEvent, PaymentOutcome>
