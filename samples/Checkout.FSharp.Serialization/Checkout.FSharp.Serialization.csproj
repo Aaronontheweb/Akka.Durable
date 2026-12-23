@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(NetLibVersion)</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Checkout.FSharp.Protocol/Checkout.FSharp.Protocol.fsproj" />
+    <PackageReference Include="Akka.Serialization.V2" />
+  </ItemGroup>
+</Project>
