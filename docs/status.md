@@ -2,7 +2,7 @@
 
 Part of the [Akka.Durable guide](../README.md#guide).
 
-## 0.2.0-beta.1
+## Current state
 
 Entities record effects with their events. A registration binds each effect type to a handler and can map success and give-up to a separate outcome type. The work runtime checks the delivery before it sends an outcome to `OnOutcome`. Retry settings come from the current registration.
 

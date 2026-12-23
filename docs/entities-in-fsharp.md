@@ -51,7 +51,7 @@ type Compute =
     interface ICalculatorPayload
 ```
 
-Create a C# bridge project. The generator in `Akka.Serialization.V2` reads the types from the F# assembly.
+Create a C# bridge project. The generator in `Akka.Serialization.V2` reads the types from the F# assembly. Set `AkkaVersion` to the Akka.NET version that `Aaron.Akka.Durable` depends on. NuGet lists it under the package's dependencies.
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
@@ -60,7 +60,7 @@ Create a C# bridge project. The generator in `Akka.Serialization.V2` reads the t
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../CalculatorProtocol/CalculatorProtocol.fsproj" />
-    <PackageReference Include="Akka.Serialization.V2" Version="1.6.0-beta9" />
+    <PackageReference Include="Akka.Serialization.V2" Version="$(AkkaVersion)" />
   </ItemGroup>
 </Project>
 ```
@@ -147,7 +147,7 @@ A handler that returns a result does not need the annotations.
 
 The journal stores effect records and events. Add `Microsoft.Extensions.Hosting` for the host and `Akka.Persistence.Hosting` for the journal. Start the host before resolving an entity ref.
 
-V2 supports public reference and struct unions, including recursive unions. Records and unions can nest. Supported field types include `option`, `voption`, `Result`, `unit`, tuples, lists, sets and maps. Union case names and field positions are part of the stored format. Keep both stable and append new case fields at the end. Keep each numbered record field at its original index. See [Serializing F# types](https://github.com/akkadotnet/akka.net/blob/1.6.0-beta9/docs/articles/serialization/fsharp.md).
+V2 supports public reference and struct unions, including recursive unions. Records and unions can nest. Supported field types include `option`, `voption`, `Result`, `unit`, tuples, lists, sets and maps. Union case names and field positions are part of the stored format. Keep both stable and append new case fields at the end. Keep each numbered record field at its original index. See [Serializing F# types](https://github.com/akkadotnet/akka.net/blob/dev/docs/articles/serialization/fsharp.md).
 
 The host and `DeciderScenario.For` check askable cases in the command assembly. They also scan direct calls to `Work.Issue` for missing handlers. When the scan cannot find the effect type, the entity checks the actual value before it writes the effect.
 

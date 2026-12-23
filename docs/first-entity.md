@@ -10,10 +10,12 @@ Use .NET 11. Create a console project and add the core package.
 dotnet new console -n FirstEntity -f net11.0
 cd FirstEntity
 dotnet add package Aaron.Akka.Durable --prerelease
-dotnet add package Akka.Serialization.V2 --version 1.6.0-beta9
-dotnet add package Akka.Persistence.Hosting --version 1.6.0-beta9
-dotnet add package Microsoft.Extensions.Hosting --version 10.0.14
+dotnet add package Akka.Serialization.V2 --version <akka-version>
+dotnet add package Akka.Persistence.Hosting --version <akka-version>
+dotnet add package Microsoft.Extensions.Hosting
 ```
+
+Replace `<akka-version>` with the Akka.NET version that `Aaron.Akka.Durable` depends on. NuGet lists it under the package's dependencies. Do not take the latest Akka.NET beta from NuGet: NuGet does not sort the Akka.NET beta numbers in release order.
 
 Set `<LangVersion>preview</LangVersion>` in the project file to use C# unions.
 
