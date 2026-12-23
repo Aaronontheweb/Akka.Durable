@@ -29,7 +29,7 @@
     <PackageVersion Include="Akka.MultiNode.TestAdapter" Version="$(AkkaVersion)" />
     <PackageVersion Include="Akka.Reminders.Sqlite" Version="$(AkkaVersion)" />
     <PackageVersion Include="Akka.Persistence.Sql.Hosting" Version="$(AkkaPersistenceSqlVersion)" />
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageVersion Include="System.Linq.Async" Version="7.0.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="$(TestSdkVersion)" />
     <PackageVersion Include="xunit.v3" Version="$(XunitVersion)" />
