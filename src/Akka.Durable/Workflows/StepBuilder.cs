@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 namespace Akka.Durable;
@@ -15,18 +16,30 @@ internal enum StepDecisionKind { Uninitialized, Go, Stay, Finish, Ignore }
 /// <summary>The clock and decision factories for a step handler.</summary>
 public readonly record struct StepContext(DateTimeOffset UtcNow)
 {
-    public StepDecision Go<T>(T next) where T : notnull => new(StepDecisionKind.Go, Case(next));
-    public StepDecision Stay<T>(T updated) where T : notnull => new(StepDecisionKind.Stay, Case(updated));
-    public StepDecision Finish<T>(T outcome) where T : notnull => new(StepDecisionKind.Finish, Case(outcome));
+    /// <summary>Enters a step. Pass its record, or a case of the step union.</summary>
+    public StepDecision Go<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] T>(T next) where T : notnull =>
+        new(StepDecisionKind.Go, Case(next));
+
+    /// <summary>Stores new data for the current step. Pass its record, or a case of the step union.</summary>
+    public StepDecision Stay<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] T>(T updated) where T : notnull =>
+        new(StepDecisionKind.Stay, Case(updated));
+
+    /// <summary>Finishes the run. Pass the outcome record, or a case of the outcome union.</summary>
+    public StepDecision Finish<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] T>(T outcome) where T : notnull =>
+        new(StepDecisionKind.Finish, Case(outcome));
+
     public StepDecision Ignore() => new(StepDecisionKind.Ignore, null);
 
-    private static object Case<T>(T value) where T : notnull => value switch
-    {
-        System.Runtime.CompilerServices.IUnion { Value: { } item } => item,
-        null or System.Runtime.CompilerServices.IUnion { Value: null } =>
-            throw new ArgumentException($"Expected an initialized {typeof(T)}."),
-        _ => value,
-    };
+    // A C# union or an F# union case carries the record the engine stores.
+    private static object Case<[DynamicallyAccessedMembers(ReplyCommand.ConversionMembers)] T>(T value) where T : notnull =>
+        value switch
+        {
+            System.Runtime.CompilerServices.IUnion { Value: { } item } => item,
+            null or System.Runtime.CompilerServices.IUnion { Value: null } =>
+                throw new ArgumentException($"Expected an initialized {typeof(T)}."),
+            _ when StepProtocol<T>.IsFSharpUnion => StepProtocol<T>.Default.Unpack(value),
+            _ => value,
+        };
 }
 
 /// <summary>Declares the steps in a workflow. Declare the initial step first.</summary>

@@ -15,6 +15,14 @@ effects: e => e
 
 The effect stays pending until the workflow has an outcome. Handle `PaymentEnded` in `OnOutcome`.
 
+When the entity's outcome type is the workflow's outcome type, omit `answer:`. `OnOutcome` gets the workflow's outcome as it is.
+
+```csharp
+effects: e => e
+    .WorkflowEffect((StartPayment effect) =>
+        CardPaymentWorkflow.Definition.StartWithOutcome(new WorkflowId(effect.RunId), effect.Input))
+```
+
 ## Send a signal
 
 Use `Of(id).Signal(signal)` to record a signal. The workflow accepts its declared signal type. Work uses its delivery ID as the signal ID, so a retry does not decide the signal again.

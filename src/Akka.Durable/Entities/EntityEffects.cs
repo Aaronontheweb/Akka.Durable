@@ -149,6 +149,13 @@ public sealed class EffectBuilder<TState, TOutcome> where TOutcome : notnull
         });
     }
 
+    /// <summary>Starts a workflow from an effect record. The workflow's outcome is the entity's outcome.</summary>
+    public EffectBuilder<TState, TOutcome> WorkflowEffect<TEffect>(Func<TEffect, WorkflowEffectStart<TOutcome>> start)
+        where TEffect : notnull =>
+        WorkflowEffect(start, SameOutcome<TEffect>);
+
+    private static TOutcome SameOutcome<TEffect>(TEffect effect, TOutcome outcome) => outcome;
+
     private static Func<object, object?, object> Bind<TEffect, TResult>(Func<TEffect, TResult, TOutcome> answer)
     {
         ArgumentNullException.ThrowIfNull(answer);

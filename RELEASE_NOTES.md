@@ -1,3 +1,10 @@
+#### 0.2.0-beta.4 December 23rd 2026 ####
+
+- F# step handlers pass a union case to `Go`, `Stay` and `Finish`: `ctx.Go(ConfirmingPayment { Receipt = receipt })`. The record needs no type annotation when records share field names. The host reads the case to check which steps a rule can enter. See [Write a workflow in F#](docs/workflows-in-fsharp.md).
+- `EntityDefinition.Ref(system, id)` returns a ref to one entity in a started host, like `StepWorkflow.Ref`. It carries headers like an injected `IDurableEntityRefs`. See [Reading state](docs/reading-state.md).
+- `WorkflowEffect(start)` omits `answer:` when the entity's outcome type is the workflow's outcome type. See [Starting a workflow from an entity](docs/starting-a-workflow-from-an-entity.md).
+- No stored format changes.
+
 #### 0.2.0-beta.3 December 18th 2026 ####
 
 - An effect handler takes the attempt's `EffectContext` as its first parameter: `(EffectContext context, YourService service, YourEffect effect) => ...`, or `(EffectContext context, YourEffect effect) => ...` with no service. `Durable.Token` and `Durable.Delivery` are removed: use `context.Token` and `context.Delivery`. See [Migrate to 0.2](docs/migrating-to-0.2.md#move-to-beta3).

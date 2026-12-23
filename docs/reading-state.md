@@ -20,6 +20,12 @@ public sealed class InvoiceQueries(IDurableEntityRefs<InvoiceCommand, InvoiceSta
 }
 ```
 
+In a host, a script or a test, get the same ref from the definition. It carries headers like an injected ref. Start the host first.
+
+```csharp
+var invoice = Invoices.Definition.Ref(system, new EntityId("invoice-42"));
+```
+
 The snapshot carries the state and the sequence number of the last applied event. The read waits behind commands the entity has already received, so it sees their committed events. An in-flight call can settle after the read. Use the state to tell whether the result has been applied. To read the state of an entity you hold a plain ref or an ID for, get a state-aware ref by ID: `invoices.Get(invoiceRef.Id)`. `TState` must match the registered definition; otherwise `Get` throws Akka.Hosting's `MissingActorRegistryEntryException`.
 
 ## Waiting for a state, and watching it
