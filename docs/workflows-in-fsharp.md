@@ -54,7 +54,7 @@ type Answer = ConfirmationReceived of PaymentConfirmed
 type Outcome = PaymentFinished of PaymentResult
 ```
 
-Create a C# bridge project. The generator in `Akka.Serialization.V2` reads the types from the F# assembly.
+Create a C# bridge project. The generator in `Akka.Serialization.V2` reads the types from the F# assembly. Set `AkkaVersion` to the Akka.NET version that `Aaron.Akka.Durable` depends on. NuGet lists it under the package's dependencies.
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
@@ -63,7 +63,7 @@ Create a C# bridge project. The generator in `Akka.Serialization.V2` reads the t
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../PaymentProtocol/PaymentProtocol.fsproj" />
-    <PackageReference Include="Akka.Serialization.V2" Version="1.6.0-beta9" />
+    <PackageReference Include="Akka.Serialization.V2" Version="$(AkkaVersion)" />
   </ItemGroup>
 </Project>
 ```
@@ -151,6 +151,6 @@ Add `Microsoft.Extensions.Hosting` for the host, `Akka.Persistence.Hosting` for 
 
 The step engine stores the case records. The step, signal, answer and outcome unions give the definition its types.
 
-V2 supports public reference and struct unions, including recursive unions. Records and unions can nest. Supported field types include `option`, `voption`, `Result`, `unit`, tuples, lists, sets and maps. Union case names and field positions are part of the stored format. Keep both stable and append new case fields at the end. Keep each numbered record field at its original index. See [Serializing F# types](https://github.com/akkadotnet/akka.net/blob/1.6.0-beta9/docs/articles/serialization/fsharp.md).
+V2 supports public reference and struct unions, including recursive unions. Records and unions can nest. Supported field types include `option`, `voption`, `Result`, `unit`, tuples, lists, sets and maps. Union case names and field positions are part of the stored format. Keep both stable and append new case fields at the end. Keep each numbered record field at its original index. See [Serializing F# types](https://github.com/akkadotnet/akka.net/blob/dev/docs/articles/serialization/fsharp.md).
 
 F# union protocols use compiler metadata on the standard .NET runtime. Preserve that metadata if you publish with trimming. Native AOT does not support these protocols.
