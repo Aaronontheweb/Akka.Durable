@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(NetLibVersion)</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="PaymentProtocol.fs" />
+    <Compile Include="OrderProtocol.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Akka.Durable/Akka.Durable.csproj" />
+    <PackageReference Include="FSharp.Core" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(NetTestVersion)</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="DecisionTests.fs" />
+    <Compile Include="HostedTests.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Checkout.FSharp/Checkout.FSharp.fsproj" />
+    <ProjectReference Include="../../src/Akka.Durable.TestKit.Xunit/Akka.Durable.TestKit.Xunit.csproj" />
+    <PackageReference Include="FSharp.Core" />
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+</Project>

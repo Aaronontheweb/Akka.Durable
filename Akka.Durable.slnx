@@ -8,6 +8,12 @@
   </Folder>
   <Project Path="samples/AuditTrail.Tests/Akka.Durable.Samples.AuditTrail.Tests.csproj" />
   <Project Path="samples/AuditTrail/Akka.Durable.Samples.AuditTrail.csproj" />
+  <Project Path="samples/Checkout.CSharp/Checkout.CSharp.csproj" />
+  <Project Path="samples/Checkout.CSharp.Tests/Checkout.CSharp.Tests.csproj" />
+  <Project Path="samples/Checkout.FSharp.Protocol/Checkout.FSharp.Protocol.fsproj" />
+  <Project Path="samples/Checkout.FSharp.Serialization/Checkout.FSharp.Serialization.csproj" />
+  <Project Path="samples/Checkout.FSharp/Checkout.FSharp.fsproj" />
+  <Project Path="samples/Checkout.FSharp.Tests/Checkout.FSharp.Tests.fsproj" />
   <Project Path="samples/FirstEntity/FirstEntity.csproj" />
   <Project Path="samples/FirstEntity.Tests/FirstEntity.Tests.csproj" />
   <Project Path="src/Akka.Durable/Akka.Durable.csproj" />
