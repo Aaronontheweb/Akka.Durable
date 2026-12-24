@@ -28,8 +28,8 @@ dotnet run --project samples/Checkout.CSharp
 ```
 
 ```text
-order-42 is Placed
-order-42 is Paid: confirmed-receipt-7
+order-42 is Placed { Total = 99.95 }
+order-42 is Paid { Confirmation = confirmed-receipt-7 }
 ```
 
 ## Test it
