@@ -101,6 +101,8 @@ Use `enter:` to issue one work item or `enterAll:` to issue a list. Omit both wh
 
 `Go` enters a step and issues its work. `Stay` stores new data for the current step and keeps its work and wait. It does not rerun entry. `Finish` stores the outcome. Handlers can read `ctx.UtcNow`.
 
+`Go` and `Finish` skip the current step's work that is still pending. The run does not retry that work and does not decide a late answer to it. An attempt that already started can still finish, so the service still needs `context.Delivery.Id` to recognize a repeat. Move only when the step's work no longer matters, or keep the run in the step with `Stay` until the answer comes.
+
 Use `when:` to guard a rule. The first matching rule wins. If no rule in the current step matches a signal, the engine tries the rules in `InEveryStep`.
 
 `Ignore<T>` accepts a signal and stores its ID if it has one. The run also stores the ID when a handler returns `ctx.Ignore()` or when no rule matches its `when:` conditions. Send a new ID if you want the run to decide the signal again.

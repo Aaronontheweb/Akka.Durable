@@ -35,7 +35,7 @@ The order holds after a restart: the runtime reads it from the journal. Work tha
 
 An attempt that runs past `EntityOptions.WorkTimeout` counts as failed, and its outcome is unknown. Work that asks another entity, or starts or signals a workflow, has the same limit: Akka's `akka.actor.ask-timeout` does not apply to work. The next work for the receiver waits until the attempt really ends. The entity cannot see an attempt that an earlier run of it started: after the entity passivates or restarts, after a shard hand-off times out, or on a node that has left the cluster. If a write must never go back, also send a version with it, and let the other system refuse an older one.
 
-A step workflow runs the work of one step side by side, as `enterAll` asks. It settles a step's work before the next step issues more.
+A step workflow runs the work of one step side by side, as `enterAll` asks. It does not wait for that work before it moves. When a step moves to another step or finishes, the run skips the step's work that is still pending. It records the skip with the move. `Stay` keeps the work. See [Define a workflow](step-workflows.md#define-a-workflow).
 
 ## Decide the outcome
 
