@@ -17,7 +17,7 @@ dotnet add package Microsoft.Extensions.Hosting
 
 Replace `<akka-version>` with the Akka.NET version that `Aaron.Akka.Durable` depends on. NuGet lists it under the package's dependencies. Do not take the latest Akka.NET beta from NuGet: NuGet does not sort the Akka.NET beta numbers in release order.
 
-Set `<LangVersion>preview</LangVersion>` in the project file to use C# unions.
+C# unions need C# 15, the default language version for `net11.0` projects.
 
 ## Define the stored records
 
