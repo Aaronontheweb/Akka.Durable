@@ -3,20 +3,29 @@ using Akka.Serialization.V2;
 
 namespace Checkout;
 
-// The enum values are stored. Never renumber them.
-public enum OrderStatus { New = 0, Placed = 1, Paid = 2, Expired = 3, Failed = 4 }
+// State: where the order stands. PlaceOrder replies with the state itself.
+[AkkaSerializable(Manifest = "order-new-v1", AllowEmpty = true)]
+public sealed record New : ICheckoutPayload;
+
+[AkkaSerializable(Manifest = "order-placed-state-v1")]
+public sealed record Placed([property: AkkaField(0)] decimal Total) : ICheckoutPayload;
+
+[AkkaSerializable(Manifest = "order-paid-state-v1")]
+public sealed record Paid([property: AkkaField(0)] string Confirmation) : ICheckoutPayload;
+
+[AkkaSerializable(Manifest = "order-expired-state-v1", AllowEmpty = true)]
+public sealed record Expired : ICheckoutPayload;
+
+[AkkaSerializable(Manifest = "order-failed-state-v1")]
+public sealed record Failed([property: AkkaField(0)] WorkGiveUpReason Reason) : ICheckoutPayload;
 
 [AkkaSerializable(Manifest = "order-state-v1")]
-public sealed record OrderState(
-    [property: AkkaField(0)] OrderStatus Status = OrderStatus.New,
-    [property: AkkaField(1)] decimal Total = 0,
-    [property: AkkaField(2)] string? Confirmation = null,
-    [property: AkkaField(3)] WorkGiveUpReason? FailureReason = null) : ICheckoutPayload;
+public readonly union OrderState(New, Placed, Paid, Expired, Failed) : ICheckoutPayload;
 
-// Commands: place the order and hear back its status, or pass on the payment provider's callback.
+// Commands: place the order and hear back its state, or pass on the payment provider's callback.
 [AkkaSerializable(Manifest = "place-order-v1")]
 public sealed record PlaceOrder(
-    [property: AkkaField(0)] decimal Total) : ICheckoutPayload, IReplies<OrderCommand, OrderReply>;
+    [property: AkkaField(0)] decimal Total) : ICheckoutPayload, IReplies<OrderCommand, OrderState>;
 
 [AkkaSerializable(Manifest = "receive-payment-v1")]
 public sealed record ReceivePayment(
@@ -24,10 +33,6 @@ public sealed record ReceivePayment(
 
 [AkkaSerializable(Manifest = "order-command-v1")]
 public readonly union OrderCommand(PlaceOrder, ReceivePayment) : ICheckoutPayload;
-
-[AkkaSerializable(Manifest = "order-reply-v1")]
-public sealed record OrderReply(
-    [property: AkkaField(0)] OrderStatus Status) : ICheckoutPayload;
 
 // Events: what happened to the order.
 [AkkaSerializable(Manifest = "order-placed-v1")]

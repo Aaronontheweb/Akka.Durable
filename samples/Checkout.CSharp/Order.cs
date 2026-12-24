@@ -8,18 +8,18 @@ namespace Checkout;
 public static class Order
 {
     private static OrderDecision Decide(OrderState state, OrderCommand command, OrderContext ctx) =>
-        (state.Status, command) switch
+        (state, command) switch
         {
-            (OrderStatus.New, PlaceOrder order) => ctx
+            (New, PlaceOrder order) => ctx
                 .Persist(new OrderPlaced(order.Total))
                 .Then(Work.Issue(new StartPayment(ctx.EntityId.Value)))
-                .Reply(order, new OrderReply(OrderStatus.Placed)),
+                .Reply(order, new Placed(order.Total)),
 
             // Placing the same order again changes nothing: reply with where it stands.
-            (_, PlaceOrder order) => ctx.Reply(order, new OrderReply(state.Status)),
+            (_, PlaceOrder order) => ctx.Reply(order, state),
 
             // Pass the receipt to the payment run. If the run has not started, the signal waits.
-            (OrderStatus.Placed, ReceivePayment payment) => ctx.Then(
+            (Placed, ReceivePayment payment) => ctx.Then(
                 PaymentWorkflow.Definition.Of(new WorkflowId(ctx.EntityId.Value))
                     .Signal(new PaymentReceived(payment.Receipt))),
 
@@ -39,16 +39,14 @@ public static class Order
     private static OrderState Evolve(OrderState state, OrderEvent @event) =>
         @event switch
         {
-            OrderPlaced placed => state with { Status = OrderStatus.Placed, Total = placed.Total },
-            OrderPaid paid =>
-                state with { Status = OrderStatus.Paid, Confirmation = paid.Confirmation },
-            OrderExpired => state with { Status = OrderStatus.Expired },
-            OrderFailed failed =>
-                state with { Status = OrderStatus.Failed, FailureReason = failed.Reason },
+            OrderPlaced placed => new Placed(placed.Total),
+            OrderPaid paid => new Paid(paid.Confirmation),
+            OrderExpired => new Expired(),
+            OrderFailed failed => new Failed(failed.Reason),
         };
 
     public static readonly EntityDefinition<OrderState, OrderCommand, OrderEvent, PaymentOutcome>
-        Definition = new(new EntityTypeName("order"), _ => new OrderState(),
+        Definition = new(new EntityTypeName("order"), _ => new New(),
             Decide, OnOutcome, Evolve,
             effects: effects => effects
                 // Start a payment run named after the order. The run's outcome goes to OnOutcome.

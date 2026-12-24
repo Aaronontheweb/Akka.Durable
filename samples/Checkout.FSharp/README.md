@@ -12,7 +12,7 @@ The order learns the outcome by asking the run again until it has finished. The 
 
 The journal and the reminders are in memory, so nothing else needs to run.
 
-`PlaceOrder` replies with the order's state itself: the union already says where the order stands. The C# sample replies with an `OrderReply` record. Each case of the F# state keeps only what it needs, so `Paid` drops the total that the C# state record keeps.
+`PlaceOrder` replies with the order's state itself: the union already says where the order stands. The C# sample does the same with a C# union. Each case of the state keeps only what it needs, so `Paid` drops the total.
 
 | Project | Contents |
 | --- | --- |

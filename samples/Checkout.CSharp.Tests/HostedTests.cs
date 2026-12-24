@@ -42,8 +42,8 @@ public sealed class HostedTests(ITestOutputHelper output) : DurableStepWorkflowT
         await order.Ask(new PlaceOrder(99.95m), ct);
         order.Tell(new ReceivePayment("receipt-7"));
 
-        var paid = await order.WaitForStateAsync(state => state.Status == OrderStatus.Paid, ct);
-        Assert.Equal("confirmed-receipt-7", paid.State.Confirmation);
+        var paid = await order.WaitForStateAsync(state => state is Paid, ct);
+        Assert.Equal(new Paid("confirmed-receipt-7"), paid.State.Value);
     }
 
     [Fact]
@@ -61,7 +61,7 @@ public sealed class HostedTests(ITestOutputHelper output) : DurableStepWorkflowT
         var waits = await _reminders.GetRemindersForEntityAsync(paymentWait, ct: ct);
         DeliverReminder(Assert.Single(waits));
 
-        await order.WaitForStateAsync(state => state.Status == OrderStatus.Expired, ct);
+        await order.WaitForStateAsync(state => state is Expired, ct);
     }
 
     private sealed class ApprovingGateway : IPaymentGateway

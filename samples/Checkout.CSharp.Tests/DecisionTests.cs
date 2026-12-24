@@ -56,7 +56,7 @@ public sealed class DecisionTests
         DeciderScenario.For(Order.Definition).ForEntity(new EntityId("order-42"))
             .When(place)
             .ThenPersisted(new OrderPlaced(99.95m))
-            .ThenReplied(place, new OrderReply(OrderStatus.Placed))
+            .ThenReplied(place, new Placed(99.95m))
             .Issue(new StartPayment("order-42"));
     }
 
@@ -70,7 +70,7 @@ public sealed class DecisionTests
             .When(place)
             .ThenNothingPersisted()
             .ThenNoWork()
-            .ThenReplied(place, new OrderReply(OrderStatus.Placed));
+            .ThenReplied(place, new Placed(99.95m));
     }
 
     [Fact]

@@ -29,14 +29,14 @@ var order = Order.Definition.Ref(system, new EntityId("order-42"));
 
 // 1. Place an order. The order starts a payment run and replies at once.
 var reply = await order.Ask(new PlaceOrder(99.95m), ct);
-Console.WriteLine($"order-42 is {reply.Status}");
+Console.WriteLine($"order-42 is {reply.Value}");
 
 // 2. The payment provider calls back. The order passes the receipt to its run.
 order.Tell(new ReceivePayment("receipt-7"));
 
 // 3. The run confirms the payment and finishes. The order records the outcome.
-var paid = await order.WaitForStateAsync(state => state.Status == OrderStatus.Paid, ct);
-Console.WriteLine($"order-42 is {paid.State.Status}: {paid.State.Confirmation}");
+var paid = await order.WaitForStateAsync(state => state is Paid, ct);
+Console.WriteLine($"order-42 is {paid.State.Value}");
 
 await host.StopAsync();
 
