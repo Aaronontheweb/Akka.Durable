@@ -87,13 +87,16 @@ internal sealed class JournalReader : ReceivePersistentActor
         PersistenceId = persistenceId;
         var events = new List<object>();
 
-        Recover<RecoveryCompleted>(_ => replyTo.Tell(events.ToArray()));
+        Recover<RecoveryCompleted>(_ => replyTo.Tell(new JournalEntries(events.ToArray())));
         Recover<SnapshotOffer>(_ => { });
         Recover<object>(events.Add);
     }
 
     public override string PersistenceId { get; }
 }
+
+/// <summary>What <see cref="JournalReader"/> found. It stays in the test process, so it needs no serializer.</summary>
+internal sealed record JournalEntries(object[] Items) : INoSerializationVerificationNeeded;
 
 /// <summary>
 /// Lets Akka.Reminders store reminders for an entity actor that a spec creates directly, with no shard region or

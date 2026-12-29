@@ -32,6 +32,21 @@ public sealed class VerifiedSerializationEntitySpecs(ITestOutputHelper output) :
         Assert.Equal(new CounterState(5, true), recovered.State);
         Assert.True(recovered.SequenceNr >= 3);
     }
+
+    [Fact]
+    public async Task Every_kind_of_fault_injection_reaches_the_journal_and_the_snapshot_store()
+    {
+        var ran = 0;
+        Task Count() { ran++; return Task.CompletedTask; }
+
+        await WithJournalWrite(write => write.Fail(), Count);
+        await WithJournalRecovery(recovery => recovery.Fail(), Count);
+        await WithSnapshotSave(save => save.Fail(), Count);
+        await WithSnapshotLoad(load => load.Fail(), Count);
+        await WithSnapshotDelete(delete => delete.Fail(), Count);
+
+        Assert.Equal(5, ran);
+    }
 }
 
 public abstract class VerifiedSerializationWorkflowSpecs(ITestOutputHelper output) : CampaignWorkflowKit(output)

@@ -138,6 +138,6 @@ public sealed class UnsupportedReminderStorageSpecs(ITestOutputHelper output) : 
         var probe = CreateTestProbe();
         var persistenceId = EntityOptions.DefaultPersistenceIdFactory(new EntityId(id), Counter.TypeName);
         Sys.ActorOf(Props.Create(() => new JournalReader(persistenceId, probe.Ref)));
-        Assert.Empty(await probe.ExpectMsgAsync<object[]>(cancellationToken: TestCancellation));
+        Assert.Empty((await probe.ExpectMsgAsync<JournalEntries>(cancellationToken: TestCancellation)).Items);
     }
 }

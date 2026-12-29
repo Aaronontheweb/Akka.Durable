@@ -58,7 +58,7 @@ public abstract class StateSubscriptionKit(ITestOutputHelper output) : CounterHo
         var persistenceId = $"{Counter.TypeName.Value}-{entityId}";
         var replyTo = probe.Ref;
         Sys.ActorOf(Props.Create(() => new JournalReader(persistenceId, replyTo)));
-        return await probe.ExpectMsgAsync<object[]>(TimeSpan.FromSeconds(10), cancellationToken: TestCancellation);
+        return (await probe.ExpectMsgAsync<JournalEntries>(TimeSpan.FromSeconds(10), cancellationToken: TestCancellation)).Items;
     }
 
     /// <summary>
