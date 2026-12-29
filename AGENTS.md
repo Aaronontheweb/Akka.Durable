@@ -70,3 +70,31 @@ A timer is a row in the reminder store (Akka.Reminders). That row is its only du
 - The guide is in `docs/`, one topic for each page. It is written in simplified technical English: short sentences, one idea in each, present tense.
 - Release notes are in `RELEASE_NOTES.md`, newest first. `build.ps1` takes the version from the first heading.
 - `dotnet build` and `dotnet test` build and test the whole solution. The SDK is pinned in `global.json`.
+
+## Stored and wire formats
+
+Every message that `DurableEntitySerializer` writes is listed in `src/Akka.Durable/WireContracts/`. Applications have this data in their journals, so the format only grows. The build and CI check the code against the two files.
+
+- `Shipped` holds what the last published release writes. Do not edit or remove a row. The build fails with `AKKASG061` when the code no longer matches it.
+- `Unshipped` holds what was added since. The build fails with `AKKASG062` until an addition is recorded.
+
+To add a field or a message, build in Release, record it, and commit both files with the code:
+
+```shell
+dotnet tool restore
+dotnet build src/Akka.Durable -c Release
+dotnet akka-wire update src/Akka.Durable/Akka.Durable.csproj --dry-run
+dotnet akka-wire update src/Akka.Durable/Akka.Durable.csproj
+pwsh -NoProfile -File scripts/Test-WireContracts.ps1 -BaseRevision origin/dev
+```
+
+A field added to a shipped message must be nullable or have a constructor default. A format that must change in another way gets a new record with a new manifest. Keep the old record, so that old data stays readable.
+
+The release pull request moves the rows to `Shipped` with `dotnet akka-wire promote src/Akka.Durable/Akka.Durable.csproj`. The publish workflow fails while `Unshipped` has rows.
+
+Two things are not checked:
+
+- The bytes that a handwritten formatter writes. The library has no handwritten formatters. If you add one, add a test that reads stored bytes.
+- The members of an enum that the code casts to an integer, such as `WorkStage` in `WorkSettled.Stage`. Add members at the end only.
+
+`StoredRecords.approved.txt` in `Akka.Durable.Tests` also lists the stored records. Update it with the same change.

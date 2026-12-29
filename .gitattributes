@@ -3,6 +3,8 @@
 ###############################################################################
 * text=auto
 *.csv -text
+# dotnet akka-wire writes these files with LF line endings.
+*.WireFormat.*.txt text eol=lf
 
 ###############################################################################
 # Set default behavior for command prompt diff.

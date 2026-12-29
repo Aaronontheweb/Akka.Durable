@@ -26,7 +26,12 @@ jobs:
       with:
         lfs: true
         fetch-depth: 0
-        
+
+    # A row left in Unshipped would let a later change break a format that this release has stored.
+    - name: "Check that every wire contract row is in Shipped"
+      shell: bash
+      run: "! git grep -nE '^[^#]* = ' -- 'src/*.WireFormat.Unshipped.txt'"
+
     - name: "Install .NET SDK"
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
