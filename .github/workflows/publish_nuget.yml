@@ -76,7 +76,8 @@ jobs:
       id: create_release
       with:
         draft: false
-        prerelease: false
+        # Tags such as 0.2.0-beta.5 become GitHub pre-releases
+        prerelease: ${{ contains(github.ref_name, '-') }}
         release_name: 'Akka.Durable ${{ github.ref_name }}'
         tag_name: ${{ github.ref }}
         body_path: RELEASE_NOTES_LATEST.md
