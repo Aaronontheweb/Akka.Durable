@@ -1,3 +1,13 @@
+#### 0.2.0-beta.5 December 29th 2026 ####
+
+- Built against Akka.NET 1.6.0-rc.2. NuGet sorts it above every 1.6.0 beta, `1.6.0-beta10` included, so an update to the latest prerelease offers it. Read the Akka.NET notes for [rc.1](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.1) and [rc.2](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.2) before you upgrade a cluster.
+- Since rc.1, Akka.NET needs a serializer binding for every type that is sent to another node or stored. Akka.Durable already checks an entity's and a workflow's own types at host start. Bind the other messages that your application sends between nodes or persists.
+- Since rc.1, a message whose type can contain itself can nest at most 100 levels deep. A state or an event with deeper nesting can no longer be written or read. Store it as a flat collection.
+- `DurableEntityTestKit` with `VerifyMessageSerialization` on supports `WithJournalWrite`, `WithSnapshotSave` and the other fault injection methods on Akka.NET 1.6.0-rc.2. With serializer bindings now required, they would time out.
+- The build and every pull request of the library now check its stored and wire formats against the last release. A change that would break stored data fails.
+- A new checkout sample shows the same entity and workflow in [C#](samples/Checkout.CSharp/README.md) and [F#](samples/Checkout.FSharp/README.md).
+- No stored format changes. This release writes the same bytes as 0.2.0-beta.4 for each of the library's own records.
+
 #### 0.2.0-beta.4 December 23rd 2026 ####
 
 - F# step handlers pass a union case to `Go`, `Stay` and `Finish`: `ctx.Go(ConfirmingPayment { Receipt = receipt })`. The record needs no type annotation when records share field names. The host reads the case to check which steps a rule can enter. See [Write a workflow in F#](docs/workflows-in-fsharp.md).
