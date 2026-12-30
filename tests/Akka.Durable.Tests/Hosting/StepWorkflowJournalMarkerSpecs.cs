@@ -57,6 +57,6 @@ public sealed class StepWorkflowJournalMarkerSpecs(ITestOutputHelper output) : C
     {
         var probe = CreateTestProbe();
         Sys.ActorOf(Props.Create(() => new JournalReader(persistenceId, probe.Ref)));
-        return await probe.ExpectMsgAsync<object[]>(cancellationToken: TestCancellation);
+        return (await probe.ExpectMsgAsync<JournalEntries>(cancellationToken: TestCancellation)).Items;
     }
 }

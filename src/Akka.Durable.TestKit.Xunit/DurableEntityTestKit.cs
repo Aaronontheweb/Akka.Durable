@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using Akka.Actor;
 using Akka.Cluster.Sharding;
 using Akka.Hosting;
+using Akka.Persistence.TestKit;
 using Akka.Reminders;
 using Akka.Reminders.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -75,13 +76,33 @@ public abstract class DurableEntityTestKit(
         StrictTestJournal.Use(builder, DefaultConfiguration.GetString("akka.persistence.journal.plugin"));
 
         if (VerifyMessageSerialization)
+        {
             builder.AddHocon("akka.actor.serialize-messages = on", HoconAddMode.Prepend);
+            BindFaultInjection(builder);
+        }
 
         builder.WithDurableEntityReminders(reminders => reminders
             .WithStorage(CreateReminderStorage)
             .WithSettings(ReminderSettings));
 
         ConfigureEntities(builder, provider);
+    }
+
+    // The persistence TestKit sends its interceptors to the journal as messages. They have no serializer binding, which
+    // Akka.NET requires by default, so WithJournalWrite and its siblings would time out. Bind only them to JSON.
+    private static void BindFaultInjection(AkkaConfigurationBuilder builder)
+    {
+        Type[] messages =
+        [
+            typeof(TestJournal.UseWriteInterceptor), typeof(TestJournal.UseRecoveryInterceptor),
+            typeof(TestJournal.UseConnectionInterceptor), typeof(TestSnapshotStore.UseSaveInterceptor),
+            typeof(TestSnapshotStore.UseLoadInterceptor), typeof(TestSnapshotStore.UseDeleteInterceptor),
+            typeof(TestSnapshotStore.UseConnectionInterceptor),
+        ];
+        foreach (var message in messages)
+            builder.AddHocon(
+                $"akka.actor.serialization-bindings {{ \"{message.FullName}, {message.Assembly.GetName().Name}\" = json }}",
+                HoconAddMode.Prepend);
     }
 
     /// <summary>The typed reference factory for an entity type, as application code would inject it.</summary>

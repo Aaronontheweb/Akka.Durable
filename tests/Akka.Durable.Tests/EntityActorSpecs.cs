@@ -67,7 +67,7 @@ public class EntityActorSpecs(ITestOutputHelper output) : PersistenceTestKit(out
     {
         var probe = CreateTestProbe();
         Sys.ActorOf(Props.Create(() => new JournalReader(persistenceId, probe.Ref)));
-        return await probe.ExpectMsgAsync<object[]>(cancellationToken: Ct);
+        return (await probe.ExpectMsgAsync<JournalEntries>(cancellationToken: Ct)).Items;
     }
 
     private async Task<int> CountOf(IActorRef entity)

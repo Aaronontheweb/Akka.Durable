@@ -44,6 +44,18 @@ jobs:
       - name: "dotnet build"
         run: dotnet build -c Release
 
+      # The build checks the code against the WireContracts files. A pull request can edit both, so also compare
+      # with the target branch: the first parent of the pull request's merge commit.
+      - name: "Wire contracts"
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git rev-parse --verify "HEAD^2"
+            pwsh -NoProfile -File ./scripts/Test-WireContracts.ps1 -BaseRevision "HEAD^1"
+          else
+            pwsh -NoProfile -File ./scripts/Test-WireContracts.ps1
+          fi
+
       - name: "dotnet test"
         shell: bash
         run: dotnet test -c Release
